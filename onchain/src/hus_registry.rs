@@ -92,9 +92,10 @@ impl HusRegistry {
             .await
             .map_err(|e| format!("encode: {e}"))?;
 
+        let account = crate::account_boc(&self.context, &self.dapp_id(), self.address.rsplit("::").next().unwrap_or(&self.address)).await?;
         let params = ParamsOfRunTvm {
             message: encoded.message,
-            account: String::new(),
+            account,
             abi: Some(self.abi.clone()),
             execution_options: None,
             boc_cache: None,

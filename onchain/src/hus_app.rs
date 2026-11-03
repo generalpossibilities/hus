@@ -131,9 +131,10 @@ impl HusApp {
             .await
             .map_err(|e| format!("encode: {e}"))?;
 
+        let account = crate::account_boc(&self.context, &self.dapp_id(), &self.account_id_0x()).await?;
         let params = ParamsOfRunTvm {
             message: encoded.message,
-            account: String::new(),
+            account,
             abi: Some(self.abi.clone()),
             execution_options: None,
             boc_cache: None,
