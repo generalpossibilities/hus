@@ -68,6 +68,21 @@ times all the same). The timing features (`KeystrokeExtractor`) are the
 biometric. Typing rhythm tells people apart only weakly; it adds to the
 face, it doesn't replace it.
 
+## Touch gesture (`gesture`)
+
+The app draws a 3×3 dot grid. HUS derives a 5-dot pattern from
+`SHA-256("hus.gesture.v1" ‖ challenge)`: a walk in which no straight line
+between consecutive dots passes over another dot, so a finger hits exactly
+the pattern's dots. The person traces it twice; the app reports every touch
+point in grid coordinates (0–1, so screen size doesn't matter) with pressure
+and time. HUS refuses a stroke that hits other dots or the wrong order
+(three retries), one with too few points or outside 0.5–15 s, one at a
+nearly constant speed (speed variation under 15 %), and ruler-straight
+lines (average distance from the dot-to-dot lines under 0.004 of the grid).
+The two traces must take a similar time. The stroke features
+(`TouchExtractor`, averaged over both traces) are the biometric: weak at
+telling people apart, like typing.
+
 ## Files the session needs
 
 - **Face model**: `arcface.onnx`, pinned by SHA-256 in `model_registry`
@@ -84,6 +99,7 @@ hus_prover_key_load[_file] / hus_prover_key_free
 hus_face_model_load[_file] / hus_face_model_free
 hus_face_session_new(challenge) / _actions / _push(signals, frame, &status) / _finish → JSON / _free
 hus_typing_session_new(challenge) / _code / _push(key, press_ms, release_ms, &status) / _finish → JSON / _free
+hus_gesture_session_new(challenge) / _pattern / _point(x, y, pressure, t_ms) / _end_stroke(&status) / _finish → JSON / _free
 hus_free_string, hus_last_error
 ```
 

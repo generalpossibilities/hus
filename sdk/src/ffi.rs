@@ -901,6 +901,133 @@ pub extern "C" fn hus_typing_session_finish(
     enrollment_json(s.finish(pk, &seed, owner, app))
 }
 
+// ---------------------------------------------------------------------------
+// Touch-gesture enrolment session (see `gesture`). The app draws the 3×3 dot
+// grid and reports each stroke's touch points in grid coordinates (0–1).
+// ---------------------------------------------------------------------------
+
+/// `phase`: 0 drawing, 3 done, 4 failed. `failure`: see
+/// `gesture::GestureFailure::id` (0 = none). `retry` is 1 when the last
+/// stroke must be drawn again.
+#[repr(C)]
+#[derive(Default)]
+pub struct HusGestureStatus {
+    pub phase: u32,
+    pub strokes: u32,
+    pub total: u32,
+    pub retry: u32,
+    pub failure: u32,
+}
+
+fn gesture_status_to_c(s: crate::gesture::GestureStatus) -> HusGestureStatus {
+    use crate::gesture::GesturePhase;
+    let (phase, failure) = match s.phase {
+        GesturePhase::Drawing => (0, 0),
+        GesturePhase::Done => (3, 0),
+        GesturePhase::Failed(f) => (4, f.id()),
+    };
+    HusGestureStatus { phase, strokes: s.strokes as u32, total: s.total as u32, retry: s.retry as u32, failure }
+}
+
+/// Start a gesture session for the verifier's single-use `challenge`.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_gesture_session_new(challenge: *const u8, challenge_len: usize) -> *mut c_void {
+    if challenge.is_null() {
+        set_error("null pointer argument");
+        return ptr::null_mut();
+    }
+    let c = unsafe { core::slice::from_raw_parts(challenge, challenge_len) };
+    match crate::gesture::GestureEnrollment::new(c, crate::gesture::GestureConfig::default()) {
+        Ok(s) => alloc::boxed::Box::into_raw(alloc::boxed::Box::new(s)) as *mut c_void,
+        Err(e) => {
+            set_error(&alloc::format!("{e}"));
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_gesture_session_free(session: *mut c_void) {
+    if !session.is_null() {
+        drop(unsafe { alloc::boxed::Box::from_raw(session as *mut crate::gesture::GestureEnrollment) });
+    }
+}
+
+/// The dots to trace in order (0–8, row by row). Writes up to `cap` and
+/// returns how many there are.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_gesture_session_pattern(session: *const c_void, out: *mut u8, cap: usize) -> i32 {
+    if session.is_null() || out.is_null() {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let s = unsafe { &*(session as *const crate::gesture::GestureEnrollment) };
+    let p = s.pattern();
+    let n = p.len().min(cap);
+    unsafe { ptr::copy_nonoverlapping(p.as_ptr(), out, n) };
+    p.len() as i32
+}
+
+/// One touch point of the stroke being drawn (grid coordinates 0–1,
+/// pressure, milliseconds).
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_gesture_session_point(session: *mut c_void, x: f32, y: f32, pressure: f32, t_ms: u64) -> i32 {
+    if session.is_null() {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let s = unsafe { &mut *(session as *mut crate::gesture::GestureEnrollment) };
+    s.point(x, y, pressure, t_ms);
+    0
+}
+
+/// The finger lifted: judges the stroke and writes the new state to `out`.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_gesture_session_end_stroke(session: *mut c_void, out: *mut HusGestureStatus) -> i32 {
+    if session.is_null() || out.is_null() {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let s = unsafe { &mut *(session as *mut crate::gesture::GestureEnrollment) };
+    unsafe { *out = gesture_status_to_c(s.end_stroke()) };
+    0
+}
+
+/// Finish a traced session; arguments and result as `hus_typing_session_finish`.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_gesture_session_finish(
+    session: *const c_void,
+    prover_key: *const c_void,
+    projection_seed: *const u8,
+    owner_pubkey: *const u8,
+    owner_pubkey_len: usize,
+    app_address: *const c_char,
+) -> *mut c_char {
+    if session.is_null() || prover_key.is_null() || projection_seed.is_null() || owner_pubkey.is_null() || app_address.is_null() {
+        set_error("null pointer argument");
+        return ptr::null_mut();
+    }
+    let s = unsafe { &*(session as *const crate::gesture::GestureEnrollment) };
+    let pk = unsafe { &*(prover_key as *const crate::prover::ProverKey) };
+    let mut seed = [0u8; 32];
+    unsafe { ptr::copy_nonoverlapping(projection_seed, seed.as_mut_ptr(), 32) };
+    let owner = unsafe { core::slice::from_raw_parts(owner_pubkey, owner_pubkey_len) };
+    let app = match unsafe { std::ffi::CStr::from_ptr(app_address) }.to_str() {
+        Ok(a) => a,
+        Err(_) => {
+            set_error("app_address is not UTF-8");
+            return ptr::null_mut();
+        }
+    };
+    enrollment_json(s.finish(pk, &seed, owner, app))
+}
+
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod tests {
@@ -957,6 +1084,36 @@ mod tests {
             hex::encode(crate::attestation_challenge("njd-registrar", 4, &commitment, &v_obf, &proof, &binding))
         );
         hus_typing_session_free(s);
+        hus_prover_key_free(k);
+    }
+
+    #[test]
+    fn a_gesture_session_through_the_c_api() {
+        let challenge = [0x24u8; 16];
+        let s = hus_gesture_session_new(challenge.as_ptr(), challenge.len());
+        assert!(!s.is_null());
+        let mut pat = [0u8; 9];
+        let n = hus_gesture_session_pattern(s, pat.as_mut_ptr(), pat.len()) as usize;
+        assert_eq!(n, 5);
+        let mut st = HusGestureStatus::default();
+        for (i, t0) in [1_000u64, 6_000].iter().enumerate() {
+            for (x, y, p, t) in crate::gesture::tests::trace(&pat[..n], *t0, 0.02 + i as f32 * 0.01, false) {
+                assert_eq!(hus_gesture_session_point(s, x, y, p, t), 0);
+            }
+            assert_eq!(hus_gesture_session_end_stroke(s, &mut st), 0);
+        }
+        assert_eq!((st.phase, st.strokes, st.total, st.failure), (3, 2, 2, 0));
+        let k = pk_handle();
+        let seed = [3u8; 32];
+        let owner = [9u8; 32];
+        let app = std::ffi::CString::new("njd-registrar").unwrap();
+        let out = hus_gesture_session_finish(s, k, seed.as_ptr(), owner.as_ptr(), owner.len(), app.as_ptr());
+        assert!(!out.is_null());
+        let json: serde_json::Value =
+            serde_json::from_str(unsafe { std::ffi::CStr::from_ptr(out) }.to_str().unwrap()).unwrap();
+        hus_free_string(out);
+        assert_eq!(json["modality_id"], 5);
+        hus_gesture_session_free(s);
         hus_prover_key_free(k);
     }
 

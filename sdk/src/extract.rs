@@ -235,9 +235,8 @@ impl Extractor for TouchExtractor {
         vec.push(normalize_std(std_dev(&vx, mean(&vx))));
         vec.push(normalize_std(std_dev(&vy, mean(&vy))));
         // Total distance
-        let total_dist: f32 = xs
-            .windows(2)
-            .map(|w| ((w[1] - w[0]).powi(2) + (ys[1] - ys[0]).powi(2)).sqrt())
+        let total_dist: f32 = (1..event_count)
+            .map(|i| ((xs[i] - xs[i - 1]).powi(2) + (ys[i] - ys[i - 1]).powi(2)).sqrt())
             .sum();
         vec.push(normalize_mean(total_dist));
         vec.push(normalize_mean(total_dist / event_count.max(1) as f32));

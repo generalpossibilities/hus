@@ -15,6 +15,7 @@ pub mod error;
 pub mod extract;
 pub mod face;
 pub mod face_liveness;
+pub mod gesture;
 pub mod key;
 pub mod liveness;
 pub mod mel;
@@ -53,6 +54,7 @@ pub use projection::{derive_and_project, derive_matrix, project};
 pub use prover::{attestation_challenge, proof_binding, prove_projected, verify_projected};
 pub use quality_gate::{QualityGate, QualityReport};
 pub use typing::TypingEnrollment;
+pub use gesture::GestureEnrollment;
 
 pub(crate) use circuit::r1cs::MAX_PROJ_DIM;
 pub(crate) const PROJ_DIM: usize = MAX_PROJ_DIM;

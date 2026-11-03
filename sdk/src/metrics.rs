@@ -75,7 +75,9 @@ mod tests {
 
     #[test]
     fn initial_snapshot_all_zeros() {
-        let s = HUS_METRICS.snapshot();
+        // A fresh set: the global one counts the proofs other tests make in
+        // parallel.
+        let s = HusMetrics::new().snapshot();
         assert_eq!(s.proofs_generated, 0);
         assert_eq!(s.proofs_verified, 0);
         assert_eq!(s.proofs_failed, 0);
