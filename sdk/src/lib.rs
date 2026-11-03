@@ -30,6 +30,7 @@ pub mod prover;
 pub mod quality;
 pub mod quality_gate;
 pub mod typing;
+pub mod voice;
 #[cfg(feature = "wasm-capture")]
 pub mod wasm;
 
@@ -55,6 +56,7 @@ pub use prover::{attestation_challenge, proof_binding, prove_projected, verify_p
 pub use quality_gate::{QualityGate, QualityReport};
 pub use typing::TypingEnrollment;
 pub use gesture::GestureEnrollment;
+pub use voice::VoiceEnrollment;
 
 pub(crate) use circuit::r1cs::MAX_PROJ_DIM;
 pub(crate) const PROJ_DIM: usize = MAX_PROJ_DIM;

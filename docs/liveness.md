@@ -83,10 +83,25 @@ The two traces must take a similar time. The stroke features
 (`TouchExtractor`, averaged over both traces) are the biometric: weak at
 telling people apart, like typing.
 
+## Voice (`voice`)
+
+The app shows six digits one at a time, at moments derived from
+`SHA-256("hus.voice.v1" ‖ challenge)` (1.5 s of quiet first, then every
+1.5–2.3 s), and records 16 kHz mono audio from the moment it starts. HUS
+finds speech by energy against the lead-in's noise floor and requires:
+quiet during the lead-in, speech starting 0.12–1.3 s after each digit
+appears (at least 0.2 s of it), and a pause just before each next digit.
+Each digit's snippet is embedded with the pinned ECAPA model; every pair
+must be similar (cosine ≥ 0.3), and their mean is proved.
+
+**Limit:** it checks timing and one speaker, not *which* digits were said
+(no speech recognition). A recording timed by hand to the prompts passes.
+
 ## Files the session needs
 
 - **Face model**: `arcface.onnx`, pinned by SHA-256 in `model_registry`
   (`FaceModel::load` refuses any other file). 131 MB; download once.
+- **Voice model**: `voxceleb_ECAPA512_LM.onnx`, pinned the same way (`VoiceModel::load`), 24 MB.
 - **Proving key**: pinned by SHA-256 in `prover::PROVING_KEY_SHA256`.
   `ProverKey::load` checks the hash, then skips the per-point curve checks
   (48 s on a laptop, minutes on a phone; 50 ms without). The key changes
@@ -100,6 +115,8 @@ hus_face_model_load[_file] / hus_face_model_free
 hus_face_session_new(challenge) / _actions / _push(signals, frame, &status) / _finish → JSON / _free
 hus_typing_session_new(challenge) / _code / _push(key, press_ms, release_ms, &status) / _finish → JSON / _free
 hus_gesture_session_new(challenge) / _pattern / _point(x, y, pressure, t_ms) / _end_stroke(&status) / _finish → JSON / _free
+hus_voice_model_load_file / hus_voice_model_free
+hus_voice_session_new(challenge) / _schedule / _push(samples) / _end(&status) / _finish(model, …) → JSON / _free
 hus_free_string, hus_last_error
 ```
 

@@ -28,6 +28,7 @@ pub enum EnrollError {
     BadChallenge,
     NotLive,
     DifferentFaces { min_similarity: f32 },
+    NotSameSpeaker { min_similarity: f32 },
     WrongModel,
     Model(String),
     Prove(String),
@@ -38,6 +39,9 @@ impl core::fmt::Display for EnrollError {
         match self {
             EnrollError::BadChallenge => write!(f, "challenge must be at least 16 bytes"),
             EnrollError::NotLive => write!(f, "the liveness check has not passed"),
+            EnrollError::NotSameSpeaker { min_similarity } => {
+                write!(f, "the digits don't sound like one speaker (similarity {min_similarity:.2})")
+            }
             EnrollError::DifferentFaces { min_similarity } => {
                 write!(f, "the face changed during the session (similarity {min_similarity:.2})")
             }

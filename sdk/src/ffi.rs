@@ -1028,6 +1028,171 @@ pub extern "C" fn hus_gesture_session_finish(
     enrollment_json(s.finish(pk, &seed, owner, app))
 }
 
+// ---------------------------------------------------------------------------
+// Voice enrolment session (see `voice`). The app shows each digit at the
+// session's scheduled time and records 16 kHz mono 16-bit audio.
+// ---------------------------------------------------------------------------
+
+/// `phase`: 0 recording, 3 done, 4 failed. `failure`: see
+/// `voice::VoiceFailure::id` (0 = none).
+#[repr(C)]
+#[derive(Default)]
+pub struct HusVoiceStatus {
+    pub phase: u32,
+    pub failure: u32,
+}
+
+/// Load the voice model (must be the model HUS pins) from a file.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_voice_model_load_file(path: *const c_char) -> *mut c_void {
+    let Some(bytes) = read_path(path) else { return ptr::null_mut() };
+    #[cfg(feature = "ml")]
+    {
+        match crate::voice::VoiceModel::load(&bytes) {
+            Ok(m) => alloc::boxed::Box::into_raw(alloc::boxed::Box::new(m)) as *mut c_void,
+            Err(e) => {
+                set_error(&alloc::format!("{e}"));
+                ptr::null_mut()
+            }
+        }
+    }
+    #[cfg(not(feature = "ml"))]
+    {
+        let _ = bytes;
+        set_error("built without the `ml` feature");
+        ptr::null_mut()
+    }
+}
+
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_voice_model_free(model: *mut c_void) {
+    if !model.is_null() {
+        drop(unsafe { alloc::boxed::Box::from_raw(model as *mut crate::voice::VoiceModel) });
+    }
+}
+
+/// Start a voice session for the verifier's single-use `challenge`.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_voice_session_new(challenge: *const u8, challenge_len: usize) -> *mut c_void {
+    if challenge.is_null() {
+        set_error("null pointer argument");
+        return ptr::null_mut();
+    }
+    let c = unsafe { core::slice::from_raw_parts(challenge, challenge_len) };
+    match crate::voice::VoiceEnrollment::new(c, crate::voice::VoiceConfig::default()) {
+        Ok(s) => alloc::boxed::Box::into_raw(alloc::boxed::Box::new(s)) as *mut c_void,
+        Err(e) => {
+            set_error(&alloc::format!("{e}"));
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_voice_session_free(session: *mut c_void) {
+    if !session.is_null() {
+        drop(unsafe { alloc::boxed::Box::from_raw(session as *mut crate::voice::VoiceEnrollment) });
+    }
+}
+
+/// The digits and when each appears (ms after recording starts). Writes up
+/// to `cap` of each and returns how many there are; `duration_ms` (may be
+/// null) receives when the recording may stop.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_voice_session_schedule(
+    session: *const c_void,
+    digits: *mut u8,
+    at_ms: *mut u32,
+    cap: usize,
+    duration_ms: *mut u32,
+) -> i32 {
+    if session.is_null() || digits.is_null() || at_ms.is_null() {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let s = unsafe { &*(session as *const crate::voice::VoiceEnrollment) };
+    for (i, (d, at)) in s.schedule().iter().take(cap).enumerate() {
+        unsafe {
+            *digits.add(i) = *d;
+            *at_ms.add(i) = *at;
+        }
+    }
+    if !duration_ms.is_null() {
+        unsafe { *duration_ms = s.duration_ms() };
+    }
+    s.schedule().len() as i32
+}
+
+/// More audio (16 kHz mono, 16-bit), in order from the start.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_voice_session_push(session: *mut c_void, samples: *const i16, count: usize) -> i32 {
+    if session.is_null() || samples.is_null() {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let s = unsafe { &mut *(session as *mut crate::voice::VoiceEnrollment) };
+    s.push(unsafe { core::slice::from_raw_parts(samples, count) });
+    0
+}
+
+/// The recording ended: judges it and writes the result to `out`.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_voice_session_end(session: *mut c_void, out: *mut HusVoiceStatus) -> i32 {
+    use crate::voice::VoicePhase;
+    if session.is_null() || out.is_null() {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let s = unsafe { &mut *(session as *mut crate::voice::VoiceEnrollment) };
+    let (phase, failure) = match s.end() {
+        VoicePhase::Recording => (0, 0),
+        VoicePhase::Done => (3, 0),
+        VoicePhase::Failed(f) => (4, f.id()),
+    };
+    unsafe { *out = HusVoiceStatus { phase, failure } };
+    0
+}
+
+/// Finish a passed recording with a model from `hus_voice_model_load_file`;
+/// otherwise as `hus_face_session_finish`.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_voice_session_finish(
+    session: *const c_void,
+    model: *const c_void,
+    prover_key: *const c_void,
+    projection_seed: *const u8,
+    owner_pubkey: *const u8,
+    owner_pubkey_len: usize,
+    app_address: *const c_char,
+) -> *mut c_char {
+    if session.is_null() || model.is_null() || prover_key.is_null() || projection_seed.is_null() || owner_pubkey.is_null() || app_address.is_null() {
+        set_error("null pointer argument");
+        return ptr::null_mut();
+    }
+    let s = unsafe { &*(session as *const crate::voice::VoiceEnrollment) };
+    let m = unsafe { &*(model as *const crate::voice::VoiceModel) };
+    let pk = unsafe { &*(prover_key as *const crate::prover::ProverKey) };
+    let mut seed = [0u8; 32];
+    unsafe { ptr::copy_nonoverlapping(projection_seed, seed.as_mut_ptr(), 32) };
+    let owner = unsafe { core::slice::from_raw_parts(owner_pubkey, owner_pubkey_len) };
+    let app = match unsafe { std::ffi::CStr::from_ptr(app_address) }.to_str() {
+        Ok(a) => a,
+        Err(_) => {
+            set_error("app_address is not UTF-8");
+            return ptr::null_mut();
+        }
+    };
+    enrollment_json(s.finish(m, pk, &seed, owner, app))
+}
+
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod tests {
@@ -1115,6 +1280,25 @@ mod tests {
         assert_eq!(json["modality_id"], 5);
         hus_gesture_session_free(s);
         hus_prover_key_free(k);
+    }
+
+    #[test]
+    fn a_voice_session_through_the_c_api() {
+        let challenge = crate::voice::tests::CHALLENGE;
+        let s = hus_voice_session_new(challenge.as_ptr(), challenge.len());
+        assert!(!s.is_null());
+        let (mut digits, mut at, mut dur) = ([0u8; 12], [0u32; 12], 0u32);
+        let n = hus_voice_session_schedule(s, digits.as_mut_ptr(), at.as_mut_ptr(), 12, &mut dur) as usize;
+        assert_eq!(n, 6);
+        let sched: Vec<(u8, u32)> = (0..n).map(|i| (digits[i], at[i])).collect();
+        let pcm = crate::voice::tests::recording(&sched, dur + 200, 350, 600, 180.0);
+        for chunk in pcm.chunks(1_000) {
+            assert_eq!(hus_voice_session_push(s, chunk.as_ptr(), chunk.len()), 0);
+        }
+        let mut st = HusVoiceStatus::default();
+        assert_eq!(hus_voice_session_end(s, &mut st), 0);
+        assert_eq!((st.phase, st.failure), (3, 0));
+        hus_voice_session_free(s);
     }
 
     #[test]
