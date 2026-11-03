@@ -37,9 +37,9 @@ corners). HUS:
 2. **Requires a rest pose before and after each action** (looking straight,
    eyes open, not smiling, held 400 ms) and crops the face there: four
    aligned 112×112 crops (ArcFace 5-point alignment) from the camera frame.
-3. **Fails the session** on two faces, a lost face (over 0.7 s), a changed
+3. **Fails the session** on two faces, a lost face (over 1.5 s), a changed
    tracking id, a face that jumps between frames, frames that stop or go
-   backwards, an action not done within 7 s, or **a different action than
+   backwards, an action not done within 10 s, or **a different action than
    the one asked for** (a recording that runs through every action can't
    wait for its cue). A blink never counts as wrong.
 4. **Checks identity on `finish`**: every pair of crops must embed to cosine

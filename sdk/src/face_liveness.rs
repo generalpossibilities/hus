@@ -106,11 +106,11 @@ impl Default for LivenessConfig {
         LivenessConfig {
             actions: 3,
             max_frame_gap_ms: 1_000,
-            max_absent_ms: 700,
+            max_absent_ms: 1_500,
             max_total_ms: 90_000,
             settle_timeout_ms: 30_000,
-            action_timeout_ms: 7_000,
-            return_timeout_ms: 6_000,
+            action_timeout_ms: 10_000,
+            return_timeout_ms: 8_000,
             neutral_hold_ms: 400,
             neutral_yaw: 12.0,
             neutral_pitch: 15.0,
@@ -698,7 +698,7 @@ pub(crate) mod tests {
         let mut trace = passing_trace();
         trace[2].faces = 0;
         assert_eq!(run(&trace).status().phase, Phase::Done);
-        for s in trace.iter_mut().skip(8).take(9) {
+        for s in trace.iter_mut().skip(8).take(18) {
             s.faces = 0;
         }
         assert_eq!(run(&trace).status().phase, Phase::Failed(Failure::FaceLost));
