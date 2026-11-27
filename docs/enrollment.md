@@ -77,11 +77,12 @@ different apps can't be linked to each other or to a registration.
   could both pass the comparison before either is stored. Operators must lock,
   compare and insert as one step; on chain the next-index binding already orders
   enrolments.
-- **Recovery.** A new credential means new nullifiers, which would let a person
-  sign up again in every app. Revoking the old enrolment doesn't help: apps have
-  already counted the old nullifier. The likely fix is for the committee to keep
-  the credential secret under threshold encryption and return the same secret when
-  the person is scanned again and matched, so their nullifiers don't change.
+- **Recovery.** A new secret would mean new nullifiers, letting a person sign up
+  again in an app. Design in [recovery.md](recovery.md): no escrow and nothing
+  restored; a re-scan finds the person's existing slot in the app's registry and
+  gives it a new key, the old credential dies, apps count only accounts that can
+  still prove membership, and one-time actions only accept credentials issued
+  before they opened.
 - **Production keys** for the membership circuit must come from the Hermez Powers
   of Tau; the current ones are from a local test setup.
 - **Thresholds** for iris and fingerprint matching are calibrated on synthetic data
