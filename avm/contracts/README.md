@@ -17,6 +17,7 @@ Everything here is MIT-licensed. It is laid out like
 | `examples/hus-zk/HOST-FUNCTIONS.md` | The specification of the three host functions we ask AVM to add. |
 | `examples/bn254-ops/` | AVM contract: G1 add and multiplication through `hus-zk`, checked on the stand; with `--features native`, also the pairing check. |
 | `examples/poseidon-bench/` | AVM contract measuring the circuits' Poseidon Merkle nodes on the stand: a depth-20 insertion costs 26–27M FUEL of the 1.03B per-message cap (SDK 0.6.5). |
+| `examples/halo2-verify/` | AVM contract verifying the Halo2 membership proof (KZG/SHPLONK, BN254) on chain with the real halo2 verifier: 350–351M FUEL, about a third of the message cap (SDK 0.6.5). |
 | `scripts/` | Local-stand end-to-end and load tests. |
 
 ## `hus-registry`

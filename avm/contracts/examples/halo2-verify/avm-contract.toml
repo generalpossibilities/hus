@@ -1,0 +1,40 @@
+[descriptor]
+execution_mode = "message_isolated"
+state_schema_id = "4848484848484848484848484848484848484848484848484848484848484848"
+owner_key_offset = 0
+
+[build]
+stack_bytes = 262144
+arena_bytes = 1048576
+max_memory_bytes = 33554432
+
+[bindings]
+enabled = true
+
+[abi]
+init_input_type_id = 2
+
+[[abi.types]]
+id = 2
+kind = "bytes"
+name = "bytes"
+
+[[abi.methods]]
+name = "zk.verify"
+input_type_id = 2
+caller = "external"
+
+[[abi.errors]]
+status_code = 2000
+name = "invalid_input"
+message = "Expected the 4 public inputs (128 bytes) followed by the proof"
+
+[[abi.errors]]
+status_code = 2001
+name = "invalid_proof"
+message = "The proof does not verify"
+
+[[abi.errors]]
+status_code = 2002
+name = "unknown_method"
+message = "The method is not supported"

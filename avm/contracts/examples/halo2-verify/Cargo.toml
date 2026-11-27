@@ -1,0 +1,36 @@
+[workspace]
+
+[package]
+name = "halo2-verify"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE.md"
+description = "Verifies HUS's Halo2 membership proof (KZG/SHPLONK on BN254) inside an AVM contract"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+avm-contract-sdk = { path = "../../crates/avm-contract-sdk" }
+halo2-base = { git = "https://github.com/gosh-sh/halo2-lib-zkevm-sha256-and-bls12-381", branch = "bump-halo2-lib-v0.4.1", default-features = false, features = ["halo2-axiom"] }
+serde_json = "1.0"
+# The verifier never draws randomness. "custom" lets getrandom build for bare
+# WASM; no source is registered (that would add an export AVM refuses) and
+# link-time optimization removes the unused path.
+getrandom = { version = "0.2", features = ["custom"] }
+
+# halo2-base with halo2-axiom's default features off: no "multicore" (rayon
+# threads) and no "batch" (getrandom). Same arithmetic, same verifying key.
+[patch."https://github.com/gosh-sh/halo2-lib-zkevm-sha256-and-bls12-381"]
+halo2-base = { path = "vendor/halo2-base" }
+
+# halo2-axiom without halo2curves' "bn256-table" (see vendor/halo2-axiom/Cargo.toml).
+[patch."https://github.com/gosh-sh/halo2-axiom"]
+halo2-axiom = { path = "vendor/halo2-axiom" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
