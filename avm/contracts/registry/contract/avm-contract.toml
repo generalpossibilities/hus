@@ -1,0 +1,110 @@
+[descriptor]
+execution_mode = "message_isolated"
+state_schema_id = "4855535200000000000000000000000000000000000000000000000000000001"
+owner_key_offset = 0
+
+[build]
+stack_bytes = 262144
+arena_bytes = 1048576
+max_memory_bytes = 33554432
+
+[bindings]
+enabled = true
+
+[abi]
+init_input_type_id = 2
+
+[[abi.types]]
+id = 2
+kind = "bytes"
+name = "bytes"
+
+[[abi.methods]]
+name = "registry.enroll"
+input_type_id = 2
+caller = "external"
+
+[[abi.methods]]
+name = "registry.revoke"
+input_type_id = 2
+caller = "external"
+
+[[abi.methods]]
+name = "registry.rotate"
+input_type_id = 2
+caller = "external"
+
+[[abi.methods]]
+name = "registry.signup"
+input_type_id = 2
+caller = "external"
+
+[[abi.errors]]
+status_code = 3100
+name = "invalid_input"
+message = "Malformed arguments"
+
+[[abi.errors]]
+status_code = 3101
+name = "bad_state"
+message = "The registry state is malformed"
+
+[[abi.errors]]
+status_code = 3102
+name = "not_canonical"
+message = "A field element is not canonical, or an identity commitment is zero"
+
+[[abi.errors]]
+status_code = 3103
+name = "bad_signatures"
+message = "Not enough valid, distinct committee signatures for this registry and operation"
+
+[[abi.errors]]
+status_code = 3104
+name = "duplicate"
+message = "This identity commitment is already enrolled"
+
+[[abi.errors]]
+status_code = 3105
+name = "tree_full"
+message = "The registry's tree is full"
+
+[[abi.errors]]
+status_code = 3106
+name = "no_such_leaf"
+message = "No enrolment at that index"
+
+[[abi.errors]]
+status_code = 3107
+name = "already_revoked"
+message = "That enrolment is already revoked"
+
+[[abi.errors]]
+status_code = 3108
+name = "bad_path"
+message = "The sibling path does not lead to the current root"
+
+[[abi.errors]]
+status_code = 3109
+name = "wrong_scope"
+message = "The proof is for another scope"
+
+[[abi.errors]]
+status_code = 3110
+name = "unknown_root"
+message = "The proof is against a root this registry does not accept"
+
+[[abi.errors]]
+status_code = 3111
+name = "nullifier_used"
+message = "This nullifier has already signed up"
+
+[[abi.errors]]
+status_code = 3112
+name = "invalid_proof"
+message = "The membership proof does not verify"
+
+[[abi.errors]]
+status_code = 3113
+name = "unknown_method"
+message = "The method is not supported"

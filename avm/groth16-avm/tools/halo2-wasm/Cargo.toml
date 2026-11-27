@@ -22,7 +22,7 @@ panic = "abort"
 [workspace]
 
 [patch."https://github.com/gosh-sh/halo2-lib-zkevm-sha256-and-bls12-381"]
-halo2-base = { path = "../../../contracts/examples/halo2-verify/vendor/halo2-base" }
+halo2-base = { path = "../../../contracts/registry/contract/vendor/halo2-base" }
 
 [patch."https://github.com/gosh-sh/halo2-axiom"]
-halo2-axiom = { path = "../../../contracts/examples/halo2-verify/vendor/halo2-axiom" }
+halo2-axiom = { path = "../../../contracts/registry/contract/vendor/halo2-axiom" }

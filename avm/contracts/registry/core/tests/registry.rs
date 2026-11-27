@@ -1,0 +1,232 @@
+use ed25519_dalek::{Signer, SigningKey};
+use hus_registry_core::field::Fr;
+use hus_registry_core::tree::DEPTH;
+use hus_registry_core::*;
+use rand::{Rng, SeedableRng};
+
+struct TestEnv {
+    proof_ok: bool,
+}
+
+impl Env for TestEnv {
+    fn ed25519_verify(&self, key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool {
+        let Ok(k) = ed25519_dalek::VerifyingKey::from_bytes(key) else { return false };
+        k.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(sig)).is_ok()
+    }
+    fn verify_membership(&self, _: &[u8; 128], proof: &[u8]) -> bool {
+        self.proof_ok && proof == b"proof"
+    }
+}
+
+const ME: Address = [7u8; 64];
+const OTHER: Address = [8u8; 64];
+const OWNER: [u8; 32] = [1u8; 32];
+
+fn committee(n: u8) -> Vec<SigningKey> {
+    (0..n).map(|i| SigningKey::from_bytes(&[i + 10; 32])).collect()
+}
+
+fn scope() -> [u8; 32] {
+    Fr::from_u64(77).to_le()
+}
+
+fn init_data(t: u8, keys: &[SigningKey]) -> Vec<u8> {
+    let mut d = scope().to_vec();
+    d.push(t);
+    d.push(keys.len() as u8);
+    for k in keys {
+        d.extend_from_slice(k.verifying_key().as_bytes());
+    }
+    d
+}
+
+fn sign(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut s = vec![who.len() as u8];
+    for &i in who {
+        s.push(i);
+        s.extend_from_slice(&keys[i as usize].sign(msg).to_bytes());
+    }
+    s
+}
+
+fn id(secret: u64) -> [u8; 32] {
+    identity_commitment(&Fr::from_u64(secret))
+}
+
+fn enroll_body(keys: &[SigningKey], who: &[u8], me: &Address, index: u32, identity: [u8; 32], record: [u8; 32]) -> Vec<u8> {
+    let mut b = identity.to_vec();
+    b.extend_from_slice(&record);
+    b.extend(sign(keys, who, &enroll_message(me, index, &identity, &record)));
+    b
+}
+
+fn env() -> TestEnv {
+    TestEnv { proof_ok: true }
+}
+
+/// The registry from `secrets`, enrolled in order by members 0 and 1 of 3.
+fn registry(keys: &[SigningKey], secrets: impl IntoIterator<Item = u64>) -> Vec<u8> {
+    let mut s = init(&OWNER, &init_data(2, keys)).unwrap();
+    for (i, sec) in secrets.into_iter().enumerate() {
+        let b = enroll_body(keys, &[0, 1], &ME, i as u32, id(sec), [sec as u8; 32]);
+        s = enroll(&s, &ME, &b, &env()).unwrap().apply(&s);
+    }
+    s
+}
+
+#[test]
+fn root_matches_the_membership_proofs_tree() {
+    // circuits/examples/export_proof.rs proves membership in the tree of
+    // identity_commitment(1000..1009); its public input 0 is that root.
+    let keys = committee(3);
+    let s = registry(&keys, 1000..1009);
+    let public = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/halo2-verify/data/public.bin")).unwrap();
+    assert_eq!(root(&s).unwrap(), public[..32]);
+    assert_eq!(root(&s).unwrap(), root_of(&leaves(&s).unwrap()));
+    assert_eq!(root_of(&[]), consts::ZEROS[DEPTH]);
+}
+
+#[test]
+fn appends_and_revocations_keep_the_root_exact() {
+    let keys = committee(3);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(3);
+    let mut s = init(&OWNER, &init_data(2, &keys)).unwrap();
+    let mut count = 0u32;
+    for step in 0..60u64 {
+        let ls = leaves(&s).unwrap();
+        let live: Vec<usize> = (0..ls.len()).filter(|&i| ls[i] != [0; 32]).collect();
+        if !live.is_empty() && rng.gen_bool(0.3) {
+            let index = live[rng.gen_range(0..live.len())];
+            let mut b = (index as u32).to_le_bytes().to_vec();
+            for sib in path(&ls, index) {
+                b.extend_from_slice(&sib);
+            }
+            let nonce = s[72..80].try_into().map(u64::from_le_bytes).unwrap();
+            b.extend(sign(&keys, &[2, 0], &revoke_message(&ME, nonce, index as u32)));
+            s = revoke(&s, &ME, &b, &env()).unwrap().apply(&s);
+        } else {
+            let b = enroll_body(&keys, &[1, 2], &ME, count, id(5000 + step), [0; 32]);
+            s = enroll(&s, &ME, &b, &env()).unwrap().apply(&s);
+            count += 1;
+        }
+        assert_eq!(root(&s).unwrap(), root_of(&leaves(&s).unwrap()), "step {step}");
+    }
+}
+
+#[test]
+fn enrolment_needs_t_distinct_valid_signatures_for_this_registry_and_index() {
+    let keys = committee(3);
+    let s = registry(&keys, [1, 2]);
+    let ok = |b: &[u8]| enroll(&s, &ME, b, &env());
+    let (identity, record) = (id(3), [3u8; 32]);
+    assert!(ok(&enroll_body(&keys, &[2, 0], &ME, 2, identity, record)).is_ok());
+    assert_eq!(ok(&enroll_body(&keys, &[1], &ME, 2, identity, record)).err(), Some(Error::BadSignatures), "one of two");
+    assert_eq!(ok(&enroll_body(&keys, &[1, 1], &ME, 2, identity, record)).err(), Some(Error::BadSignatures), "same signer twice");
+    assert_eq!(ok(&enroll_body(&keys, &[0, 1], &OTHER, 2, identity, record)).err(), Some(Error::BadSignatures), "signed for another registry");
+    assert_eq!(ok(&enroll_body(&keys, &[0, 1], &ME, 1, identity, record)).err(), Some(Error::BadSignatures), "old index (replay)");
+    let outsider = SigningKey::from_bytes(&[99; 32]);
+    let mut forged = enroll_body(&keys, &[0], &ME, 2, identity, record);
+    forged[64] = 2;
+    forged.push(2);
+    forged.extend_from_slice(&outsider.sign(&enroll_message(&ME, 2, &identity, &record)).to_bytes());
+    assert_eq!(ok(&forged).err(), Some(Error::BadSignatures), "an outsider's signature");
+    assert_eq!(ok(&enroll_body(&keys, &[0, 1], &ME, 2, id(1), record)).err(), Some(Error::Duplicate));
+    let mut big = [0xffu8; 32];
+    big[31] = 0x40;
+    assert_eq!(ok(&enroll_body(&keys, &[0, 1], &ME, 2, big, record)).err(), Some(Error::NotCanonical));
+    assert_eq!(ok(&enroll_body(&keys, &[0, 1], &ME, 2, [0; 32], record)).err(), Some(Error::NotCanonical));
+}
+
+fn signup_body(root: [u8; 32], scope: [u8; 32], nullifier: u64, signal: u64) -> Vec<u8> {
+    let mut b = root.to_vec();
+    b.extend_from_slice(&scope);
+    b.extend_from_slice(&Fr::from_u64(nullifier).to_le());
+    b.extend_from_slice(&Fr::from_u64(signal).to_le());
+    b.extend_from_slice(b"proof");
+    b
+}
+
+#[test]
+fn signup_checks_scope_root_nullifier_and_proof() {
+    let keys = committee(3);
+    let s = registry(&keys, [1, 2, 3]);
+    let r = root(&s).unwrap();
+    let s2 = signup(&s, &signup_body(r, scope(), 11, 1), &env()).unwrap().apply(&s);
+    assert_eq!(signups(&s2).unwrap(), vec![(Fr::from_u64(11).to_le(), Fr::from_u64(1).to_le())]);
+    assert_eq!(signup(&s2, &signup_body(r, scope(), 11, 2), &env()).err(), Some(Error::NullifierUsed));
+    assert_eq!(signup(&s, &signup_body(r, Fr::from_u64(78).to_le(), 11, 1), &env()).err(), Some(Error::WrongScope));
+    assert_eq!(signup(&s, &signup_body([5; 32], scope(), 11, 1), &env()).err(), Some(Error::UnknownRoot));
+    assert_eq!(signup(&s, &signup_body(r, scope(), 11, 1), &TestEnv { proof_ok: false }).err(), Some(Error::InvalidProof));
+    // A recent root is still accepted after more enrolments.
+    let b = enroll_body(&keys, &[0, 1], &ME, 3, id(4), [0; 32]);
+    let s3 = enroll(&s2, &ME, &b, &env()).unwrap().apply(&s2);
+    assert!(signup(&s3, &signup_body(r, scope(), 12, 1), &env()).is_ok());
+}
+
+#[test]
+fn revocation_needs_the_right_path_and_forgets_older_roots() {
+    let keys = committee(3);
+    let s = registry(&keys, [1, 2, 3, 4, 5]);
+    let before = root(&s).unwrap();
+    let ls = leaves(&s).unwrap();
+    let body = |index: u32, sibs: [[u8; 32]; DEPTH], nonce: u64| {
+        let mut b = index.to_le_bytes().to_vec();
+        for x in sibs {
+            b.extend_from_slice(&x);
+        }
+        b.extend(sign(&keys, &[0, 2], &revoke_message(&ME, nonce, index)));
+        b
+    };
+    let mut wrong = path(&ls, 2);
+    wrong[3] = Fr::from_u64(1).to_le();
+    assert_eq!(revoke(&s, &ME, &body(2, wrong, 0), &env()).err(), Some(Error::BadPath));
+    assert_eq!(revoke(&s, &ME, &body(9, path(&ls, 2), 0), &env()).err(), Some(Error::NoSuchLeaf));
+    let s2 = revoke(&s, &ME, &body(2, path(&ls, 2), 0), &env()).unwrap().apply(&s);
+    assert_eq!(leaves(&s2).unwrap()[2], [0; 32]);
+    // The same signatures can't be replayed (the counter moved), and a leaf can't go twice.
+    assert_eq!(revoke(&s2, &ME, &body(2, path(&leaves(&s2).unwrap(), 2), 0), &env()).err(), Some(Error::AlreadyRevoked));
+    assert_eq!(revoke(&s2, &ME, &body(3, path(&leaves(&s2).unwrap(), 3), 0), &env()).err(), Some(Error::BadSignatures));
+    // A proof against the root that still held the revoked person is refused.
+    assert_eq!(signup(&s2, &signup_body(before, scope(), 11, 1), &env()).err(), Some(Error::UnknownRoot));
+    assert!(signup(&s2, &signup_body(root(&s2).unwrap(), scope(), 11, 1), &env()).is_ok());
+    // Appending after a revocation keeps the root exact (the frontier was patched).
+    let b = enroll_body(&keys, &[0, 1], &ME, 5, id(6), [0; 32]);
+    let s3 = enroll(&s2, &ME, &b, &env()).unwrap().apply(&s2);
+    assert_eq!(root(&s3).unwrap(), root_of(&leaves(&s3).unwrap()));
+}
+
+#[test]
+fn rotation_replaces_the_committee() {
+    let keys = committee(3);
+    let s = registry(&keys, [1]);
+    let new = committee(5)[2..].to_vec(); // members 12, 13, 14
+    let mut b = vec![3u8, 3];
+    for k in &new {
+        b.extend_from_slice(k.verifying_key().as_bytes());
+    }
+    let new_keys: Vec<[u8; 32]> = new.iter().map(|k| k.verifying_key().to_bytes()).collect();
+    b.extend(sign(&keys, &[0, 1], &rotate_message(&ME, 0, 3, &new_keys)));
+    let s2 = rotate(&s, &ME, &b, &env()).unwrap().apply(&s);
+    // Old members can no longer enrol; the new ones (all 3 of 3) can.
+    assert_eq!(enroll(&s2, &ME, &enroll_body(&keys, &[0, 1], &ME, 1, id(2), [0; 32]), &env()).err(), Some(Error::BadSignatures));
+    assert!(enroll(&s2, &ME, &enroll_body(&new, &[0, 1, 2], &ME, 1, id(2), [0; 32]), &env()).is_ok());
+    assert_eq!(enroll(&s2, &ME, &enroll_body(&new, &[0, 1], &ME, 1, id(2), [0; 32]), &env()).err(), Some(Error::BadSignatures));
+}
+
+#[test]
+fn init_validates_its_data_and_state_is_checked() {
+    let keys = committee(3);
+    assert!(init(&OWNER, &init_data(0, &keys)).is_err());
+    assert!(init(&OWNER, &init_data(4, &keys)).is_err());
+    let mut d = init_data(2, &keys);
+    d.push(0);
+    assert_eq!(init(&OWNER, &d).err(), Some(Error::InvalidInput));
+    let s = init(&OWNER, &init_data(2, &keys)).unwrap();
+    assert_eq!(s.len(), HEADER_LEN);
+    assert_eq!(&s[..32], &OWNER);
+    assert_eq!(root(&s).unwrap(), consts::ZEROS[DEPTH]);
+    assert_eq!(root(&s[..100]).err(), Some(Error::BadState));
+    let mut bad = s.clone();
+    bad.push(1);
+    assert_eq!(root(&bad).err(), Some(Error::BadState));
+}

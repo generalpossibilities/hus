@@ -1,0 +1,458 @@
+//! HUS registry state machine, independent of the AVM SDK so it can be tested
+//! natively.
+//!
+//! A registry belongs to one app (one nullifier `scope`). It keeps:
+//!
+//! - a Poseidon Merkle tree of **identity commitments** (depth 20), computed on
+//!   chain, plus the last 32 roots;
+//! - an append-only log of enrolments (identity commitment ‖ commitment to the
+//!   person's biometric record shares), revocations and sign-ups (nullifier ‖
+//!   signal).
+//!
+//! Biometric data never reaches the chain: the matching committee finds
+//! duplicates off chain and signs what may enter. Operations:
+//!
+//! | Operation | Authorised by | Effect |
+//! |---|---|---|
+//! | `enroll` | t-of-n committee signatures over the next index | append to the tree |
+//! | `revoke` | t-of-n over the operation counter | zero a leaf (with its path); forget older roots |
+//! | `rotate` | t-of-n of the current committee | replace the committee |
+//! | `signup` | a valid membership proof | record an unused nullifier |
+//!
+//! Committee messages name the registry's own address, so a signature for one
+//! registry is useless on another.
+
+#![cfg_attr(not(test), no_std)]
+extern crate alloc;
+
+pub mod consts;
+pub mod field;
+pub mod poseidon;
+pub mod tree;
+
+use alloc::vec::Vec;
+use field::Fr;
+use poseidon::Spec;
+use tree::DEPTH;
+
+pub const MAGIC: [u8; 4] = *b"HUSR";
+pub const VERSION: u8 = 1;
+pub const MAX_COMMITTEE: usize = 16;
+pub const HISTORY: usize = 32;
+/// Log entry: tag (1) ‖ 64 bytes.
+pub const ENTRY: usize = 65;
+
+const O_MAGIC: usize = 32;
+const O_VERSION: usize = 36;
+const O_T: usize = 37;
+const O_N: usize = 38;
+const O_RING: usize = 39;
+const O_SCOPE: usize = 40;
+const O_NONCE: usize = 72;
+const O_COUNT: usize = 80;
+const O_ENTRIES: usize = 84;
+const O_ROOT: usize = 88;
+const O_KEYS: usize = 120;
+const O_HISTORY: usize = O_KEYS + 32 * MAX_COMMITTEE;
+const O_FRONTIER: usize = O_HISTORY + 32 * HISTORY;
+/// Owner (32, read by the runtime at offset 0) and the fixed fields above.
+pub const HEADER_LEN: usize = O_FRONTIER + 32 * DEPTH;
+
+pub const TAG_ENROLL: u8 = 1;
+pub const TAG_REVOKE: u8 = 2;
+pub const TAG_SIGNUP: u8 = 3;
+
+/// Domain of every committee message.
+pub const DOMAIN: &[u8] = b"HUS-REGISTRY-v1";
+
+/// This registry's address: dapp id ‖ account id.
+pub type Address = [u8; 64];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    InvalidInput,
+    BadState,
+    /// A field element is not below the BN254 scalar modulus, or is zero
+    /// where an identity commitment is required.
+    NotCanonical,
+    BadSignatures,
+    Duplicate,
+    TreeFull,
+    NoSuchLeaf,
+    AlreadyRevoked,
+    BadPath,
+    WrongScope,
+    UnknownRoot,
+    NullifierUsed,
+    InvalidProof,
+}
+
+/// What the registry needs from its host.
+pub trait Env {
+    fn ed25519_verify(&self, key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool;
+    /// Verify the membership proof for `public` = root ‖ scope ‖ nullifier ‖
+    /// signal (4 × 32-byte LE field elements).
+    fn verify_membership(&self, public: &[u8; 128], proof: &[u8]) -> bool;
+}
+
+/// A state change: the new header, and bytes appended to the log. Hosts write
+/// it as two patches (or a full replacement).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    pub header: Vec<u8>,
+    pub append: Vec<u8>,
+}
+
+impl Update {
+    pub fn apply(&self, state: &[u8]) -> Vec<u8> {
+        let mut s = self.header.clone();
+        s.extend_from_slice(&state[HEADER_LEN..]);
+        s.extend_from_slice(&self.append);
+        s
+    }
+}
+
+fn u32_at(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+
+fn u64_at(b: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+}
+
+fn arr32(b: &[u8], o: usize) -> [u8; 32] {
+    b[o..o + 32].try_into().unwrap()
+}
+
+fn header_of(state: &[u8]) -> Result<Vec<u8>, Error> {
+    if state.len() < HEADER_LEN || state[O_MAGIC..O_MAGIC + 4] != MAGIC || state[O_VERSION] != VERSION {
+        return Err(Error::BadState);
+    }
+    let log = state.len() - HEADER_LEN;
+    if log % ENTRY != 0 || log / ENTRY != u32_at(state, O_ENTRIES) as usize {
+        return Err(Error::BadState);
+    }
+    Ok(state[..HEADER_LEN].to_vec())
+}
+
+fn entries(state: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    state[HEADER_LEN..].chunks_exact(ENTRY).map(|e| (e[0], &e[1..]))
+}
+
+fn entry(tag: u8, a: &[u8; 32], b: &[u8; 32]) -> Vec<u8> {
+    let mut e = Vec::with_capacity(ENTRY);
+    e.push(tag);
+    e.extend_from_slice(a);
+    e.extend_from_slice(b);
+    e
+}
+
+fn bump_entries(h: &mut [u8], by: u32) {
+    let n = u32_at(h, O_ENTRIES) + by;
+    h[O_ENTRIES..O_ENTRIES + 4].copy_from_slice(&n.to_le_bytes());
+}
+
+fn canonical(b: &[u8; 32]) -> Result<Fr, Error> {
+    Fr::from_le_canonical(b).ok_or(Error::NotCanonical)
+}
+
+fn frontier(h: &[u8]) -> [Fr; DEPTH] {
+    core::array::from_fn(|i| Fr::from_le(&arr32(h, O_FRONTIER + 32 * i)))
+}
+
+fn set_frontier(h: &mut [u8], f: &[Fr; DEPTH]) {
+    for (i, v) in f.iter().enumerate() {
+        h[O_FRONTIER + 32 * i..O_FRONTIER + 32 * i + 32].copy_from_slice(&v.to_le());
+    }
+}
+
+/// Set the root and remember it in the history ring.
+fn set_root(h: &mut [u8], root: &[u8; 32]) {
+    h[O_ROOT..O_ROOT + 32].copy_from_slice(root);
+    let pos = h[O_RING] as usize % HISTORY;
+    h[O_HISTORY + 32 * pos..O_HISTORY + 32 * pos + 32].copy_from_slice(root);
+    h[O_RING] = ((pos + 1) % HISTORY) as u8;
+}
+
+/// Set the root and forget every earlier one.
+fn reset_root(h: &mut [u8], root: &[u8; 32]) {
+    h[O_HISTORY..O_HISTORY + 32 * HISTORY].fill(0);
+    h[O_RING] = 0;
+    set_root(h, root);
+}
+
+fn committee(h: &[u8]) -> (usize, Vec<[u8; 32]>) {
+    let n = h[O_N] as usize;
+    (h[O_T] as usize, (0..n).map(|i| arr32(h, O_KEYS + 32 * i)).collect())
+}
+
+/// `sigs` = count (u8) ‖ count × (key index (u8) ‖ Ed25519 signature (64)).
+/// Every listed signature must be valid and from a distinct member, and at
+/// least `t` of them are needed.
+fn check_signatures(h: &[u8], msg: &[u8], sigs: &[u8], env: &impl Env) -> Result<(), Error> {
+    let (t, keys) = committee(h);
+    let count = *sigs.first().ok_or(Error::InvalidInput)? as usize;
+    if sigs.len() != 1 + 65 * count {
+        return Err(Error::InvalidInput);
+    }
+    let mut seen = 0u32;
+    for s in sigs[1..].chunks_exact(65) {
+        let i = s[0] as usize;
+        let key = keys.get(i).ok_or(Error::BadSignatures)?;
+        if seen & (1 << i) != 0 || !env.ed25519_verify(key, s[1..].try_into().unwrap(), msg) {
+            return Err(Error::BadSignatures);
+        }
+        seen |= 1 << i;
+    }
+    if (seen.count_ones() as usize) < t {
+        return Err(Error::BadSignatures);
+    }
+    Ok(())
+}
+
+pub fn enroll_message(me: &Address, index: u32, identity: &[u8; 32], record: &[u8; 32]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(DOMAIN.len() + 7 + 64 + 4 + 64);
+    m.extend_from_slice(DOMAIN);
+    m.extend_from_slice(b"/enroll");
+    m.extend_from_slice(me);
+    m.extend_from_slice(&index.to_le_bytes());
+    m.extend_from_slice(identity);
+    m.extend_from_slice(record);
+    m
+}
+
+pub fn revoke_message(me: &Address, nonce: u64, index: u32) -> Vec<u8> {
+    let mut m = Vec::with_capacity(DOMAIN.len() + 7 + 64 + 12);
+    m.extend_from_slice(DOMAIN);
+    m.extend_from_slice(b"/revoke");
+    m.extend_from_slice(me);
+    m.extend_from_slice(&nonce.to_le_bytes());
+    m.extend_from_slice(&index.to_le_bytes());
+    m
+}
+
+pub fn rotate_message(me: &Address, nonce: u64, t: u8, keys: &[[u8; 32]]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(DOMAIN.len() + 7 + 64 + 10 + 32 * keys.len());
+    m.extend_from_slice(DOMAIN);
+    m.extend_from_slice(b"/rotate");
+    m.extend_from_slice(me);
+    m.extend_from_slice(&nonce.to_le_bytes());
+    m.push(t);
+    m.push(keys.len() as u8);
+    for k in keys {
+        m.extend_from_slice(k);
+    }
+    m
+}
+
+/// Parse `t ‖ n ‖ n keys` at the start of `b`; returns (t, keys, bytes used).
+fn parse_committee(b: &[u8]) -> Result<(u8, Vec<[u8; 32]>, usize), Error> {
+    let (&t, rest) = b.split_first().ok_or(Error::InvalidInput)?;
+    let (&n, rest) = rest.split_first().ok_or(Error::InvalidInput)?;
+    let n = n as usize;
+    if t == 0 || t as usize > n || n > MAX_COMMITTEE || rest.len() < 32 * n {
+        return Err(Error::InvalidInput);
+    }
+    Ok((t, (0..n).map(|i| arr32(rest, 32 * i)).collect(), 2 + 32 * n))
+}
+
+fn set_committee(h: &mut [u8], t: u8, keys: &[[u8; 32]]) {
+    h[O_T] = t;
+    h[O_N] = keys.len() as u8;
+    h[O_KEYS..O_KEYS + 32 * MAX_COMMITTEE].fill(0);
+    for (i, k) in keys.iter().enumerate() {
+        h[O_KEYS + 32 * i..O_KEYS + 32 * i + 32].copy_from_slice(k);
+    }
+}
+
+fn bump_nonce(h: &mut [u8]) {
+    let n = u64_at(h, O_NONCE) + 1;
+    h[O_NONCE..O_NONCE + 8].copy_from_slice(&n.to_le_bytes());
+}
+
+/// The initial state. `init_data` = scope (32) ‖ t ‖ n ‖ n × Ed25519 key.
+pub fn init(owner: &[u8; 32], init_data: &[u8]) -> Result<Vec<u8>, Error> {
+    let scope: [u8; 32] = init_data.get(..32).ok_or(Error::InvalidInput)?.try_into().unwrap();
+    canonical(&scope)?;
+    let (t, keys, used) = parse_committee(&init_data[32..])?;
+    if 32 + used != init_data.len() {
+        return Err(Error::InvalidInput);
+    }
+    let mut h = alloc::vec![0u8; HEADER_LEN];
+    h[..32].copy_from_slice(owner);
+    h[O_MAGIC..O_MAGIC + 4].copy_from_slice(&MAGIC);
+    h[O_VERSION] = VERSION;
+    h[O_SCOPE..O_SCOPE + 32].copy_from_slice(&scope);
+    set_committee(&mut h, t, &keys);
+    reset_root(&mut h, &consts::ZEROS[DEPTH]);
+    Ok(h)
+}
+
+/// `body` = identity commitment (32) ‖ record commitment (32) ‖ signatures.
+pub fn enroll(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result<Update, Error> {
+    let mut h = header_of(state)?;
+    if body.len() < 65 {
+        return Err(Error::InvalidInput);
+    }
+    let identity = arr32(body, 0);
+    let record = arr32(body, 32);
+    let leaf = canonical(&identity)?;
+    if leaf == Fr::ZERO {
+        return Err(Error::NotCanonical);
+    }
+    let count = u32_at(&h, O_COUNT);
+    if count >= tree::CAPACITY {
+        return Err(Error::TreeFull);
+    }
+    check_signatures(&h, &enroll_message(me, count, &identity, &record), &body[64..], env)?;
+    if entries(state).any(|(tag, e)| tag == TAG_ENROLL && e[..32] == identity) {
+        return Err(Error::Duplicate);
+    }
+    let sp = Spec::new();
+    let mut f = frontier(&h);
+    let root = tree::append(&sp, &mut f, count, leaf);
+    set_frontier(&mut h, &f);
+    set_root(&mut h, &root.to_le());
+    h[O_COUNT..O_COUNT + 4].copy_from_slice(&(count + 1).to_le_bytes());
+    bump_entries(&mut h, 1);
+    Ok(Update { header: h, append: entry(TAG_ENROLL, &identity, &record) })
+}
+
+/// `body` = leaf index (u32) ‖ 20 sibling hashes (leaf upwards) ‖ signatures.
+pub fn revoke(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result<Update, Error> {
+    let mut h = header_of(state)?;
+    const PATH: usize = 4 + 32 * DEPTH;
+    if body.len() < PATH + 1 {
+        return Err(Error::InvalidInput);
+    }
+    let index = u32_at(body, 0);
+    let count = u32_at(&h, O_COUNT);
+    if index >= count {
+        return Err(Error::NoSuchLeaf);
+    }
+    let current = leaves(state)?[index as usize];
+    if current == [0; 32] {
+        return Err(Error::AlreadyRevoked);
+    }
+    let nonce = u64_at(&h, O_NONCE);
+    check_signatures(&h, &revoke_message(me, nonce, index), &body[PATH..], env)?;
+    let mut siblings = [Fr::ZERO; DEPTH];
+    for (i, s) in siblings.iter_mut().enumerate() {
+        *s = canonical(&arr32(body, 4 + 32 * i))?;
+    }
+    let sp = Spec::new();
+    let (old_root, _) = tree::climb(&sp, index, Fr::from_le(&current), &siblings);
+    if old_root.to_le() != arr32(&h, O_ROOT) {
+        return Err(Error::BadPath);
+    }
+    let (new_root, nodes) = tree::climb(&sp, index, Fr::ZERO, &siblings);
+    let mut f = frontier(&h);
+    tree::patch_frontier(&mut f, count, index, &nodes);
+    set_frontier(&mut h, &f);
+    // Older roots still contain the revoked leaf: forget them.
+    reset_root(&mut h, &new_root.to_le());
+    bump_nonce(&mut h);
+    bump_entries(&mut h, 1);
+    let mut idx = [0u8; 32];
+    idx[..4].copy_from_slice(&index.to_le_bytes());
+    Ok(Update { header: h, append: entry(TAG_REVOKE, &idx, &[0; 32]) })
+}
+
+/// `body` = t ‖ n ‖ n × key ‖ signatures of the current committee.
+pub fn rotate(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result<Update, Error> {
+    let mut h = header_of(state)?;
+    let (t, keys, used) = parse_committee(body)?;
+    let nonce = u64_at(&h, O_NONCE);
+    check_signatures(&h, &rotate_message(me, nonce, t, &keys), &body[used..], env)?;
+    set_committee(&mut h, t, &keys);
+    bump_nonce(&mut h);
+    Ok(Update { header: h, append: Vec::new() })
+}
+
+/// `body` = public (root ‖ scope ‖ nullifier ‖ signal, 4 × 32) ‖ proof.
+pub fn signup(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error> {
+    let mut h = header_of(state)?;
+    if body.len() <= 128 {
+        return Err(Error::InvalidInput);
+    }
+    let public: &[u8; 128] = body[..128].try_into().unwrap();
+    let (root, scope, nullifier, signal) = (arr32(public, 0), arr32(public, 32), arr32(public, 64), arr32(public, 96));
+    for v in [&root, &scope, &nullifier, &signal] {
+        canonical(v)?;
+    }
+    if scope != arr32(&h, O_SCOPE) {
+        return Err(Error::WrongScope);
+    }
+    if root == [0; 32] || !(0..HISTORY).any(|i| arr32(&h, O_HISTORY + 32 * i) == root) {
+        return Err(Error::UnknownRoot);
+    }
+    if entries(state).any(|(tag, e)| tag == TAG_SIGNUP && e[..32] == nullifier) {
+        return Err(Error::NullifierUsed);
+    }
+    if !env.verify_membership(public, &body[128..]) {
+        return Err(Error::InvalidProof);
+    }
+    bump_entries(&mut h, 1);
+    Ok(Update { header: h, append: entry(TAG_SIGNUP, &nullifier, &signal) })
+}
+
+/// Current leaf values in tree order (revoked ones are zero): what a client
+/// needs to build a membership path.
+pub fn leaves(state: &[u8]) -> Result<Vec<[u8; 32]>, Error> {
+    header_of(state)?;
+    let mut out = Vec::new();
+    for (tag, e) in entries(state) {
+        match tag {
+            TAG_ENROLL => out.push(arr32(e, 0)),
+            TAG_REVOKE => {
+                let i = u32::from_le_bytes(e[..4].try_into().unwrap()) as usize;
+                *out.get_mut(i).ok_or(Error::BadState)? = [0; 32];
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Nullifiers and their signals, in sign-up order.
+pub fn signups(state: &[u8]) -> Result<Vec<([u8; 32], [u8; 32])>, Error> {
+    header_of(state)?;
+    Ok(entries(state).filter(|(t, _)| *t == TAG_SIGNUP).map(|(_, e)| (arr32(e, 0), arr32(e, 32))).collect())
+}
+
+pub fn root(state: &[u8]) -> Result<[u8; 32], Error> {
+    Ok(arr32(&header_of(state)?, O_ROOT))
+}
+
+pub fn scope(state: &[u8]) -> Result<[u8; 32], Error> {
+    Ok(arr32(&header_of(state)?, O_SCOPE))
+}
+
+/// The sibling path for `index` from a list of current leaves (client side).
+pub fn path(leaves: &[[u8; 32]], index: usize) -> [[u8; 32]; DEPTH] {
+    let sp = Spec::new();
+    let mut level: Vec<Fr> = leaves.iter().map(Fr::from_le).collect();
+    let mut idx = index;
+    let mut out = [[0u8; 32]; DEPTH];
+    for (h, slot) in out.iter_mut().enumerate() {
+        *slot = level.get(idx ^ 1).copied().unwrap_or_else(|| tree::zero(h)).to_le();
+        level = level.chunks(2).map(|p| poseidon::node(&sp, &p[0], &p.get(1).copied().unwrap_or_else(|| tree::zero(h)))).collect();
+        idx >>= 1;
+    }
+    out
+}
+
+/// The root over a list of leaves (client side, and tests).
+pub fn root_of(leaves: &[[u8; 32]]) -> [u8; 32] {
+    let sp = Spec::new();
+    let mut level: Vec<Fr> = leaves.iter().map(Fr::from_le).collect();
+    for h in 0..DEPTH {
+        level = level.chunks(2).map(|p| poseidon::node(&sp, &p[0], &p.get(1).copied().unwrap_or_else(|| tree::zero(h)))).collect();
+    }
+    level.first().copied().unwrap_or_else(|| tree::zero(DEPTH)).to_le()
+}
+
+/// identity_commitment(secret) = H(TAG_IDENTITY, secret), as the circuits.
+pub fn identity_commitment(secret: &Fr) -> [u8; 32] {
+    poseidon::hash(&Spec::new(), &[Fr::from_u64(consts::TAG_IDENTITY), *secret]).to_le()
+}

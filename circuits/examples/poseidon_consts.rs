@@ -54,6 +54,17 @@ fn main() {
         println!("    [{}, {}],", le(&c[0]), le(&c[1]));
     }
     println!("];");
+    // Hashes of empty subtrees, by height: ZEROS[0] = 0 (an empty leaf),
+    // ZEROS[h] = node(ZEROS[h-1], ZEROS[h-1]); ZEROS[DEPTH] is an empty tree's root.
+    let mut z = vec![Fr::zero()];
+    for h in 1..=hus_circuits::membership::DEPTH {
+        z.push(poseidon::node(z[h - 1], z[h - 1]));
+    }
+    println!("pub const ZEROS: [[u8; 32]; {}] = [", z.len());
+    for v in &z {
+        println!("    {},", le(v));
+    }
+    println!("];");
     // Test vectors.
     println!("/// H(1, 2) = node(1, 2).");
     println!("pub const VECTOR_NODE_1_2: [u8; 32] = {};", le(&poseidon::node(Fr::from(1), Fr::from(2))));

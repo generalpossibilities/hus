@@ -1,0 +1,15 @@
+[package]
+name = "hus-registry-core"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE.md"
+description = "HUS registry state machine: commitments in an on-chain Poseidon tree, committee-signed enrolments and revocations, nullifier-gated sign-ups"
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1.0"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+
+[workspace]

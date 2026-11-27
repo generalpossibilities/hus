@@ -1,0 +1,65 @@
+# HUS registry (AVM)
+
+One registry per app. It answers "is this account a registered person who
+hasn't signed up here before?" without ever holding biometric data.
+
+- **`core/`** (`hus-registry-core`): the state machine, independent of the AVM
+  SDK, tested natively with real Ed25519 signatures (`cargo test --release`).
+- **`contract/`** (`hus-registry`): the AVM contract. Ed25519 through the
+  runtime's precompile, membership proofs through the halo2 verifier (vendored,
+  see `contract/vendor/README.md`), state written as patches when the runtime asks.
+- **`scripts/stand.py`**: end-to-end test and FUEL per operation on a local stand.
+- **`core/examples/fixtures.rs`**: test committee (fixed seeds, **never for real
+  use**), init data and signed call bodies.
+
+## How it works
+
+The matching committee (t-of-n Ed25519 keys) compares a new person's iris and
+fingerprint codes with everyone registered, off chain and in secret, and signs
+what may enter. On chain the registry keeps:
+
+- a **Poseidon Merkle tree of identity commitments** (depth 20), computed by the
+  contract itself, and the last 32 roots;
+- an append-only **log**: enrolments (identity commitment ‖ commitment to the
+  person's biometric record), revocations, sign-ups (nullifier ‖ signal).
+
+| Method | Body | Authorised by | Effect |
+|---|---|---|---|
+| `registry.enroll` | identity ‖ record ‖ sigs | t-of-n over (registry address, **next index**, identity, record) | refuses duplicates; appends to the tree (frontier: no path needed) |
+| `registry.revoke` | index ‖ 20 siblings ‖ sigs | t-of-n over (address, operation counter, index) | checks the path against the root, zeroes the leaf, **forgets older roots** |
+| `registry.rotate` | t ‖ n ‖ keys ‖ sigs | t-of-n of the current committee, over the counter | replaces the committee |
+| `registry.signup` | root ‖ scope ‖ nullifier ‖ signal ‖ proof | a Halo2 membership proof, verified on chain | root must be current or recent, scope this registry's, nullifier unused; records it |
+
+Signatures name the registry's address and a value that moves after every use
+(the next index, or the counter), so they can't be replayed here or used on
+another registry. Every listed signature must be valid and from a distinct
+member.
+
+`init` data: scope (32 bytes, the app's nullifier scope) ‖ t ‖ n ‖ n × Ed25519 key.
+
+State: a 2,296-byte header (owner, configuration, committee, root, root
+history, tree frontier) and 65-byte log entries. Capacity: about 16,000 people
+per registry under SDK 0.6.5's 1 MiB account data limit (4× under 0.6.6);
+splitting a registry across accounts comes later.
+
+## Status
+
+- `scripts/stand.py` passes on the SDK 0.6.5 and 0.6.6 local stands with the
+  same FUEL: enroll 27–28M, signup 265–266M, revoke 53–54M (message cap
+  1,031,871,955). Under 0.6.6 an account may hold 4 MiB of data instead of 1 MiB.
+
+- The embedded verifying key is the k = 13 membership circuit from a **local test
+  setup**. Production keys must come from the Hermez Powers of Tau.
+- Who runs the committee is not decided yet (it needs at least 3 independent
+  operators).
+
+## Run
+
+```
+cd core && cargo test --release            # native, any machine
+
+# on the stand host, as the stand user, next to the SDK's crates/, under a
+# Cargo.toml declaring the SDK crate's workspace
+cd contract && cargo +1.99.1 generate-lockfile && cd ../core && cargo +1.99.1 generate-lockfile && cd ..
+python3 scripts/stand.py --sdk ~/.local/share/avm-sdk/current --out run1
+```
