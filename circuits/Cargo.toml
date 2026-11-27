@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "hus-circuits"
+version = "0.1.0"
+edition = "2021"
+license-file = "../LICENSE.md"
+description = "HUS zero-knowledge circuits (Halo2, KZG/SHPLONK on BN254, verifiable by Acki Nacki's ZKHALO2VERIFYWITHVK)"
+
+[dependencies]
+# The exact stack Acki Nacki's ZKHALO2VERIFYWITHVK verifies (gosh fork of
+# axiom halo2-lib v0.4.1, halo2-axiom backend).
+halo2-base = { git = "https://github.com/gosh-sh/halo2-lib-zkevm-sha256-and-bls12-381", branch = "bump-halo2-lib-v0.4.1", default-features = false, features = ["halo2-axiom"] }
+# Native Poseidon matching halo2-base's in-circuit PoseidonHasher (as DEX.DO uses).
+pse-poseidon = { git = "https://github.com/axiom-crypto/pse-poseidon.git" }
+rand = "0.8"
+serde_json = "1.0"
+
+[dev-dependencies]
+halo2-base = { git = "https://github.com/gosh-sh/halo2-lib-zkevm-sha256-and-bls12-381", branch = "bump-halo2-lib-v0.4.1", default-features = false, features = ["halo2-axiom", "test-utils"] }
+
+[profile.dev]
+opt-level = 3
