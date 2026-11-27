@@ -24,6 +24,7 @@ pub mod model_downloader;
 pub mod model_registry;
 #[cfg(feature = "ml")]
 pub mod onnx;
+pub mod person;
 pub mod projection;
 pub mod prover;
 pub mod quality;
