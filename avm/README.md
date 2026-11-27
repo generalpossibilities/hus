@@ -8,6 +8,8 @@ on-chain WASM execution (RUNWASM / AVM) review request
 
 | Path | Description |
 |---|---|
+| `contracts/` | Rust AVM contracts: `hus-registry` (per-app uniqueness registry), `hus-zk` (BN254/Groth16 library + host-function spec), `bn254-ops`, and local-stand scripts. Laid out like `gosh-sh/avm-sdk`; formerly the separate `~/hus-avm` repo (published as branch `avm-sdk`). See [`contracts/README.md`](./contracts/README.md) |
+| `groth16-avm/` | Pure-WASM Groth16 cost measurements and FUEL optimisation tools |
 | `runwasm-smoke/` | Shellnet smoke-test contract `runWasmSmoke_pubkey.sol` (+ abi/code/tvc, deploy tvcs, `runWasmSmoke.sol`, `hellowasm.sol`) and the wired interface `add.wit` |
 | `wasm-smoke-harness/` | Local Rust harness reproducing the RUNWASM matrix offline (tvm-sdk v3.0.4.an, `wasm_external` + `wasmtime` features). Path deps expect a tvm-sdk checkout at `/tmp/opencode/tvm-sdk-3.0.4` |
 | `wasm-smoke-harness/config/wasm/66fddc0a…` | The wasm binary submitted to the Shellnet node, sha256-named |
