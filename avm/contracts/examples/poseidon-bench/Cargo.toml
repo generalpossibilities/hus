@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "poseidon-bench"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE.md"
+description = "Measures on the AVM local stand what HUS's Poseidon Merkle nodes cost"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+avm-contract-sdk = { path = "../../crates/avm-contract-sdk" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

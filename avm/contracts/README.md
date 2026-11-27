@@ -16,6 +16,7 @@ Everything here is MIT-licensed. It is laid out like
 | `examples/hus-zk/` | Library: BN254 `g1_add`, `g1_mul`, `pairing_check` (EIP-196/197 encoding) and Groth16 verification, with a pure-WASM backend and a native backend over proposed host functions. |
 | `examples/hus-zk/HOST-FUNCTIONS.md` | The specification of the three host functions we ask AVM to add. |
 | `examples/bn254-ops/` | AVM contract: G1 add and multiplication through `hus-zk`, checked on the stand; with `--features native`, also the pairing check. |
+| `examples/poseidon-bench/` | AVM contract measuring the circuits' Poseidon Merkle nodes on the stand: a depth-20 insertion costs 26–27M FUEL of the 1.03B per-message cap (SDK 0.6.5). |
 | `scripts/` | Local-stand end-to-end and load tests. |
 
 ## `hus-registry`
