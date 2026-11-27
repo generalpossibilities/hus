@@ -6,6 +6,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod bitcode;
 pub mod capture;
 pub mod circuit;
 pub mod config;

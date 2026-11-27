@@ -6,14 +6,17 @@
 //!                        Gabor-enhanced binary ridges
 //!             ─minutiae─▶ thinned ridges → endings and bifurcations
 //! FingerTemplate::compare ─▶ minutiae paired under the best alignment
+//! finger_code ─▶ fixed-length spectral code (bits + mask) for the registry,
+//!                compared by Hamming distance over rotations like an iris code
 //! ```
 //!
 //! Pure Rust, no model, `no_std`, so it runs the same on the agent's
 //! Android device as in tests. [`FINGER_MATCH_MIN`] and [`FINGER_MIN_SCORE`]
-//! still have to be calibrated on images from our scanner. Matching works on
-//! minutiae sets; the fixed-length code the on-chain registry needs comes
-//! next.
+//! still have to be calibrated on images from our scanner. The minutiae
+//! matcher is the more accurate check; the fixed-length code is what a
+//! registry can store and compare cheaply.
 
+mod code;
 mod enhance;
 mod image;
 mod matcher;
@@ -24,6 +27,10 @@ pub(crate) mod synth;
 use alloc::vec::Vec;
 use core::f32::consts::PI;
 
+pub use code::{
+    finger_code, is_same_finger_code, FingerCode, FingerCodeMatch, FingerCodeParams, FINGER_CODE_MAX_SHIFT,
+    FINGER_CODE_MIN_BITS, FINGER_CODE_THRESHOLD,
+};
 pub use image::{FingerImage, MAX_SIZE, MIN_SIZE};
 pub use matcher::{FingerMatch, FINGER_MATCH_MIN, FINGER_MIN_SCORE};
 pub use minutiae::{Minutia, MinutiaKind, MAX_MINUTIAE};
@@ -39,8 +46,9 @@ pub enum FingerError {
     /// No finger on the scanner, or too little of one.
     NoFinger,
     TooFewMinutiae { found: usize },
-    /// Serialized template is malformed.
+    /// Serialized template or code is malformed.
     BadTemplate,
+    BadParams,
 }
 
 impl core::fmt::Display for FingerError {
@@ -53,6 +61,7 @@ impl core::fmt::Display for FingerError {
                 write!(f, "only {found} minutiae found (need {MIN_MINUTIAE})")
             }
             FingerError::BadTemplate => write!(f, "malformed fingerprint template"),
+            FingerError::BadParams => write!(f, "invalid fingerprint code parameters"),
         }
     }
 }
@@ -158,6 +167,11 @@ pub fn fingerprint_template(img: &FingerImage) -> Result<FingerTemplate, FingerE
         return Err(FingerError::TooFewMinutiae { found: minutiae.len() });
     }
     Ok(FingerTemplate::new(img.width(), img.height(), &minutiae))
+}
+
+/// The whole pipeline to the fixed-length code.
+pub fn fingerprint_code(img: &FingerImage, params: &FingerCodeParams) -> Result<FingerCode, FingerError> {
+    finger_code(fingerprint_template(img)?.minutiae(), params)
 }
 
 #[cfg(test)]
@@ -315,6 +329,87 @@ mod tests {
                 }
             }
             std::fs::write(std::format!("{dir}/f{s}.gray"), &out).unwrap();
+        }
+    }
+
+    fn code_of(m: &Master, p: &Press) -> FingerCode {
+        finger_code(template_of(m, p).minutiae(), &FingerCodeParams::default()).unwrap()
+    }
+
+    #[test]
+    fn the_same_finger_gives_close_codes() {
+        for seed in 0..5u64 {
+            let m = master(seed);
+            let r = code_of(&m, &Press::clean()).compare(&code_of(&m, &other_press()), FINGER_CODE_MAX_SHIFT).unwrap();
+            assert!(is_same_finger_code(&r), "finger {seed}: {r:?}");
+            // The press turned the finger by 0.2 rad ≈ 4 columns of 128.
+            assert!((3..=5).contains(&r.shift.abs()), "finger {seed}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn different_fingers_give_distant_codes() {
+        let cs: Vec<FingerCode> = (10..22u64).map(|s| code_of(&master(s), &Press { seed: s, ..Press::clean() })).collect();
+        for i in 0..cs.len() {
+            for j in i + 1..cs.len() {
+                let r = cs[i].compare(&cs[j], FINGER_CODE_MAX_SHIFT).unwrap();
+                assert!(!is_same_finger_code(&r), "fingers {i} and {j}: {r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn code_bytes_round_trip_and_reject_garbage() {
+        let c = code_of(&master(2), &Press::clean());
+        let bytes = c.to_bytes();
+        assert_eq!(bytes.len(), 6 + 16 * 24 * 2);
+        assert_eq!(FingerCode::from_bytes(&bytes).unwrap(), c);
+        assert_eq!(FingerCode::from_bytes(&bytes[..50]), Err(FingerError::BadTemplate));
+        let mut bad = bytes;
+        bad[0] = b'X';
+        assert_eq!(FingerCode::from_bytes(&bad), Err(FingerError::BadTemplate));
+        let t = template_of(&master(2), &Press::clean());
+        assert_eq!(finger_code(&t.minutiae()[..5], &FingerCodeParams::default()), Err(FingerError::TooFewMinutiae { found: 5 }));
+        let bad_params = FingerCodeParams { cols: 100, ..FingerCodeParams::default() };
+        assert_eq!(finger_code(t.minutiae(), &bad_params), Err(FingerError::BadParams));
+    }
+
+    #[test]
+    #[ignore = "diagnostic; run with --release"]
+    fn code_statistics() {
+        let variants = [
+            ("default", FingerCodeParams::default()),
+            ("positions only", FingerCodeParams { orientation: false, ..FingerCodeParams::default() }),
+            ("to 0.2", FingerCodeParams { lambda_max: 0.2, ..FingerCodeParams::default() }),
+            ("to 0.4", FingerCodeParams { lambda_max: 0.4, ..FingerCodeParams::default() }),
+            ("fragile 0.5", FingerCodeParams { fragile: 0.5, ..FingerCodeParams::default() }),
+        ];
+        let masters: Vec<Master> = (0..30u64).map(master).collect();
+        let clean: Vec<FingerTemplate> =
+            masters.iter().enumerate().map(|(s, m)| template_of(m, &Press { seed: 100 + s as u64, ..Press::clean() })).collect();
+        let pressed: Vec<FingerTemplate> = masters[..10].iter().map(|m| template_of(m, &other_press())).collect();
+        for (label, p) in variants {
+            let codes: Vec<FingerCode> = clean.iter().map(|t| finger_code(t.minutiae(), &p).unwrap()).collect();
+            let genuine: Vec<f32> = (0..10)
+                .map(|k| codes[k].compare(&finger_code(pressed[k].minutiae(), &p).unwrap(), FINGER_CODE_MAX_SHIFT).unwrap().hd_norm)
+                .collect();
+            let (mut h0, mut hs) = (Vec::new(), Vec::new());
+            for i in 0..codes.len() {
+                for j in i + 1..codes.len() {
+                    h0.push(codes[i].compare(&codes[j], 0).unwrap().hd);
+                    hs.push(codes[i].compare(&codes[j], FINGER_CODE_MAX_SHIFT).unwrap().hd_norm);
+                }
+            }
+            let mean = h0.iter().sum::<f32>() / h0.len() as f32;
+            let var = h0.iter().map(|h| (h - mean) * (h - mean)).sum::<f32>() / h0.len() as f32;
+            let valid = codes.iter().map(|c| c.valid_bits() as f32 / c.total_bits() as f32).sum::<f32>() / codes.len() as f32;
+            let gmax = genuine.iter().cloned().fold(0.0, f32::max);
+            let imin = hs.iter().cloned().fold(1.0, f32::min);
+            std::println!(
+                "{label:>15}: valid {valid:.2}; genuine max {gmax:.3} {genuine:.2?}; impostor unshifted {mean:.3}±{:.3} (dof {:.0}), shifted min {imin:.3}",
+                libm::sqrtf(var),
+                mean * (1.0 - mean) / var
+            );
         }
     }
 }

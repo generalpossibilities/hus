@@ -1,9 +1,9 @@
 //! The iris code and its comparison by fractional Hamming distance.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use super::IrisError;
+use crate::bitcode::{BitCode, BitMatch};
 
 /// Column shifts tried each way when comparing (8 of 128 ≈ ±22.5° of head
 /// tilt).
@@ -34,138 +34,74 @@ const VERSION: u8 = 1;
 /// by one position rotates each row by two bits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrisCode {
-    rows: usize,
-    cols: usize,
-    bits: Vec<u64>,
-    mask: Vec<u64>,
+    code: BitCode,
 }
 
-/// The best alignment of two codes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct IrisMatch {
-    /// Share of jointly valid bits that differ.
-    pub hd: f32,
-    /// `hd` normalized for the number of bits compared (Daugman); compare
-    /// this against [`IRIS_MATCH_THRESHOLD`].
-    pub hd_norm: f32,
-    /// Columns the second code was rotated by.
-    pub shift: i32,
-    /// Jointly valid bits compared.
-    pub bits: u32,
-}
+/// The best alignment of two iris codes.
+pub type IrisMatch = BitMatch;
 
-impl IrisMatch {
-    pub fn is_same_iris(&self) -> bool {
-        self.hd_norm < IRIS_MATCH_THRESHOLD
-    }
+/// Whether a comparison means the same iris.
+pub fn is_same_iris(m: &IrisMatch) -> bool {
+    m.hd_norm < IRIS_MATCH_THRESHOLD
 }
 
 impl IrisCode {
     /// `cols` must be a multiple of 32 so each row fills whole 64-bit words.
     pub(crate) fn empty(rows: usize, cols: usize) -> Self {
-        debug_assert!(cols % 32 == 0);
-        let n = rows * cols * 2 / 64;
-        IrisCode { rows, cols, bits: vec![0; n], mask: vec![0; n] }
+        IrisCode { code: BitCode::new(rows, cols * 2) }
     }
 
     pub fn rows(&self) -> usize {
-        self.rows
+        self.code.rows()
     }
 
     pub fn cols(&self) -> usize {
-        self.cols
-    }
-
-    fn words_per_row(&self) -> usize {
-        self.cols * 2 / 64
+        self.code.row_bits() / 2
     }
 
     pub fn total_bits(&self) -> u32 {
-        (self.rows * self.cols * 2) as u32
+        self.code.total_bits()
     }
 
     pub fn valid_bits(&self) -> u32 {
-        self.mask.iter().map(|w| w.count_ones()).sum()
+        self.code.valid_bits()
     }
 
-    fn locate(&self, row: usize, bit: usize) -> (usize, u64) {
-        (row * self.words_per_row() + bit / 64, 1u64 << (bit % 64))
+    /// The underlying bits and mask.
+    pub fn bits(&self) -> &BitCode {
+        &self.code
     }
 
-    /// Set a bit and mark it valid.
     pub(crate) fn set(&mut self, row: usize, bit: usize, value: bool) {
-        let (w, m) = self.locate(row, bit);
-        if value {
-            self.bits[w] |= m;
-        }
-        self.mask[w] |= m;
+        self.code.set(row, bit, value);
     }
 
-    /// Mark a bit invalid (its value is cleared so the encoding is canonical).
     pub(crate) fn unset(&mut self, row: usize, bit: usize) {
-        let (w, m) = self.locate(row, bit);
-        self.bits[w] &= !m;
-        self.mask[w] &= !m;
+        self.code.unset(row, bit);
     }
 
     /// The bit's value, or `None` if it is masked.
     pub fn bit(&self, row: usize, bit: usize) -> Option<bool> {
-        if row >= self.rows || bit >= self.cols * 2 {
-            return None;
-        }
-        let (w, m) = self.locate(row, bit);
-        (self.mask[w] & m != 0).then_some(self.bits[w] & m != 0)
+        self.code.bit(row, bit)
     }
 
     /// Fractional Hamming distance at the best of the column shifts
     /// `-max_shift..=max_shift` of `other`. `None` if the codes differ in
     /// shape or no shift leaves [`MIN_COMPARED_BITS`] jointly valid bits.
     pub fn compare(&self, other: &IrisCode, max_shift: usize) -> Option<IrisMatch> {
-        if self.rows != other.rows || self.cols != other.cols {
-            return None;
-        }
-        let wpr = self.words_per_row();
-        let n_bits = self.cols * 2;
-        let max_shift = max_shift.min(self.cols / 2) as i32;
         let reference = REFERENCE_FRACTION * self.total_bits() as f32;
-        let (mut ob, mut om) = (vec![0u64; wpr], vec![0u64; wpr]);
-        let mut best: Option<IrisMatch> = None;
-        for s in -max_shift..=max_shift {
-            let rot = (2 * s).rem_euclid(n_bits as i32) as usize;
-            let (mut diff, mut count) = (0u32, 0u32);
-            for r in 0..self.rows {
-                let row = r * wpr..(r + 1) * wpr;
-                rotate(&other.bits[row.clone()], rot, &mut ob);
-                rotate(&other.mask[row.clone()], rot, &mut om);
-                for (w, k) in row.enumerate() {
-                    let m = self.mask[k] & om[w];
-                    count += m.count_ones();
-                    diff += ((self.bits[k] ^ ob[w]) & m).count_ones();
-                }
-            }
-            if count < MIN_COMPARED_BITS {
-                continue;
-            }
-            let hd = diff as f32 / count as f32;
-            let hd_norm = 0.5 - (0.5 - hd) * libm::sqrtf(count as f32 / reference);
-            if best.map_or(true, |b| hd_norm < b.hd_norm) {
-                best = Some(IrisMatch { hd, hd_norm, shift: s, bits: count });
-            }
-        }
-        best
+        self.code.compare(&other.code, max_shift, 2, MIN_COMPARED_BITS, reference)
     }
 
     /// `"IC"`, version, rows (u8), cols (u16 LE), then the bit words and the
     /// mask words, each u64 LE.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(6 + 16 * self.bits.len());
+        let mut out = Vec::with_capacity(6 + 16 * (self.total_bits() as usize / 64));
         out.extend_from_slice(&MAGIC);
         out.push(VERSION);
-        out.push(self.rows as u8);
-        out.extend_from_slice(&(self.cols as u16).to_le_bytes());
-        for w in self.bits.iter().chain(&self.mask) {
-            out.extend_from_slice(&w.to_le_bytes());
-        }
+        out.push(self.rows() as u8);
+        out.extend_from_slice(&(self.cols() as u16).to_le_bytes());
+        self.code.write_words(&mut out);
         out
     }
 
@@ -178,28 +114,6 @@ impl IrisCode {
         if rows == 0 || cols == 0 || cols % 32 != 0 {
             return Err(IrisError::BadCode);
         }
-        let n = rows * cols * 2 / 64;
-        if b.len() != 6 + 16 * n {
-            return Err(IrisError::BadCode);
-        }
-        let word = |i: usize| u64::from_le_bytes(b[6 + 8 * i..14 + 8 * i].try_into().expect("8 bytes"));
-        let bits: Vec<u64> = (0..n).map(word).collect();
-        let mask: Vec<u64> = (n..2 * n).map(word).collect();
-        if bits.iter().zip(&mask).any(|(v, m)| v & !m != 0) {
-            return Err(IrisError::BadCode); // a masked bit set: not canonical
-        }
-        Ok(IrisCode { rows, cols, bits, mask })
-    }
-}
-
-/// Rotate a bit string (LSB-first across `src`'s words) left by `s` bits:
-/// bit k of `src` becomes bit (k + s) mod n of `out`.
-pub(crate) fn rotate(src: &[u64], s: usize, out: &mut [u64]) {
-    let m = src.len();
-    let s = s % (64 * m);
-    let (q, r) = (s / 64, s % 64);
-    for (i, o) in out.iter_mut().enumerate().take(m) {
-        let a = src[(i + m - q) % m];
-        *o = if r == 0 { a } else { (a << r) | (src[(i + 2 * m - q - 1) % m] >> (64 - r)) };
+        BitCode::read_words(rows, cols * 2, &b[6..]).map(|code| IrisCode { code }).ok_or(IrisError::BadCode)
     }
 }

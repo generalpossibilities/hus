@@ -21,7 +21,7 @@ mod segment;
 #[cfg(test)]
 pub(crate) mod synth;
 
-pub use code::{IrisCode, IrisMatch, DEFAULT_MAX_SHIFT, IRIS_MATCH_THRESHOLD, MIN_COMPARED_BITS};
+pub use code::{is_same_iris, IrisCode, IrisMatch, DEFAULT_MAX_SHIFT, IRIS_MATCH_THRESHOLD, MIN_COMPARED_BITS};
 pub use encode::{encode, IrisCodeParams};
 pub use image::{GrayImage, MIN_HEIGHT, MIN_WIDTH};
 pub use normalize::{normalize, Polar};
@@ -136,7 +136,7 @@ mod tests {
             let (a, _) = code_of(&tex, &Scene::standard());
             let (b, _) = code_of(&tex, &other_capture());
             let m = a.compare(&b, DEFAULT_MAX_SHIFT).unwrap();
-            assert!(m.is_same_iris(), "eye {seed}: {m:?}");
+            assert!(is_same_iris(&m), "eye {seed}: {m:?}");
             assert!(m.hd_norm < 0.25, "eye {seed}: {m:?}");
         }
     }
@@ -151,7 +151,7 @@ mod tests {
         for i in 0..codes.len() {
             for j in i + 1..codes.len() {
                 let m = codes[i].compare(&codes[j], DEFAULT_MAX_SHIFT).unwrap();
-                assert!(!m.is_same_iris(), "eyes {i} and {j}: {m:?}");
+                assert!(!is_same_iris(&m), "eyes {i} and {j}: {m:?}");
                 assert!(m.hd_norm > 0.36, "eyes {i} and {j}: {m:?}");
                 sum += m.hd;
                 n += 1;
@@ -169,11 +169,11 @@ mod tests {
         for k in [-5i32, -2, 3, 6] {
             let (b, _) = code_of(&tex, &Scene { rotation: k as f32 * col, noise_seed: 9, ..Scene::standard() });
             let m = a.compare(&b, DEFAULT_MAX_SHIFT).unwrap();
-            assert!(m.is_same_iris(), "rotation {k}: {m:?}");
+            assert!(is_same_iris(&m), "rotation {k}: {m:?}");
             assert_eq!(m.shift.abs(), k.abs(), "rotation {k}: {m:?}");
             // Without shifting, a turned eye looks like another eye.
             if k.abs() >= 3 {
-                assert!(!a.compare(&b, 0).unwrap().is_same_iris(), "rotation {k} matched unshifted");
+                assert!(!is_same_iris(&a.compare(&b, 0).unwrap()), "rotation {k} matched unshifted");
             }
         }
     }
@@ -191,7 +191,7 @@ mod tests {
         let top: usize = (88..104).map(masked_at).sum();
         let bottom: usize = (24..40).map(masked_at).sum();
         assert!(top > bottom * 2 + 10, "top {top}, bottom {bottom}");
-        assert!(open.compare(&covered, DEFAULT_MAX_SHIFT).unwrap().is_same_iris());
+        assert!(is_same_iris(&open.compare(&covered, DEFAULT_MAX_SHIFT).unwrap()));
     }
 
     #[test]
@@ -213,20 +213,6 @@ mod tests {
         let idx = 6 + 8 * (row * 4 + bit / 64) + (bit % 64) / 8;
         bad[idx] |= 1 << (bit % 8);
         assert_eq!(IrisCode::from_bytes(&bad), Err(IrisError::BadCode));
-    }
-
-    #[test]
-    fn rotate_matches_bit_by_bit() {
-        let mut rng = synth::Rng::new(5);
-        let src: Vec<u64> = (0..4).map(|_| rng.next_u64()).collect();
-        let get = |w: &[u64], k: usize| (w[k / 64] >> (k % 64)) & 1;
-        let mut out = [0u64; 4];
-        for s in [0usize, 1, 2, 63, 64, 65, 130, 255, 256, 300] {
-            code::rotate(&src, s, &mut out);
-            for k in 0..256 {
-                assert_eq!(get(&out, (k + s) % 256), get(&src, k), "shift {s}, bit {k}");
-            }
-        }
     }
 
     #[test]
