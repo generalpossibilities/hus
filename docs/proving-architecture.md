@@ -1,5 +1,7 @@
 # HUS Proving Architecture: On-Device Proving + Off-Chain Verification
 
+> **Earlier design.** This document describes HUS as first built: face, typing and other modalities, vectors projected with a public per-app seed and stored on chain, and Groth16 proofs of a commitment. Its privacy claims do not hold for that design (a projection with a public seed can be undone, and a similarity-preserving vector on chain is itself sensitive) and it is kept for history. The current design is in [enrollment.md](enrollment.md): iris and fingerprint only, codes secret-shared among independent operators, only commitments on chain, Halo2 membership proofs with app nullifiers.
+
 ## Problem
 
 Groth16 proof generation (BN254) takes ~1–5 s native, ~3–10 s on WASM. The `gosh.vergrth16` opcode is blocked on Shellnet v3.0.2 — it uses hardcoded ZkLogin VKs, not custom circuit VKs.

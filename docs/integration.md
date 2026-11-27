@@ -1,5 +1,7 @@
 # HUS Integration Guide
 
+> **Earlier design.** This document describes HUS as first built: face, typing and other modalities, vectors projected with a public per-app seed and stored on chain, and Groth16 proofs of a commitment. Its privacy claims do not hold for that design (a projection with a public seed can be undone, and a similarity-preserving vector on chain is itself sensitive) and it is kept for history. The current design is in [enrollment.md](enrollment.md): iris and fingerprint only, codes secret-shared among independent operators, only commitments on chain, Halo2 membership proofs with app nullifiers.
+
 This guide walks through integrating HUS into a third-party application for Sybil resistance.
 
 ---
@@ -36,7 +38,7 @@ Your App
     └── [10] submitCommitment(commitmentHash, vObf, modalityId) on-chain
 ```
 
-**Key principle:** Raw biometrics never leave the device. The chain sees only commitments and projected vectors. On-chain Groth16 verification is blocked on Shellnet (the `gosh.vergrth16` opcode uses hardcoded ZkLogin VKs); proof verification happens off-chain.
+**Key principle (earlier design):** raw captures stayed on the device, but projected vectors were sent and stored on chain, which is not private (see the banner above). In the current design raw images stay on the phone, codes leave only as secret shares, and the chain sees only commitments. On-chain Groth16 verification is blocked on Shellnet (the `gosh.vergrth16` opcode uses hardcoded ZkLogin VKs); proof verification happens off-chain.
 
 ---
 

@@ -1,5 +1,7 @@
 # HUS API Reference
 
+> **Earlier design.** This document describes HUS as first built: face, typing and other modalities, vectors projected with a public per-app seed and stored on chain, and Groth16 proofs of a commitment. Its privacy claims do not hold for that design (a projection with a public seed can be undone, and a similarity-preserving vector on chain is itself sensitive) and it is kept for history. The current design is in [enrollment.md](enrollment.md): iris and fingerprint only, codes secret-shared among independent operators, only commitments on chain, Halo2 membership proofs with app nullifiers.
+
 ## 1. Rust SDK (`hus-sdk`)
 
 ### 1.1 Core Types

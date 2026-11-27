@@ -1,5 +1,7 @@
 # HUS Security Model
 
+> **Note.** Sections 3 and 5.2 describe the current design ([enrollment.md](enrollment.md)); the rest of this threat model was written for the earlier design and is being revised.
+
 ## 1. Threat Model
 
 HUS operates under the following trust assumptions:
@@ -25,30 +27,33 @@ HUS operates under the following trust assumptions:
 
 ## 3. Privacy Guarantees
 
-### 3.1 Raw Biometric Never Leaves Device
+These hold for the current design ([enrollment.md](enrollment.md)). The earlier
+design's guarantees (BioHashing projections stored on chain) did not hold: a
+projection with a public seed can be undone, and a similarity-preserving vector on
+chain is itself sensitive.
 
-The full biometric vector $V \in \mathbb{R}^{512}$ exists only in the device's memory during capture and projection. After matrix multiplication, the original $V$ cannot be recovered from the projected $V_{obf}$ because the projection is dimension-reducing ($512 \rightarrow 128$) and information-destroying.
+### 3.1 Raw images stay on the user's phone
 
-### 3.2 Cross-App Unlinkability
+The scanners plug into the user's own phone; codes are computed there and the
+images discarded. Nothing else ever receives an image.
 
-Two apps A and B with different seeds $S_A$ and $S_B$ produce different matrices $M_A$ and $M_B$. For the same biometric vector $V$:
+### 3.2 Codes leave only as secret shares
 
-$$V_A = V \times M_A \neq V \times M_B = V_B$$
+The template (both irises, four fingers) is XOR-shared among k independent
+operators. One operator, or any k − 1 together, learn nothing about it. Matching by
+multi-party computation reveals only match / no match. This relies on the operators
+not all colluding.
 
-Unless the seeds are related (which they are not — they are independently random), the projected vectors are computationally indistinguishable from random.
+### 3.3 Only commitments on chain
 
-### 3.3 Anonymity via ZK Proofs
+The registry stores identity commitments (to a secret on the phone) and record
+commitments (to the shares). No biometric code is stored on chain in any form.
 
-The ZK proof system (Groth16 on BN254 in production) proves the statement:
+### 3.4 Unlinkable accounts
 
-> "I know a vector $V_{obf}$ and nonce such that Poseidon$(V_{obf} \| \text{nonce}) = C$"
-
-without revealing $V_{obf}$ or $V_{obf}'$. This ensures:
-- The prover's biometric data is hidden
-- The matched registry entry (if any) is hidden
-- The prover's previous submissions are hidden
-
----
+A sign-up reveals a Halo2 membership proof and the nullifier for that app's scope.
+The proof doesn't reveal which registration is the person's; nullifiers of
+different apps can't be linked.
 
 ## 4. Cryptographic Guarantees
 
@@ -78,7 +83,7 @@ With Groth16 on BN254 (Powers of Tau trusted setup), a malicious prover cannot f
 **Threat:** An attacker presents a fake biometric (photo, silicone finger, deepfake video).  
 **Mitigation:** 
 - Hardware attestation (see [attestation.md](attestation.md)): every verification and registration must come from the integrator's unmodified app on a genuine, locked device, for exactly that request. This stops scripts, emulators, rooted phones and repackaged apps from feeding in made-up vectors. It does not stop a fake iris or finger presented to a real scanner.
-- Capture only through dedicated USB scanners (near-infrared iris camera, 500 ppi fingerprint scanner) at an enrolment agent, not phone cameras or sensors.
+- Capture only through dedicated USB scanners (near-infrared iris camera, 500 ppi fingerprint scanner) plugged into the user's own phone at an enrolment agent, not phone cameras or sensors.
 - Still open: presentation-attack detection for printed irises, patterned contact lenses and silicone or gelatin fingers (scanner PAD plus checks in the capture session).
 
 ### 5.3 Statistical Linkage

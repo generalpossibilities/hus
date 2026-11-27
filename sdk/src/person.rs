@@ -283,4 +283,22 @@ mod tests {
         std::println!("genuine (iris, finger) matches: {genuine:?}");
         std::println!("impostors: finger votes {finger_votes:?}, iris votes {iris_votes:?}, best iris {best:.3}");
     }
+
+    #[test]
+    fn a_persons_record_round_trips_through_shares() {
+        use crate::record::{parse_template, reconstruct, share_template, template_bytes};
+        use rand::SeedableRng;
+        let stored = capture(&body(5), 0);
+        let t = template_bytes(&stored);
+        assert_eq!(template_bytes(&stored), t, "deterministic");
+        assert_eq!(parse_template(&t).unwrap(), stored);
+        let shared = share_template(&t, 3, &mut rand::rngs::StdRng::seed_from_u64(9)).unwrap();
+        let shares: Vec<_> = shared.bundles.iter().map(|b| b.share.clone()).collect();
+        let back = parse_template(&reconstruct(&shares).unwrap()).unwrap();
+        assert!(compare_people(&capture(&body(5), 1), &back).is_duplicate());
+        assert!(parse_template(&t[..t.len() - 1]).is_err());
+        let mut v = t.clone();
+        v[0] = 9;
+        assert!(parse_template(&v).is_err());
+    }
 }

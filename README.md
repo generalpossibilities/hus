@@ -14,17 +14,17 @@ On the internet, anyone can create 10, 100, or 10,000 accounts. For DAOs, online
 
 HUS solves it by asking: **"Has this person already signed up?"** — without storing their iris or fingerprint images, or knowing who they are.
 
-Here is how it works in four steps:
+Here is how it works (full protocol: [docs/enrollment.md](docs/enrollment.md)):
 
-1. **Get scanned at an enrolment agent.** The agent's Android device reads your iris and fingerprint with dedicated USB scanners and turns them into a secret set of numbers on that device. The images never leave it. Iris and fingerprint are the only modalities HUS uses: they are the ones proven to tell apart everyone in a whole population.
+1. **Get scanned on your own phone.** An enrolment agent plugs dedicated USB scanners (a near-infrared iris camera and a fingerprint scanner) into your Android phone. The HUS app computes iris and fingerprint codes on the phone and discards the images. Iris and fingerprint are the only modalities HUS uses: they are the ones proven to tell apart everyone in a whole population.
 
-2. **The numbers get scrambled.** HUS applies BioHashing (a unique matrix projection) that is different for every app. If you sign up for App A and App B, both apps see completely different data — they can never tell it is the same person. This prevents cross-app tracking. (ISO/IEC 24745 cancelable biometrics.)
+2. **Your codes are split into secret shares.** Each share goes to a different independent matching operator. One operator, or any group missing one share, learns nothing about your codes.
 
-3. **A cryptographic commitment is created.** HUS locks those scrambled numbers into a Poseidon hash commitment and generates a Groth16 zero-knowledge proof — a mathematical guarantee that the commitment contains valid data without ever opening it.
+3. **The operators check, in secret, whether you are already registered.** Using multi-party computation they compare your shares with everyone's and learn only "match" or "no match". If you are new, they jointly sign your enrolment.
 
-4. **The proof goes to the blockchain.** The proof is verified off-chain; the commitment and obfuscated vector are stored on-chain. The contract computes L2 distance against every previous registration, checks for duplicates, and either accepts or rejects.
+4. **The app's registry on the blockchain adds your credential.** It stores only a commitment to a secret that stays on your phone, never any biometric data. To open an account, your phone proves in zero knowledge that you are in the registry and gives a value unique to you and that app (a nullifier): a second account in the same app is refused, and apps can't link your accounts to each other.
 
-**The result:** Apps get Sybil resistance. Users keep their privacy. No iris or fingerprint images, and no identity documents, ever leave the scanning device.
+**The result:** Apps get Sybil resistance. Users keep their privacy: raw images never leave your phone, your codes leave only as secret shares, and the chain holds only commitments.
 
 ---
 
@@ -216,11 +216,13 @@ See [docs/api-gateway.md](docs/api-gateway.md) for full reference.
 
 ## Security
 
-- **Privacy:** Raw biometrics never leave the device. Only obfuscated projected vectors reach the chain.
-- **Unlinkability:** Different apps get different projection seeds → different vectors.
-- **Anonymity:** Groth16 proof hides the nonce; stored V_obf is application-specific and non-reversible.
-- **Immutable contracts with timelocked upgrades:** HusApp has no owner. The registry can propose upgrades with a 7-day delay, and past registrations are append-only.
-- **Sybil resistance:** Multi-modality (2+) + liveness detection + quality gate + on-chain L2 distance check.
+- **Privacy:** Raw iris and fingerprint images never leave the user's phone. The codes leave only as secret shares, one per independent operator; no single operator can read them. The chain stores only commitments.
+- **Unlinkability:** An app sees a nullifier for its own scope; nullifiers of different apps can't be linked to each other or to a registration.
+- **Sybil resistance:** Duplicate detection on both irises and four fingers by the operators (multi-party computation), enrolment only with t-of-n operator signatures, and one nullifier per person per app enforced on chain with a verified zero-knowledge proof.
+- **Bindings:** The phone's hardware attestation and the agent's signature cover the registry, a session nonce, the credential commitment and the commitment to the shares, so the scanned person, the compared codes and the registered credential can't be swapped.
+- **Open:** who runs the operators, recovery that keeps nullifiers stable, calibration on real scanner images. See [docs/enrollment.md](docs/enrollment.md#open-problems).
+
+The sections above about the Solidity contracts, BioHashing, Groth16 and the gateway describe the earlier design, still running on Shellnet until HUS on AVM is live.
 
 See [docs/security.md](docs/security.md) for the full threat model.
 

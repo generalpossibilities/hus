@@ -1,5 +1,7 @@
 # HUS Design Rationale — Why Every Piece Exists
 
+> **Earlier design.** This document describes HUS as first built: face, typing and other modalities, vectors projected with a public per-app seed and stored on chain, and Groth16 proofs of a commitment. Its privacy claims do not hold for that design (a projection with a public seed can be undone, and a similarity-preserving vector on chain is itself sensitive) and it is kept for history. The current design is in [enrollment.md](enrollment.md): iris and fingerprint only, codes secret-shared among independent operators, only commitments on chain, Halo2 membership proofs with app nullifiers.
+
 ## 0. End-to-End Pipeline Walkthrough
 
 Before diving into individual decisions, here is the complete pipeline from start to finish:
@@ -387,7 +389,7 @@ The contract also works on any WASM-capable chain with minimal adaptation.
 | Liveness assurance | Challenge-response per modality |
 | Immutability with timelocked upgrades | HusApp immutable after deploy; registry can propose upgrades with 7-day delay |
 | Auditability | ~20-line L₂ distance in contract, simple scoring function |
-| Client-side privacy | Raw data never leaves device memory |
+| Client-side privacy | Raw captures stayed on the device; projected vectors went on chain (not private: see the banner) |
 
 ---
 

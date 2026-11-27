@@ -20,8 +20,11 @@ what may enter. On chain the registry keeps:
 
 - a **Poseidon Merkle tree of identity commitments** (depth 20), computed by the
   contract itself, and the last 32 roots;
-- an append-only **log**: enrolments (identity commitment ‖ commitment to the
-  person's biometric record), revocations, sign-ups (nullifier ‖ signal).
+- an append-only **log**: enrolments (identity commitment ‖ record commitment),
+  revocations, sign-ups (nullifier ‖ signal). The record commitment commits to the
+  secret shares of the person's codes the operators hold, and the phone's
+  attestation binds it to the capture: see `sdk/src/record.rs` and
+  [docs/enrollment.md](../../../docs/enrollment.md).
 
 | Method | Body | Authorised by | Effect |
 |---|---|---|---|

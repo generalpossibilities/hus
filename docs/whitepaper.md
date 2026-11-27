@@ -1,5 +1,7 @@
 # Human Uniqueness System (HUS) — Technical Whitepaper
 
+> **Earlier design.** This document describes HUS as first built: face, typing and other modalities, vectors projected with a public per-app seed and stored on chain, and Groth16 proofs of a commitment. Its privacy claims do not hold for that design (a projection with a public seed can be undone, and a similarity-preserving vector on chain is itself sensitive) and it is kept for history. The current design is in [enrollment.md](enrollment.md): iris and fingerprint only, codes secret-shared among independent operators, only commitments on chain, Halo2 membership proofs with app nullifiers.
+
 **Version:** 2.5.0  
 **Status:** Deployed on Shellnet (Acki Nacki testnet)  
 **Target chain:** Acki Nacki (core v3.0.2)  
@@ -280,7 +282,7 @@ The `vObf` is stored as `int64[]` where each element is the IEEE 754 bit pattern
 
 | Threat | Mitigation |
 |--------|-----------|
-| Raw biometric leak | Biometrics never leave the device. Only obfuscated commitments are transmitted. |
+| Raw biometric leak | Raw captures stayed on the device, but projected vectors were transmitted and stored on chain (not private: see the banner; the current design shares codes secretly and stores only commitments). |
 | Cross-app tracking | Different seeds → different matrices → statistically independent projections. |
 | Replay attack | Duplicate commitment check (`_seenCommitments` mapping). |
 | Fake biometric injection | Multi-modality requirement (≥2) + liveness detection + quality gate. |
