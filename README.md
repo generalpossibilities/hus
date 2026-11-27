@@ -100,6 +100,7 @@ hus/
 │   │   ├── circuit/                  #   R1CS circuit + Poseidon constraints
 │   │   ├── capture.rs                #   Scanner image capture + validation
 │   │   ├── extract.rs               #   Feature extractors (ONNX)
+│   │   ├── iris/                    #   Iris code: segmentation, rubber sheet, Gabor phase bits, Hamming match
 │   │   ├── enroll.rs                 #   Embedding → project → prove → attestation challenge
 │   │   ├── liveness.rs              #   Signal-presence checks (not liveness)
 │   │   ├── quality.rs               #   Per-modality quality checks
