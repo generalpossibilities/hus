@@ -5,10 +5,12 @@ Blake2b: the flavour TVM's `ZKHALO2VERIFYWITHVK` checks) **verified inside an
 AVM contract**, in plain WASM, with the real halo2 verifier.
 
 `zk.verify(public ‖ proof)`: `public` = root, scope, nullifier, signal (4 × 32-byte
-LE field elements). A valid proof stores the nullifier; an invalid one fails with
+LE field elements), verified against the k = 13 key. A valid proof stores the nullifier; an invalid one fails with
 `invalid_proof` (2001). The verifying key, its circuit config and the KZG verifier
-points are embedded (`data/`, from `circuits/examples/export_proof.rs`, **local test
-setup**; production keys must come from the Hermez Powers of Tau).
+points are embedded (`data/` for k = 13, `data15/` for k = 15, from
+`circuits/examples/export_proof.rs`, **local test setup**; production keys must
+come from the Hermez Powers of Tau). `zk.bench(set ‖ stage ‖ …)` prices parts of
+verification; `scripts/bench.py` runs it.
 
 ## Results (SDK 0.6.5 local stand, node1, 27 Nov 2026)
 
@@ -16,15 +18,33 @@ setup**; production keys must come from the Hermez Powers of Tau).
 |---|---|
 | Valid proof | success, nullifier stored |
 | Same proof, signal changed | fails with 2001 |
-| FUEL of a valid verification (incl. memory payment) | **350–351M**, about 34% of the 1,031,871,955-FUEL message cap |
 
-Contract WASM: 285,666 bytes. That is about 351 SHELL per verification at the
-stand's price (1 SHELL = 1M FUEL); the mainnet price is not specified.
+FUEL of one valid verification (incl. memory payment; message cap 1,031,871,955):
 
-Each call re-reads the verifying key with full curve checks and rebuilds the
-evaluation domain (about a quarter of the cost by the local meter); a key embedded
-in the code is trusted, so reading it unchecked or caching derived data can cut
-that.
+| Version | k = 13 (13 advice columns) | k = 15 (4 advice columns) |
+|---|---|---|
+| First version | 350–351M | |
+| Key read without FFT tables, with stored transcript representation | **265–266M** | **191–192M** |
+
+Where it goes (`zk.bench`, k = 13):
+
+| Part | FUEL |
+|---|---|
+| Reading the key: before / after (`vendor/README.md`) | 85–86M / 1–2M |
+| One pairing check (2 pairs) | 95–96M |
+| A 50-point multi-scalar multiplication (incl. making the points) | 105–106M |
+| 50 point decompressions (a square root each) | 50–51M |
+| 1,000 field multiplications | < 1M |
+
+What is left is curve arithmetic in halo2curves: the pairing check, the
+multi-scalar multiplication over the proof's commitments and the decompression
+of its points. Fewer columns mean fewer commitments, at the cost of proving time
+on the phone (laptop, release: k 13 4.9 s, k 14 6.3 s, k 15 10.3 s, k 16 17.9 s).
+Going further needs a WASM-tuned pairing and MSM, or uncompressed proof points
+(which would change the proof format TVM verifies).
+
+Contract WASM: about 290 KB. At the stand's price (1 SHELL = 1M FUEL) a k = 13
+verification is about 266 SHELL; the mainnet price is not specified.
 
 ## What it took
 
@@ -44,4 +64,5 @@ that.
 # on the stand host, as the stand user, next to the SDK's crates/ (see ../poseidon-bench)
 cargo +1.99.1 generate-lockfile
 python3 scripts/stand.py --sdk ~/.local/share/avm-sdk/current --out run1
+python3 scripts/bench.py --sdk ~/.local/share/avm-sdk/current --run run1
 ```

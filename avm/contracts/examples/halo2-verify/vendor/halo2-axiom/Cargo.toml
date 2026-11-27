@@ -172,6 +172,8 @@ version = "0.6"
 features = ["getrandom"]
 
 [features]
+# HUS: verifier-only builds leave out FFT twiddle tables (see poly/domain.rs).
+verifier-only = []
 asm = ["halo2curves/asm"]
 batch = ["rand/getrandom"]
 circuit-params = []

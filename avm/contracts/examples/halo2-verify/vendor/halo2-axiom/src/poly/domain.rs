@@ -137,10 +137,15 @@ impl<F: WithSmallOrderMulGroup<3>> EvaluationDomain<F> {
         let omega_inv = omegas_inv[0];
         let extended_omega_inv = *omegas_inv.last().unwrap();
         let mut fft_data = HashMap::new();
-        for (i, (omega, omega_inv)) in omegas.into_iter().zip(omegas_inv).enumerate() {
-            let intermediate_k = k as usize + i;
-            let len = 1usize << intermediate_k;
-            fft_data.insert(len, FFTData::<F>::new(len, omega, omega_inv));
+        // HUS: a verifier never runs an FFT; building the twiddle tables for
+        // every size up to the extended domain dominated reading a key in an
+        // AVM contract. `verifier-only` leaves them out (get_fft_data panics).
+        if cfg!(not(feature = "verifier-only")) {
+            for (i, (omega, omega_inv)) in omegas.into_iter().zip(omegas_inv).enumerate() {
+                let intermediate_k = k as usize + i;
+                let len = 1usize << intermediate_k;
+                fft_data.insert(len, FFTData::<F>::new(len, omega, omega_inv));
+            }
         }
 
         EvaluationDomain {

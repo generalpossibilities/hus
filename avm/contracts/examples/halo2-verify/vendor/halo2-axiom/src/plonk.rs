@@ -110,6 +110,42 @@ where
         format: SerdeFormat,
         #[cfg(feature = "circuit-params")] params: ConcreteCircuit::Params,
     ) -> io::Result<Self> {
+        Self::read_inner::<R, ConcreteCircuit>(
+            reader,
+            format,
+            #[cfg(feature = "circuit-params")]
+            params,
+            None,
+        )
+    }
+
+    /// HUS: [`Self::read`] with the key's transcript representation supplied
+    /// instead of computed. Computing it formats the whole constraint system
+    /// as a debug string and hashes it, which is costly in a contract; a
+    /// contract that embeds its key can embed the representation too
+    /// (`vk.transcript_repr()`, computed where the key was made). A wrong
+    /// value makes every proof fail, never a false proof pass.
+    pub fn read_with_transcript_repr<R: io::Read, ConcreteCircuit: Circuit<C::Scalar>>(
+        reader: &mut R,
+        format: SerdeFormat,
+        #[cfg(feature = "circuit-params")] params: ConcreteCircuit::Params,
+        transcript_repr: C::Scalar,
+    ) -> io::Result<Self> {
+        Self::read_inner::<R, ConcreteCircuit>(
+            reader,
+            format,
+            #[cfg(feature = "circuit-params")]
+            params,
+            Some(transcript_repr),
+        )
+    }
+
+    fn read_inner<R: io::Read, ConcreteCircuit: Circuit<C::Scalar>>(
+        reader: &mut R,
+        format: SerdeFormat,
+        #[cfg(feature = "circuit-params")] params: ConcreteCircuit::Params,
+        transcript_repr: Option<C::Scalar>,
+    ) -> io::Result<Self> {
         let mut version_byte = [0u8; 1];
         reader.read_exact(&mut version_byte)?;
         if 0x02 != version_byte[0] {
@@ -167,13 +203,14 @@ where
             (cs, vec![])
         };
 
-        Ok(Self::from_parts(
+        Ok(Self::from_parts_with(
             domain,
             fixed_commitments,
             permutation,
             cs,
             selectors,
             compress_selectors,
+            transcript_repr,
         ))
     }
 
@@ -222,6 +259,21 @@ impl<C: CurveAffine> VerifyingKey<C> {
     where
         C::Scalar: FromUniformBytes<64>,
     {
+        Self::from_parts_with(domain, fixed_commitments, permutation, cs, selectors, compress_selectors, None)
+    }
+
+    fn from_parts_with(
+        domain: EvaluationDomain<C::Scalar>,
+        fixed_commitments: Vec<C>,
+        permutation: permutation::VerifyingKey<C>,
+        cs: ConstraintSystem<C::Scalar>,
+        selectors: Vec<Vec<bool>>,
+        compress_selectors: bool,
+        transcript_repr: Option<C::Scalar>,
+    ) -> Self
+    where
+        C::Scalar: FromUniformBytes<64>,
+    {
         // Compute cached values.
         let cs_degree = cs.degree();
 
@@ -236,6 +288,11 @@ impl<C: CurveAffine> VerifyingKey<C> {
             selectors,
             compress_selectors,
         };
+
+        if let Some(repr) = transcript_repr {
+            vk.transcript_repr = repr;
+            return vk;
+        }
 
         let mut hasher = Blake2bParams::new()
             .hash_length(64)

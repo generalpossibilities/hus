@@ -257,6 +257,7 @@ version = "0.1.0"
 dependencies = [
  "avm-contract-sdk",
  "getrandom",
+ "halo2-axiom",
  "halo2-base",
  "serde_json",
 ]

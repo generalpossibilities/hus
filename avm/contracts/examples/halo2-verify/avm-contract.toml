@@ -24,6 +24,11 @@ name = "zk.verify"
 input_type_id = 2
 caller = "external"
 
+[[abi.methods]]
+name = "zk.bench"
+input_type_id = 2
+caller = "external"
+
 [[abi.errors]]
 status_code = 2000
 name = "invalid_input"
