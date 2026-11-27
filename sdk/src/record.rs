@@ -11,10 +11,12 @@
 //!                             ‖ identity_commitment ‖ record_commitment)
 //! ```
 //!
-//! The phone's hardware attestation and the agent's signature carry
-//! `challenge`, so the capture that passed liveness, the shares the operators
-//! compare and the credential entering the registry are tied together: none
-//! can be swapped for another. Each operator checks that its share opens
+//! The phone's hardware attestation and the agent's signature carry a scan
+//! **session digest** over up to 8 such challenges (real ones shuffled among
+//! random filler, [`session_digest`]), so the agent learns neither which apps
+//! the person enrols in nor how many, while the capture that passed liveness,
+//! the shares the operators compare and the credential entering the registry
+//! stay tied together: none can be swapped for another. Each operator checks that its share opens
 //! `c_i` and that the commitments give `record_commitment`
 //! ([`OperatorBundle::check`]) before matching, and signs the registry
 //! enrolment of (identity commitment, record commitment) only if every check
@@ -133,6 +135,59 @@ pub fn enrollment_challenge(
     h.update(identity_commitment);
     h.update(record_commitment);
     h.finalize().into()
+}
+
+/// Domain of a scan-session digest.
+pub const SESSION_DOMAIN: &[u8] = b"HUS-SCAN-SESSION-v1";
+/// Enrolment challenges one scan session covers (unused slots hold random
+/// filler).
+pub const SESSION_SLOTS: usize = 8;
+
+/// The slots of a scan session: the real enrolment challenges at random
+/// positions, every other slot random. Fails with more than
+/// [`SESSION_SLOTS`] challenges.
+pub fn session_slots(
+    challenges: &[[u8; 32]],
+    rng: &mut impl rand::RngCore,
+) -> Result<[[u8; 32]; SESSION_SLOTS], RecordError> {
+    if challenges.len() > SESSION_SLOTS {
+        return Err(RecordError::Malformed);
+    }
+    let mut slots = [[0u8; 32]; SESSION_SLOTS];
+    for s in slots.iter_mut() {
+        rng.fill_bytes(s);
+    }
+    // Fisher–Yates over slot positions; the first challenges.len() positions
+    // get the real challenges.
+    let mut order: [usize; SESSION_SLOTS] = core::array::from_fn(|i| i);
+    for i in (1..SESSION_SLOTS).rev() {
+        let j = (rng.next_u32() as usize) % (i + 1);
+        order.swap(i, j);
+    }
+    for (c, &pos) in challenges.iter().zip(&order) {
+        slots[pos] = *c;
+    }
+    Ok(slots)
+}
+
+/// What the agent co-signs and the phone's hardware attests for one scan
+/// session. It hides which registries (apps) the person enrols in, and how
+/// many: the agent sees only this digest.
+pub fn session_digest(salt: &[u8; 32], slots: &[[u8; 32]; SESSION_SLOTS]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(SESSION_DOMAIN);
+    h.update(salt);
+    for s in slots {
+        h.update(s);
+    }
+    h.finalize().into()
+}
+
+/// An operator's check that the signed session covers its enrolment: the
+/// salt and slots give the digest, and one slot is its challenge. The other
+/// slots are hashes it can't attribute to any registry.
+pub fn session_covers(salt: &[u8; 32], slots: &[[u8; 32]; SESSION_SLOTS], digest: &[u8; 32], challenge: &[u8; 32]) -> bool {
+    session_digest(salt, slots) == *digest && slots.contains(challenge)
 }
 
 /// Everything one operator receives.
@@ -280,6 +335,28 @@ mod tests {
         assert_ne!(base, enrollment_challenge(&[1; 64], &[9; 32], &[3; 32], &[4; 32]));
         assert_ne!(base, enrollment_challenge(&[1; 64], &[2; 32], &[9; 32], &[4; 32]));
         assert_ne!(base, enrollment_challenge(&[1; 64], &[2; 32], &[3; 32], &[9; 32]));
+    }
+
+    #[test]
+    fn a_session_hides_the_apps_but_covers_each_enrolment() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(6);
+        let a = enrollment_challenge(&[1; 64], &[2; 32], &[3; 32], &[4; 32]);
+        let b = enrollment_challenge(&[5; 64], &[6; 32], &[7; 32], &[8; 32]);
+        let slots = session_slots(&[a, b], &mut rng).unwrap();
+        let salt = [9u8; 32];
+        let d = session_digest(&salt, &slots);
+        assert!(session_covers(&salt, &slots, &d, &a));
+        assert!(session_covers(&salt, &slots, &d, &b));
+        let other = enrollment_challenge(&[1; 64], &[2; 32], &[3; 32], &[5; 32]);
+        assert!(!session_covers(&salt, &slots, &d, &other), "a challenge not in the session");
+        let mut changed = slots;
+        changed[0][0] ^= 1;
+        assert!(!session_covers(&salt, &changed, &d, &a), "slots altered after signing");
+        // Positions are shuffled and the filler differs each session.
+        let again = session_slots(&[a, b], &mut rng).unwrap();
+        assert_ne!(slots, again);
+        assert!(session_slots(&[a; SESSION_SLOTS + 1], &mut rng).is_err());
+        assert!(session_slots(&[a; SESSION_SLOTS], &mut rng).is_ok());
     }
 
     #[test]

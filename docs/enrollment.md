@@ -28,8 +28,9 @@ phone (user's own, attested app)     agent            operators 1..k (committee)
   codes → template (both irises, 4 fingers)
   secret credential s → identity commitment id = H(TAG_ID, s)
   shares of template, c_i, record commitment rc
-  challenge = H(registry ‖ session nonce ‖ id ‖ rc)
-  hardware attestation over challenge ─────► co-signs challenge
+  challenge = H(registry ‖ session nonce ‖ id ‖ rc)   (one per app enrolled in)
+  session digest over 8 slots (challenges + filler)
+  hardware attestation over digest ────────► co-signs digest (sees only the digest)
   bundle_i (share_i, salt_i, c_1..c_k, rc) ───────────────► check attestation and agent signature
                                                             check share_i opens c_i, c's give rc
                                                             lock; MPC compare with all stored
@@ -37,9 +38,11 @@ phone (user's own, attested app)     agent            operators 1..k (committee)
                                                             t-of-n sign enroll(id, rc, next index) ──► append id to the tree
 ```
 
-Bindings: the attestation and the agent's signature cover `challenge`, which names
-the registry, a nonce the committee issued for this session, the identity
-commitment and the record commitment. The record commitment covers every share
+Bindings: the attestation and the agent's signature cover a scan-session digest
+over 8 slots, holding the enrolment challenges (one per app the person enrols in
+from this scan) shuffled among random filler. Each challenge names the registry, a
+nonce that registry's committee issued, the identity commitment and the record
+commitment. The record commitment covers every share
 commitment, and each operator checks that its own share opens its commitment. So
 the capture that passed liveness, the template that was compared and the credential
 that enters the registry can't be mixed and matched.
@@ -53,12 +56,38 @@ Formats (`sdk/src/record.rs`):
 | c_i | SHA-256("HUS-RECORD-SHARE-v1" ‖ i ‖ salt_i ‖ len ‖ share_i) |
 | record commitment | SHA-256("HUS-RECORD-v1" ‖ k ‖ c_1 ‖ … ‖ c_k) |
 | challenge | SHA-256("HUS-ENROL-CHALLENGE-v1" ‖ registry address ‖ session nonce ‖ identity commitment ‖ record commitment) |
+| session digest | SHA-256("HUS-SCAN-SESSION-v1" ‖ salt ‖ slot_1 ‖ … ‖ slot_8): the challenges at random positions, other slots random; operators get the salt and slots and check their challenge is one of them |
 
 The registry (`avm/contracts/registry`) accepts an enrolment only with t-of-n
 committee signatures over (its own address, the next tree index, identity
 commitment, record commitment), refuses duplicate identity commitments and
 computes the new Poseidon root itself. Because each signature names the next index,
 enrolments are ordered on chain and a signature can't be used twice.
+
+## Privacy between apps
+
+HUS must not reveal which apps a person uses. Two places could:
+
+**The operators.** Operators serving several apps could try to compare one person's
+records across registries and learn that the same person is in app A and app B.
+
+- Each registry names its own committee (the registry contract's init data), and
+  apps that want full separation use disjoint operator sets. Linking a person
+  across two apps then needs the operators of both apps to collude.
+- Operators keep one store per registry and compare a new record only with the
+  store of the registry its challenge names. A comparison across registries isn't
+  part of the protocol, and with XOR shares it needs every operator's share, so one
+  honest operator refusing blocks it.
+- Every enrolment is shared afresh, so a person's shares in two registries never
+  resemble each other.
+- What remains: if every operator of both apps colludes, they can link the person,
+  which is the same collusion that would expose the biometric codes themselves.
+
+**The agent.** The agent supervises the scan but learns neither which apps the person
+enrols in nor how many: it signs only the session digest, over 8 slots of real
+challenges shuffled among random filler. A person can enrol in several apps from one
+scan. The agent still knows that someone was scanned; with scanners and supervision
+that can't be avoided.
 
 ## Sign-up in an app
 
