@@ -45,7 +45,7 @@ tvm-cli call <registry_address> registerApp \
 ## Phase C — User Registration (phone-side)
 
 1. **Capture**: raw biometric data from device sensors
-2. **Extract**: on-device ML → embedding vector (e.g., 512-dim for face)
+2. **Extract**: on-device ML → embedding vector (e.g., 256-dim for iris)
 3. **Quality gate**: verify enough modalities passed
 4. **Project**: `derive_and_project(seed, embedding, 128)` → V_obf (ISO/IEC 24745)
 5. **Commit**: `C = Poseidon(V_obf || nonce)` → 32-byte commitment

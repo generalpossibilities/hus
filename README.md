@@ -12,11 +12,11 @@
 
 On the internet, anyone can create 10, 100, or 10,000 accounts. For DAOs, online games, or any system that needs one-person-one-vote, this is a problem.
 
-HUS solves it by asking: **"Has this person already signed up?"** — without ever seeing their face, storing their photo, or knowing who they are.
+HUS solves it by asking: **"Has this person already signed up?"** — without storing their iris or fingerprint images, or knowing who they are.
 
 Here is how it works in four steps:
 
-1. **Scan yourself on your device.** Your phone reads your face, typing rhythm, or voice and turns it into a secret set of numbers. All on your device. Nothing leaves.
+1. **Get scanned at an enrolment agent.** The agent's Android device reads your iris and fingerprint with dedicated USB scanners and turns them into a secret set of numbers on that device. The images never leave it. Iris and fingerprint are the only modalities HUS uses: they are the ones proven to tell apart everyone in a whole population.
 
 2. **The numbers get scrambled.** HUS applies BioHashing (a unique matrix projection) that is different for every app. If you sign up for App A and App B, both apps see completely different data — they can never tell it is the same person. This prevents cross-app tracking. (ISO/IEC 24745 cancelable biometrics.)
 
@@ -24,7 +24,7 @@ Here is how it works in four steps:
 
 4. **The proof goes to the blockchain.** The proof is verified off-chain; the commitment and obfuscated vector are stored on-chain. The contract computes L2 distance against every previous registration, checks for duplicates, and either accepts or rejects.
 
-**The result:** Apps get Sybil resistance. Users keep their privacy. No photos, fingerprints, or identity documents ever leave your device.
+**The result:** Apps get Sybil resistance. Users keep their privacy. No iris or fingerprint images, and no identity documents, ever leave the scanning device.
 
 ---
 
@@ -98,12 +98,9 @@ hus/
 │   │   ├── prover.rs                 #   Groth16 prove + verify (arkworks)
 │   │   ├── crypto.rs                 #   Poseidon hash
 │   │   ├── circuit/                  #   R1CS circuit + Poseidon constraints
-│   │   ├── capture.rs                #   Sensor capture trait + WASM impls
-│   │   ├── extract.rs               #   Feature extractors (pure Rust + ONNX)
-│   │   ├── face.rs                   #   Camera frames (NV21/BGRA/RGBA) + 5-point face alignment
-│   │   ├── face_liveness.rs          #   Active face liveness from the verifier's challenge
-│   │   ├── enroll.rs                 #   One face session: liveness → embed → prove → attestation challenge
-│   │   ├── typing.rs                 #   Typing session: a challenge code on the app's keypad
+│   │   ├── capture.rs                #   Scanner image capture + validation
+│   │   ├── extract.rs               #   Feature extractors (ONNX)
+│   │   ├── enroll.rs                 #   Embedding → project → prove → attestation challenge
 │   │   ├── liveness.rs              #   Signal-presence checks (not liveness)
 │   │   ├── quality.rs               #   Per-modality quality checks
 │   │   ├── quality_gate.rs          #   Multi-modality quality fusion
@@ -235,9 +232,9 @@ See [docs/security.md](docs/security.md) for the full threat model.
 | On-chain E2E: off-chain verify + submitCommitment | ✅ Working |
 | REST gateway + JS SDK | ✅ Complete |
 | C FFI for Python/Go/Java/iOS | ✅ Complete |
-| Multi-modality (7 modalities) | ✅ Complete |
-| Face liveness (challenge-ordered actions, one tracked face) | ✅ Complete; screen replays not detected |
-| Face + typing enrolment sessions, C API, Android build | ✅ Complete |
+| Face, voice, typing, touch and gait modalities | ❌ Removed (2026-11-27): they can't tell apart a whole population; Shellnet still runs the face build until HUS on AVM is live |
+| Iris + fingerprint via USB scanners at enrolment agents | 🚧 In progress |
+| HUS on AVM (Rust registry in `avm/contracts`) | 🚧 In progress |
 | Timelocked upgrade mechanism | ✅ Implemented |
 | Chunked proving key upload (17MB) | ✅ Implemented |
 | Production audit | 📅 Planned |

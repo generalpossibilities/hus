@@ -13,12 +13,8 @@ pub mod crypto;
 pub mod enroll;
 pub mod error;
 pub mod extract;
-pub mod face;
-pub mod face_liveness;
-pub mod gesture;
 pub mod key;
 pub mod liveness;
-pub mod mel;
 pub mod metrics;
 #[cfg(all(feature = "ml", feature = "std"))]
 pub mod model_downloader;
@@ -29,8 +25,6 @@ pub mod projection;
 pub mod prover;
 pub mod quality;
 pub mod quality_gate;
-pub mod typing;
-pub mod voice;
 #[cfg(feature = "wasm-capture")]
 pub mod wasm;
 
@@ -47,16 +41,13 @@ pub use config::{
     DEFAULT_THRESHOLD, UNIQUENESS_MIN_SCORE,
 };
 pub use error::{CaptureError, ExtractionError, SdkError};
-pub use enroll::{EnrollConfig, EnrollError, Enrollment, FaceEnrollment, FaceModel};
+pub use enroll::{EnrollError, Enrollment};
 pub use extract::{Embedding, Extractor};
 pub use key::SessionKeys;
 pub use liveness::{require_liveness, LivenessResult, LivenessSession};
 pub use projection::{derive_and_project, derive_matrix, project};
 pub use prover::{attestation_challenge, proof_binding, prove_projected, verify_projected};
 pub use quality_gate::{QualityGate, QualityReport};
-pub use typing::TypingEnrollment;
-pub use gesture::GestureEnrollment;
-pub use voice::VoiceEnrollment;
 
 pub(crate) use circuit::r1cs::MAX_PROJ_DIM;
 pub(crate) const PROJ_DIM: usize = MAX_PROJ_DIM;
@@ -313,32 +304,30 @@ mod tests {
 
     const TEST_LIVENESS_SEED: [u8; 32] = [0xAB; 32];
 
-    #[test]
-    fn client_creation_works() {
-        let selection =
-            ModalitySelection::new(vec![Modality::Keystroke, Modality::TouchGesture]).unwrap();
-        let client = HusClient::new("test".into(), selection, TEST_LIVENESS_SEED);
-        assert_eq!(client.modalities().len(), 2);
+    fn client() -> HusClient {
+        HusClient::new("test".into(), ModalitySelection::iris_and_fingerprint(), TEST_LIVENESS_SEED)
     }
 
     #[test]
-    fn extract_produces_correct_dim() {
-        let selection =
-            ModalitySelection::new(vec![Modality::Keystroke, Modality::TouchGesture]).unwrap();
-        let client = HusClient::new("test".into(), selection, TEST_LIVENESS_SEED);
-        let mut cap = MockCapture::new(Modality::Keystroke);
-        let raw = cap.capture().unwrap();
-        let vec = client.extract(Modality::Keystroke, &raw).unwrap();
-        assert_eq!(vec.len(), 40);
+    fn client_creation_works() {
+        assert_eq!(client().modalities(), Modality::all());
+    }
+
+    #[test]
+    fn extract_needs_a_loaded_model() {
+        let raw = MockCapture::new(Modality::Iris).capture().unwrap();
+        assert!(matches!(
+            client().extract(Modality::Iris, &raw),
+            Err(ExtractionError::ModelNotLoaded(_))
+        ));
     }
 
     #[test]
     fn liveness_session_created_per_modality() {
-        let selection = ModalitySelection::new(vec![Modality::Face, Modality::Voice]).unwrap();
-        let client = HusClient::new("test".into(), selection, TEST_LIVENESS_SEED);
-        let face = client.create_liveness_session(Modality::Face);
-        assert_eq!(face.challenge_count(), 3);
-        let voice = client.create_liveness_session(Modality::Voice);
-        assert_eq!(voice.challenge_count(), 2);
+        for m in Modality::all() {
+            let s = client().create_liveness_session(*m);
+            assert_eq!(s.modality(), *m);
+            assert_eq!(s.challenge_count(), 2);
+        }
     }
 }

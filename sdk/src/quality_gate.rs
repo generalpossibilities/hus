@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn two_modalities_both_pass() {
         let cfgs = vec![
-            ModalityConfig::for_modality(Modality::Face),
+            ModalityConfig::for_modality(Modality::Fingerprint),
             ModalityConfig::for_modality(Modality::Iris),
         ];
         let gate = QualityGate::new(cfgs);
@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn two_modalities_one_fails() {
         let cfgs = vec![
-            ModalityConfig::for_modality(Modality::Face),
+            ModalityConfig::for_modality(Modality::Fingerprint),
             ModalityConfig::for_modality(Modality::Iris),
         ];
         let gate = QualityGate::new(cfgs);
@@ -105,23 +105,9 @@ mod tests {
     }
 
     #[test]
-    fn four_modalities_three_pass() {
-        let cfgs = vec![
-            ModalityConfig::for_modality(Modality::Face),
-            ModalityConfig::for_modality(Modality::Iris),
-            ModalityConfig::for_modality(Modality::Voice),
-            ModalityConfig::for_modality(Modality::Keystroke),
-        ];
-        let gate = QualityGate::new(cfgs);
-        let r = gate.assess(&[true, true, false, true]);
-        assert!(r.all_passed);
-        assert_eq!(r.passed_count, 3);
-    }
-
-    #[test]
     fn shorter_flags_handled_gracefully() {
         let cfgs = vec![
-            ModalityConfig::for_modality(Modality::Face),
+            ModalityConfig::for_modality(Modality::Fingerprint),
             ModalityConfig::for_modality(Modality::Iris),
         ];
         let gate = QualityGate::new(cfgs);
@@ -133,12 +119,11 @@ mod tests {
     #[test]
     fn all_fail_returns_not_passed() {
         let cfgs = vec![
-            ModalityConfig::for_modality(Modality::Face),
+            ModalityConfig::for_modality(Modality::Fingerprint),
             ModalityConfig::for_modality(Modality::Iris),
-            ModalityConfig::for_modality(Modality::Voice),
         ];
         let gate = QualityGate::new(cfgs);
-        let r = gate.assess(&[false, false, false]);
+        let r = gate.assess(&[false, false]);
         assert!(!r.all_passed);
         assert_eq!(r.passed_count, 0);
     }
@@ -154,7 +139,7 @@ mod tests {
 
     #[test]
     fn single_modality_requires_one() {
-        let cfgs = vec![ModalityConfig::for_modality(Modality::Keystroke)];
+        let cfgs = vec![ModalityConfig::for_modality(Modality::Iris)];
         let gate = QualityGate::new(cfgs);
         assert_eq!(gate.required_pass, 1);
         let r = gate.assess(&[true]);
@@ -165,7 +150,7 @@ mod tests {
 
     #[test]
     fn flags_longer_than_configs_ignores_extra() {
-        let cfgs = vec![ModalityConfig::for_modality(Modality::Face)];
+        let cfgs = vec![ModalityConfig::for_modality(Modality::Fingerprint)];
         let gate = QualityGate::new(cfgs);
         let r = gate.assess(&[true, false, true]);
         assert!(r.all_passed, "extra flags beyond configs should be ignored");

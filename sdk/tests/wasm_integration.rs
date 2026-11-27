@@ -6,7 +6,7 @@ wasm_bindgen_test_configure!(run_in_browser);
 
 #[wasm_bindgen_test]
 fn extract_invalid_data_returns_error() {
-    let result = hus_sdk::wasm::extract_embedding(0, "[]");
+    let result = hus_sdk::wasm::extract_embedding(1, "[]");
     assert!(
         result.contains("error"),
         "bad data should return error: {}",

@@ -6,14 +6,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use wasm_bindgen::prelude::*;
 
-use crate::capture::{CaptureMeta, MockCapture, RawCapture};
+use crate::capture::{CaptureMeta, RawCapture};
 use crate::config::Modality;
 use crate::error::ExtractionError;
 
 // ---------------------------------------------------------------------------
 // Modality <-> u32  (user-facing numbering for JS)
 // ---------------------------------------------------------------------------
-/// Map the on-chain modality id to a [`Modality`] (0=Face … 6=Gait,
+/// Map the on-chain modality id to a [`Modality`] (1=Iris, 3=Fingerprint,
 /// matching `Modality::id()` / `from_id` — the JS-facing numbering must
 /// never diverge from the on-chain encoding).
 fn u32_to_modality(m: u32) -> Option<Modality> {
@@ -25,21 +25,6 @@ fn u32_to_modality(m: u32) -> Option<Modality> {
 // ---------------------------------------------------------------------------
 // f32 <-> byte conversions
 // ---------------------------------------------------------------------------
-fn bytes_to_f32s(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks(4)
-        .filter_map(|c| {
-            if c.len() == 4 {
-                let mut arr = [0u8; 4];
-                arr.copy_from_slice(c);
-                Some(f32::from_le_bytes(arr))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
 fn f32s_to_bytes(data: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(data.len() * 4);
     for &v in data {
@@ -101,43 +86,6 @@ fn extract_error_msg(e: &ExtractionError) -> String {
         ExtractionError::OnnxLoad(msg) => alloc::format!("ONNX load: {}", msg),
         ExtractionError::OnnxInfer(msg) => alloc::format!("ONNX infer: {}", msg),
     }
-}
-
-// ---------------------------------------------------------------------------
-// Platform capture implementations
-// ---------------------------------------------------------------------------
-
-#[cfg(target_arch = "wasm32")]
-fn capture_impl_raw(modality: Modality) -> Result<RawCapture, crate::error::CaptureError> {
-    use crate::capture::Capture;
-    match modality {
-        Modality::Keystroke => {
-            let mut listener = crate::capture::wasm::KeyListener::new();
-            let _ = listener.attach();
-            listener.capture()
-        }
-        Modality::TouchGesture => {
-            let mut listener = crate::capture::wasm::TouchListener::new();
-            let _ = listener.attach();
-            listener.capture()
-        }
-        Modality::Gait => {
-            let mut sensor = crate::capture::wasm::MotionSensor::new();
-            let _ = sensor.attach();
-            sensor.capture()
-        }
-        _ => {
-            let mut mock = MockCapture::new(modality);
-            mock.capture()
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn capture_impl_raw(_modality: Modality) -> Result<RawCapture, crate::error::CaptureError> {
-    Err(crate::error::CaptureError::NotSupported(
-        "sensor capture requires a wasm32 target; use the native/FFI capture path",
-    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -360,38 +308,9 @@ fn vobf_to_fixed(v_obf: &[f32]) -> Vec<i64> {
 // wasm_bindgen exports (original)
 // ---------------------------------------------------------------------------
 
-fn capture_error_to_js(e: crate::error::CaptureError) -> JsValue {
-    JsValue::from_str(&alloc::format!("{:?}", e))
-}
-
-/// Capture keystroke data and return raw sensor data as `Vec<f32>`.
-#[wasm_bindgen]
-pub fn capture_keystroke() -> Result<Vec<f32>, JsValue> {
-    capture_impl_raw(Modality::Keystroke)
-        .map(|raw| bytes_to_f32s(&raw.data))
-        .map_err(capture_error_to_js)
-}
-
-/// Capture touch-gesture data and return raw sensor data as `Vec<f32>`.
-#[wasm_bindgen]
-pub fn capture_touch() -> Result<Vec<f32>, JsValue> {
-    capture_impl_raw(Modality::TouchGesture)
-        .map(|raw| bytes_to_f32s(&raw.data))
-        .map_err(capture_error_to_js)
-}
-
-/// Capture gait data and return raw sensor data as `Vec<f32>`.
-#[wasm_bindgen]
-pub fn capture_gait() -> Result<Vec<f32>, JsValue> {
-    capture_impl_raw(Modality::Gait)
-        .map(|raw| bytes_to_f32s(&raw.data))
-        .map_err(capture_error_to_js)
-}
-
 /// Extract an embedding from raw capture data.
 ///
-/// * `modality` — on-chain modality id: 0=Face, 1=Iris, 2=Voice, 3=Fingerprint,
-///   4=Keystroke, 5=TouchGesture, 6=Gait
+/// * `modality` — on-chain modality id: 1=Iris, 3=Fingerprint
 /// * `raw_json` — JSON array of f32 values `[f32,...]`
 ///
 /// Returns the embedding vector as a JSON string, or `{"error": "..."}` on failure.

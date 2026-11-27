@@ -129,12 +129,12 @@ mod tests {
     #[test]
     fn validate_size_accepts() {
         let info = ModelInfo {
-            modality: Modality::Face,
+            modality: Modality::Fingerprint,
             model_name: "test.onnx",
             url: "",
             expected_size: Some(100),
             sha256_hex: None,
-            output_dim: 512,
+            output_dim: 64,
         };
         assert!(validate_model(&vec![0u8; 100], &info).is_ok());
         assert!(validate_model(&vec![0u8; 103], &info).is_ok());
@@ -145,11 +145,11 @@ mod tests {
     fn cache_roundtrip() {
         clear_cache();
         let data = vec![1u8, 2, 3];
-        insert_cache(Modality::Face, data.clone());
-        assert_eq!(try_cache(Modality::Face), Some(data));
+        insert_cache(Modality::Fingerprint, data.clone());
+        assert_eq!(try_cache(Modality::Fingerprint), Some(data));
         assert_eq!(try_cache(Modality::Iris), None);
         clear_cache();
-        assert_eq!(try_cache(Modality::Face), None);
+        assert_eq!(try_cache(Modality::Fingerprint), None);
     }
 
     #[test]

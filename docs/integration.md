@@ -76,11 +76,11 @@ let client = HusClient::new(
 
 ### 3.4 Capture, Extract, Liveness
 
-> For face and typing on a phone, use the enrolment sessions instead
-> ([liveness.md](liveness.md)): liveness, capture, proof and the
-> attestation challenge in one session that the app can't steer. The
-> per-modality `LivenessSession` below only checks that a signal is
-> present; it is not liveness.
+> HUS captures only iris and fingerprint, with USB scanners at an
+> enrolment agent. The per-modality `LivenessSession` below only checks
+> that a signal is present; it is not liveness. Presentation-attack
+> detection comes from the scanners and the agent's attested capture
+> session (in progress).
 
 ```rust
 use hus_sdk::{

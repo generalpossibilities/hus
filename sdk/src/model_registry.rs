@@ -3,7 +3,7 @@ use crate::config::Modality;
 /// Metadata for an ONNX model hosted on Hugging Face Hub.
 pub struct ModelInfo {
     pub modality: Modality,
-    /// Short name used as filename (e.g. `"arcface.onnx"`).
+    /// Short name used as filename (e.g. `"fingerprint_mini.onnx"`).
     pub model_name: &'static str,
     /// HF Hub download URL.
     pub url: &'static str,
@@ -18,28 +18,12 @@ pub struct ModelInfo {
 /// All supported ONNX models.
 pub const MODELS: &[ModelInfo] = &[
     ModelInfo {
-        modality: Modality::Face,
-        model_name: "arcface.onnx",
-        url: "https://huggingface.co/hus-sdk/onnx-models/resolve/main/arcface.onnx",
-        expected_size: Some(131_000_000),
-        sha256_hex: Some("ffe014a45c9488506719d37fd578ece6661bb385535b36e8039975fa5d4683db"),
-        output_dim: 512,
-    },
-    ModelInfo {
         modality: Modality::Iris,
         model_name: "ResNet50_Iris.onnx",
         url: "https://huggingface.co/hus-sdk/onnx-models/resolve/main/ResNet50_Iris.onnx",
         expected_size: Some(99_000_000),
         sha256_hex: Some("7e29ec607d881605ed44d24d059afc83c9a1796eb78ee235c0874de3124233a7"),
         output_dim: 224,
-    },
-    ModelInfo {
-        modality: Modality::Voice,
-        model_name: "voxceleb_ECAPA512_LM.onnx",
-        url: "https://huggingface.co/hus-sdk/onnx-models/resolve/main/voxceleb_ECAPA512_LM.onnx",
-        expected_size: Some(24_000_000),
-        sha256_hex: Some("d71b85d9b48058ef68004f04f1b78acebefb9dfcf542e19b976a12a5ad1f10b0"),
-        output_dim: 192,
     },
     ModelInfo {
         modality: Modality::Fingerprint,
@@ -62,21 +46,9 @@ mod tests {
 
     #[test]
     fn all_modalities_have_models() {
-        for m in &[
-            Modality::Face,
-            Modality::Iris,
-            Modality::Voice,
-            Modality::Fingerprint,
-        ] {
+        for m in Modality::all() {
             assert!(get_model_info(*m).is_some(), "{:?} missing model", m);
         }
-    }
-
-    #[test]
-    fn non_ml_modality_returns_none() {
-        assert!(get_model_info(Modality::Keystroke).is_none());
-        assert!(get_model_info(Modality::TouchGesture).is_none());
-        assert!(get_model_info(Modality::Gait).is_none());
     }
 
     #[test]

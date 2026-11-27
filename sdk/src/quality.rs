@@ -12,7 +12,6 @@ pub enum QualityIssue {
     TooDark,
     TooBright,
     Blurred { sharpness: f32 },
-    LowSnr { snr_db: f32 },
     Occlusion { fraction: f32 },
     InsufficientData,
 }
@@ -31,9 +30,9 @@ pub fn check_quality(capture: &RawCapture) -> Result<QualityReport, CaptureError
     }
     let mut issues = Vec::new();
     match capture.meta.modality {
-        Modality::Face | Modality::Iris => check_image_quality(capture, &mut issues),
-        Modality::Voice => check_audio_quality(capture, &mut issues),
-        _ => {} // keystroke, touch, gait have no quality pre-check
+        Modality::Iris => check_image_quality(capture, &mut issues),
+        // The fingerprint scanner grades its own images (NFIQ).
+        Modality::Fingerprint => {}
     }
     let passed = issues.is_empty();
     if passed {
@@ -114,34 +113,6 @@ fn check_image_quality(capture: &RawCapture, issues: &mut Vec<QualityIssue>) {
     }
 }
 
-fn check_audio_quality(capture: &RawCapture, issues: &mut Vec<QualityIssue>) {
-    let data = &capture.data;
-    if data.len() < 32 {
-        issues.push(QualityIssue::InsufficientData);
-        return;
-    }
-    let samples = data.len() / 2;
-    let mut sum_sq = 0.0f64;
-    for chunk in data.chunks(2) {
-        if chunk.len() < 2 {
-            break;
-        }
-        let val = i16::from_le_bytes([chunk[0], chunk[1]]);
-        sum_sq += (val as f64).powi(2);
-    }
-    let rms = (sum_sq / samples as f64).sqrt();
-    if rms < 100.0 {
-        let snr_db = if rms <= 0.0 {
-            -100.0
-        } else {
-            20.0 * (rms / 32768.0).log10()
-        };
-        issues.push(QualityIssue::LowSnr {
-            snr_db: snr_db as f32,
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,7 +121,7 @@ mod tests {
     fn make_image(data: Vec<u8>, width: u32, height: u32) -> RawCapture {
         RawCapture {
             meta: CaptureMeta {
-                modality: Modality::Face,
+                modality: Modality::Iris,
                 width,
                 height,
                 sample_rate: 0,
@@ -209,26 +180,5 @@ mod tests {
     fn empty_data_errors() {
         let cap = make_image(vec![], 0, 0);
         assert!(check_quality(&cap).is_err());
-    }
-
-    #[test]
-    fn audio_low_snr_detected() {
-        let data = vec![0x00u8; 8000]; // silent → RMS=0 → low SNR
-        let cap = RawCapture {
-            meta: CaptureMeta {
-                modality: Modality::Voice,
-                width: 0,
-                height: 0,
-                sample_rate: 8000,
-                timestamp_ms: 0,
-                duration_ms: 1000,
-            },
-            data,
-        };
-        let r = check_quality(&cap).unwrap();
-        assert!(r
-            .issues
-            .iter()
-            .any(|i| matches!(i, QualityIssue::LowSnr { .. })));
     }
 }

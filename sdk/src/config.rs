@@ -1,156 +1,65 @@
 use alloc::vec::Vec;
 
 // ---------------------------------------------------------------------------
-// Modality enum — every biometric HUS can capture and verify
+// Modality enum — the biometrics HUS captures and verifies
 // ---------------------------------------------------------------------------
+//
+// HUS uses only the two modalities proven to de-duplicate whole populations:
+// iris and fingerprint, each captured by a dedicated USB scanner at an
+// enrolment agent. The ids are the on-chain encoding and never change
+// (0, 2, 4, 5 and 6 belonged to the removed face, voice, keystroke, touch and
+// gait modalities and must not be reused).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Modality {
-    /// Face — front camera, 128–512 dim embedding via FaceNet / ArcFace
-    Face,
-    /// Iris — front camera with zoom, 256–2048 bit iris code
+    /// Iris — near-infrared USB iris camera.
     Iris,
-    /// Voice / speaker — microphone, 192–512 dim x-vector embedding
-    Voice,
-    /// Fingerprint — capacitive sensor, minutiae feature vector
+    /// Fingerprint — USB optical fingerprint scanner (500 ppi).
     Fingerprint,
-    /// Keystroke dynamics — keyboard timing features (passive)
-    Keystroke,
-    /// Touch / swipe gesture — touchscreen motion features (passive)
-    TouchGesture,
-    /// Gait — accelerometer + gyroscope stride features (passive)
-    Gait,
 }
 
 impl Modality {
-    /// Numeric id matching on-chain encoding (0 = Face, … 6 = Gait).
+    /// Numeric id matching the on-chain encoding.
     pub const fn id(&self) -> u8 {
         match self {
-            Modality::Face => 0,
             Modality::Iris => 1,
-            Modality::Voice => 2,
             Modality::Fingerprint => 3,
-            Modality::Keystroke => 4,
-            Modality::TouchGesture => 5,
-            Modality::Gait => 6,
         }
     }
 
     pub fn from_id(id: u8) -> Result<Self, &'static str> {
         match id {
-            0 => Ok(Modality::Face),
             1 => Ok(Modality::Iris),
-            2 => Ok(Modality::Voice),
             3 => Ok(Modality::Fingerprint),
-            4 => Ok(Modality::Keystroke),
-            5 => Ok(Modality::TouchGesture),
-            6 => Ok(Modality::Gait),
             _ => Err("invalid modality id"),
         }
     }
 
     /// All modalities HUS supports.
     pub const fn all() -> &'static [Modality] {
-        &[
-            Modality::Face,
-            Modality::Iris,
-            Modality::Voice,
-            Modality::Fingerprint,
-            Modality::Keystroke,
-            Modality::TouchGesture,
-            Modality::Gait,
-        ]
-    }
-
-    /// Modalities that work without special hardware — suitable for any
-    /// consumer mobile phone.
-    pub const fn mobile_friendly() -> &'static [Modality] {
-        &[
-            Modality::Face,
-            Modality::Iris,
-            Modality::Voice,
-            Modality::Keystroke,
-            Modality::TouchGesture,
-            Modality::Gait,
-        ]
-    }
-
-    /// High-assurance modalities for government / bank / election use-cases
-    /// where the deployer provides supporting hardware.
-    pub const fn government_grade() -> &'static [Modality] {
-        &[
-            Modality::Iris,
-            Modality::Fingerprint,
-            Modality::Face,
-            Modality::Voice,
-        ]
+        &[Modality::Iris, Modality::Fingerprint]
     }
 
     /// Human-readable name.
     pub const fn name(&self) -> &'static str {
         match self {
-            Modality::Face => "face",
             Modality::Iris => "iris",
-            Modality::Voice => "voice",
             Modality::Fingerprint => "fingerprint",
-            Modality::Keystroke => "keystroke",
-            Modality::TouchGesture => "touch_gesture",
-            Modality::Gait => "gait",
-        }
-    }
-
-    /// Whether the raw capture requires a hardware sensor beyond the
-    /// standard front/rear camera, microphone, and touchscreen.
-    pub const fn requires_hardware(&self) -> bool {
-        match self {
-            Modality::Face => false,
-            Modality::Iris => false, // needs only high-res front camera
-            Modality::Voice => false,
-            Modality::Fingerprint => true, // needs capacitive / ultrasonic sensor
-            Modality::Keystroke => false,
-            Modality::TouchGesture => false,
-            Modality::Gait => false,
         }
     }
 
     /// Template stability over many years (0–100).
-    ///
-    /// Iris is the most stable (little change over decades), followed by
-    /// fingerprint and face. Behavioral modalities drift more.
     pub const fn template_stability(&self) -> u8 {
         match self {
             Modality::Iris => 98,
             Modality::Fingerprint => 95,
-            Modality::Face => 85,
-            Modality::Voice => 75,
-            Modality::Gait => 60,
-            Modality::Keystroke => 55,
-            Modality::TouchGesture => 50,
         }
     }
 
-    /// Whether extraction uses a machine-learning model (ONNX).
-    pub const fn needs_ml_model(&self) -> bool {
-        match self {
-            Modality::Face => true,
-            Modality::Iris => true,
-            Modality::Voice => true,
-            Modality::Fingerprint => true,
-            Modality::Keystroke => false,
-            Modality::TouchGesture => false,
-            Modality::Gait => false,
-        }
-    }
-
-    /// Liveness challenge type best suited for this modality.
+    /// Liveness challenge types suited to this modality.
     pub const fn liveness_type(&self) -> &'static [&'static str] {
         match self {
-            Modality::Face => &["blink", "smile", "turn_head", "depth"],
-            Modality::Iris => &["hold_still", "depth", "vary_light"],
-            Modality::Voice => &["repeat_phrase", "random_challenge", "hum"],
+            Modality::Iris => &["hold_still", "vary_light"],
             Modality::Fingerprint => &["swipe", "lift_repeat"],
-            Modality::Keystroke => &["type_sentence", "repeat_rhythm"],
-            Modality::TouchGesture => &["swipe_pattern", "pinch_zoom"],
-            Modality::Gait => &["walk_steps", "turn", "stop_start"],
         }
     }
 }
@@ -190,14 +99,6 @@ impl ModalityConfig {
 
     pub const fn for_modality(m: Modality) -> Self {
         match m {
-            Modality::Face => Self {
-                modality: m,
-                raw_dim: 512,
-                proj_dim: 128,
-                threshold: 1.0,
-                min_score: 80,
-                enrollment_captures: 3,
-            },
             Modality::Iris => Self {
                 modality: m,
                 raw_dim: 256,
@@ -206,44 +107,12 @@ impl ModalityConfig {
                 min_score: 90,
                 enrollment_captures: 2,
             },
-            Modality::Voice => Self {
-                modality: m,
-                raw_dim: 192,
-                proj_dim: 64,
-                threshold: 1.2,
-                min_score: 75,
-                enrollment_captures: 3,
-            },
             Modality::Fingerprint => Self {
                 modality: m,
                 raw_dim: 128,
                 proj_dim: 48,
                 threshold: 0.5,
                 min_score: 90,
-                enrollment_captures: 4,
-            },
-            Modality::Keystroke => Self {
-                modality: m,
-                raw_dim: 40,
-                proj_dim: 16,
-                threshold: 2.0,
-                min_score: 70,
-                enrollment_captures: 5,
-            },
-            Modality::TouchGesture => Self {
-                modality: m,
-                raw_dim: 30,
-                proj_dim: 12,
-                threshold: 2.0,
-                min_score: 65,
-                enrollment_captures: 5,
-            },
-            Modality::Gait => Self {
-                modality: m,
-                raw_dim: 60,
-                proj_dim: 24,
-                threshold: 1.5,
-                min_score: 70,
                 enrollment_captures: 4,
             },
         }
@@ -255,13 +124,10 @@ impl ModalityConfig {
 // ---------------------------------------------------------------------------
 #[derive(Debug, Clone)]
 pub struct ModalitySelection {
-    /// The modalities required (app picks at least 2).
+    /// The modalities required (at least 2, i.e. both iris and fingerprint).
     modalities: Vec<Modality>,
     /// Per-modality configs (from chain or defaults).
     configs: Vec<ModalityConfig>,
-    /// Whether to use passive-only modalities (keystroke, touch, gait) that
-    /// don't require explicit user action beyond normal usage.
-    pub prefer_passive: bool,
 }
 
 impl ModalitySelection {
@@ -278,7 +144,12 @@ impl ModalitySelection {
         }
         let configs: Vec<ModalityConfig> =
             modalities.iter().map(|m| ModalityConfig::for_modality(*m)).collect();
-        Ok(Self { modalities, configs, prefer_passive: false })
+        Ok(Self { modalities, configs })
+    }
+
+    /// Both modalities with their default configs.
+    pub fn iris_and_fingerprint() -> Self {
+        Self::new(Modality::all().to_vec()).expect("two distinct modalities")
     }
 
     /// Build from a list of `ModalityConfig` objects returned by the chain.
@@ -295,21 +166,16 @@ impl ModalitySelection {
             }
         }
         let modalities: Vec<Modality> = configs.iter().map(|c| c.modality).collect();
-        Ok(Self { modalities, configs, prefer_passive: false })
+        Ok(Self { modalities, configs })
     }
 
     pub fn modalities(&self) -> &[Modality] {
         &self.modalities
     }
 
-    /// Minimum number of modalities that must pass for the overall
-    /// registration to be accepted.
+    /// Minimum number of modalities that must pass: all of them.
     pub fn required_passing(&self) -> usize {
-        if self.modalities.len() <= 3 {
-            self.modalities.len()
-        } else {
-            (self.modalities.len() * 3).div_ceil(4)
-        }
+        self.modalities.len()
     }
 
     pub fn configs(&self) -> &[ModalityConfig] {
@@ -365,13 +231,14 @@ mod tests {
 
     #[test]
     fn at_least_two_modalities_required() {
-        assert!(ModalitySelection::new(vec![Modality::Face]).is_err());
-        assert!(ModalitySelection::new(vec![Modality::Face, Modality::Iris]).is_ok());
+        assert!(ModalitySelection::new(vec![Modality::Iris]).is_err());
+        assert!(ModalitySelection::new(vec![Modality::Iris, Modality::Fingerprint]).is_ok());
+        assert!(ModalitySelection::new(vec![]).is_err());
     }
 
     #[test]
     fn duplicates_rejected() {
-        assert!(ModalitySelection::new(vec![Modality::Face, Modality::Face]).is_err());
+        assert!(ModalitySelection::new(vec![Modality::Iris, Modality::Iris]).is_err());
     }
 
     #[test]
@@ -381,50 +248,24 @@ mod tests {
             assert!(cfg.raw_dim > 0);
             assert!(cfg.proj_dim > 0);
             assert!(cfg.proj_dim < cfg.raw_dim);
-        }
-    }
-
-    #[test]
-    fn mobile_friendly_subset() {
-        for m in Modality::mobile_friendly() {
-            assert!(
-                !m.requires_hardware(),
-                "{:?} should not require hardware",
-                m
-            );
-        }
-    }
-
-    #[test]
-    fn required_passing_logic() {
-        let sel = ModalitySelection::new(vec![Modality::Face, Modality::Iris]).unwrap();
-        assert_eq!(sel.required_passing(), 2);
-
-        let sel = ModalitySelection::new(vec![
-            Modality::Face,
-            Modality::Iris,
-            Modality::Voice,
-            Modality::Keystroke,
-        ])
-        .unwrap();
-        assert_eq!(sel.required_passing(), 3); // 75 %
-    }
-
-    #[test]
-    fn seven_modalities_accepted() {
-        let all = Modality::all().to_vec();
-        assert!(ModalitySelection::new(all).is_ok());
-    }
-
-    #[test]
-    fn modality_name_is_non_empty() {
-        for m in Modality::all() {
             assert!(!m.name().is_empty());
         }
     }
 
     #[test]
-    fn modalselection_empty_rejected() {
-        assert!(ModalitySelection::new(vec![]).is_err());
+    fn ids_are_stable_and_removed_ids_are_refused() {
+        assert_eq!(Modality::Iris.id(), 1);
+        assert_eq!(Modality::Fingerprint.id(), 3);
+        for m in Modality::all() {
+            assert_eq!(Modality::from_id(m.id()), Ok(*m));
+        }
+        for gone in [0u8, 2, 4, 5, 6] {
+            assert!(Modality::from_id(gone).is_err(), "id {gone} must stay retired");
+        }
+    }
+
+    #[test]
+    fn both_modalities_must_pass() {
+        assert_eq!(ModalitySelection::iris_and_fingerprint().required_passing(), 2);
     }
 }

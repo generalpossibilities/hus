@@ -1,4 +1,4 @@
-//! ONNX model inference via tract — face, iris, voice, fingerprint.
+//! ONNX model inference via tract — iris and fingerprint.
 //!
 //! Each modality has a known input shape and preprocessing pipeline.
 //! Models are loaded at runtime from bytes (HTTP or bundled asset).
@@ -31,20 +31,9 @@ pub struct ModelMeta {
     pub std: [f32; 3],
     /// Skip tract's declutter/optimizer pass (needed for models with EinSum ops).
     pub skip_optimizer: bool,
-    /// The model takes `[1, h, w]` (no channel axis), as the ECAPA voice
-    /// model does: `[1, frames, mel bins]`.
+    /// The model takes `[1, h, w]` (no channel axis).
     pub rank3: bool,
 }
-
-pub const FACE_MODEL: ModelMeta = ModelMeta {
-    modality: Modality::Face,
-    input_shape: (112, 112, 3),
-    output_dim: 512,
-    mean: [0.5, 0.5, 0.5],
-    std: [0.5, 0.5, 0.5],
-    skip_optimizer: false,
-    rank3: false,
-};
 
 pub const IRIS_MODEL: ModelMeta = ModelMeta {
     modality: Modality::Iris,
@@ -54,16 +43,6 @@ pub const IRIS_MODEL: ModelMeta = ModelMeta {
     std: [0.5, 0.5, 0.5],
     skip_optimizer: false,
     rank3: false,
-};
-
-pub const VOICE_MODEL: ModelMeta = ModelMeta {
-    modality: Modality::Voice,
-    input_shape: (100, 80, 1),
-    output_dim: 192,
-    mean: [0.5, 0.0, 0.0],
-    std: [0.5, 1.0, 1.0],
-    skip_optimizer: true,
-    rank3: true,
 };
 
 pub const FINGERPRINT_MODEL: ModelMeta = ModelMeta {
@@ -152,11 +131,8 @@ pub struct TractOnnxExtractor {
 impl TractOnnxExtractor {
     pub fn new(modality: Modality, model_bytes: &[u8]) -> Result<Self, ExtractionError> {
         let meta = match modality {
-            Modality::Face => &FACE_MODEL,
             Modality::Iris => &IRIS_MODEL,
-            Modality::Voice => &VOICE_MODEL,
             Modality::Fingerprint => &FINGERPRINT_MODEL,
-            _ => return Err(ExtractionError::ModelNotLoaded("unsupported for ONNX")),
         };
         let model = OnnxModel::load(model_bytes, *meta)?;
         Ok(TractOnnxExtractor { modality, model })
@@ -170,11 +146,8 @@ impl Extractor for TractOnnxExtractor {
 
     fn extract(&self, capture: &RawCapture) -> Result<Embedding, ExtractionError> {
         let meta = match self.modality {
-            Modality::Face => &FACE_MODEL,
             Modality::Iris => &IRIS_MODEL,
-            Modality::Voice => &VOICE_MODEL,
             Modality::Fingerprint => &FINGERPRINT_MODEL,
-            _ => return Err(ExtractionError::ModelNotLoaded("unsupported for ONNX")),
         };
 
         let input = preprocess(capture, meta)?;
@@ -191,25 +164,6 @@ impl Extractor for TractOnnxExtractor {
 
 /// Convert raw capture data to normalized float tensor in NHWC layout.
 fn preprocess(capture: &RawCapture, meta: &ModelMeta) -> Result<Vec<f32>, ExtractionError> {
-    // ── Voice: PCM i16 → mel-spectrogram ──
-    if meta.modality == Modality::Voice {
-        let bytes_per_sample = 2;
-        if capture.data.len() < bytes_per_sample {
-            return Err(ExtractionError::InsufficientData);
-        }
-        let pcm: Vec<i16> = capture
-            .data
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
-            .collect();
-        let sr = if capture.meta.sample_rate > 0 {
-            capture.meta.sample_rate
-        } else {
-            16000
-        };
-        return crate::mel::pcm_to_mel(&pcm, sr);
-    }
-
     let (h, w, c) = meta.input_shape;
     let expected_pixels = h * w * c;
 
@@ -305,7 +259,6 @@ pub fn try_onnx_extractor(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::RawCapture;
 
     #[test]
     fn test_estimate_dimensions() {
@@ -322,33 +275,6 @@ mod tests {
         let (sx, sy) = map_coords(111, 111, 112, 112, 640, 480);
         assert_eq!(sx, (111 * 640) / 112);
         assert_eq!(sy, (111 * 480) / 112);
-    }
-
-    #[test]
-    fn test_face_preprocess_insufficient_data() {
-        let meta = &FACE_MODEL;
-        let raw = RawCapture {
-            meta: crate::capture::CaptureMeta {
-                modality: Modality::Face,
-                width: 0,
-                height: 0,
-                sample_rate: 0,
-                timestamp_ms: 0,
-                duration_ms: 0,
-            },
-            data: vec![0u8; 10],
-        };
-        let result = preprocess(&raw, meta);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_voice_extractor_not_supported_without_ml() {
-        #[cfg(not(feature = "ml"))]
-        {
-            let result = try_onnx_extractor(Modality::Voice, &[]);
-            assert!(result.is_err());
-        }
     }
 
     #[cfg(feature = "ml")]
@@ -378,15 +304,6 @@ mod tests {
 
         const ALL_MODELS: &[OnnxModelSpec] = &[
             OnnxModelSpec {
-                name: "arcface.onnx",
-                input_shape: &[1, 112, 112, 3],
-                input_shape_fact: &[1, 112, 112, 3],
-                input_elem_count: 1 * 112 * 112 * 3,
-                expected_output_shape: &[1, 512],
-                skip_optimizer: false,
-                output_dim_accept: None,
-            },
-            OnnxModelSpec {
                 name: "ResNet50_Iris.onnx",
                 input_shape: &[1, 128, 128, 3],
                 input_shape_fact: &[1, 128, 128, 3],
@@ -394,15 +311,6 @@ mod tests {
                 expected_output_shape: &[1, 224],
                 skip_optimizer: false,
                 output_dim_accept: None,
-            },
-            OnnxModelSpec {
-                name: "voxceleb_ECAPA512_LM.onnx",
-                input_shape: &[1, 100, 80],
-                input_shape_fact: &[1, 100, 80],
-                input_elem_count: 1 * 100 * 80,
-                expected_output_shape: &[1, 0], // dim checked by output_dim_accept
-                skip_optimizer: true,
-                output_dim_accept: Some(&[192, 512]),
             },
             // fingerprint_mini.onnx excluded — tract 0.21 Gemm analysis fails;
             // tested separately via OnnxModel::load() below.
@@ -480,7 +388,7 @@ mod tests {
 
     #[test]
     #[cfg(feature = "std")]
-    #[ignore = "tract 0.21 cannot analyse fingerprint_mini.onnx (Gemm); fingerprint is unused: phones give apps no fingerprint images"]
+    #[ignore = "tract 0.21 cannot analyse fingerprint_mini.onnx (Gemm); placeholder model, to be replaced"]
     fn fingerprint_model_loads_via_onnx_model_api() {
         let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         p.pop();

@@ -17,9 +17,7 @@ BASE_URL="https://huggingface.co/hus-sdk/onnx-models/resolve/main"
 
 # Format: name|expected_size
 MODELS=(
-    "arcface.onnx|131000000"
     "ResNet50_Iris.onnx|99000000"
-    "voxceleb_ECAPA512_LM.onnx|24000000"
     "fingerprint_mini.onnx|4000000"
 )
 

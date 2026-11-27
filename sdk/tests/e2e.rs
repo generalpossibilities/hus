@@ -1,5 +1,7 @@
-//! End-to-end test: capture → extract → project → prove → verify.
-//! Uses only the SDK; no network or contract mock needed.
+//! End-to-end test: capture → embed → project → prove → verify.
+//! Uses only the SDK; no network or contract mock needed. The iris and
+//! fingerprint models aren't part of this test: a stand-in embedding is
+//! computed from the mock scanner image.
 //!
 //! Full-circuit (128 v_obf) keygen is slow (~38K constraints).
 //! These tests use a small circuit (2 v_obf) for fast keygen, then
@@ -10,7 +12,7 @@ use ark_ff::{Field, PrimeField, UniformRand};
 use ark_groth16::r1cs_to_qap::LibsnarkReduction;
 use ark_groth16::{prepare_verifying_key, Groth16, ProvingKey, VerifyingKey};
 use ark_serialize::CanonicalSerialize;
-use hus_sdk::capture::{Capture, MockCapture};
+use hus_sdk::capture::{Capture, MockCapture, RawCapture};
 use hus_sdk::circuit::poseidon::PoseidonConfig;
 use hus_sdk::circuit::r1cs::HusCircuit;
 use hus_sdk::config::Modality;
@@ -46,6 +48,14 @@ fn gen_keys() -> (ProvingKey<Bn254>, VerifyingKey<Bn254>) {
     (pk.clone(), pk.vk.clone())
 }
 
+/// Stand-in for a model: mean intensity of each of 64 image strips.
+fn embed(raw: &RawCapture) -> Vec<f32> {
+    raw.data
+        .chunks(raw.data.len().div_ceil(64))
+        .map(|c| c.iter().map(|&p| p as f32).sum::<f32>() / (c.len() as f32 * 255.0))
+        .collect()
+}
+
 fn seed_fn(m: Modality) -> [u8; 32] {
     let mut s = [0u8; 32];
     s[0] = m as u8;
@@ -59,14 +69,13 @@ fn full_pipeline_small_circuit() {
     let mut rng = rand::rngs::OsRng;
     let (pk, vk) = gen_keys();
 
-    let mut mock = MockCapture::new(Modality::Keystroke);
+    let mut mock = MockCapture::new(Modality::Iris);
     let raw = mock.capture().unwrap();
-    let extractor = hus_sdk::extract::get_extractor(Modality::Keystroke).unwrap();
-    let embedding = extractor.extract(&raw).unwrap();
+    let embedding = embed(&raw);
 
-    let seed = seed_fn(Modality::Keystroke);
+    let seed = seed_fn(Modality::Iris);
     let proj_dim = 2;
-    let v_obf = derive_and_project(&seed, &embedding.vector, proj_dim).unwrap();
+    let v_obf = derive_and_project(&seed, &embedding, proj_dim).unwrap();
     assert_eq!(v_obf.len(), proj_dim);
 
     let v_obf_frs: Vec<Fr> = v_obf.iter().map(|v| Fr::from(v.to_bits() as u64)).collect();
@@ -111,15 +120,14 @@ fn full_pipeline_small_circuit() {
 /// so this test is ignored by default.
 #[test]
 #[ignore = "full-circuit keygen is slow (~5-20 min with 38K constraints)"]
-fn full_pipeline_keystroke() {
-    let mut mock = MockCapture::new(Modality::Keystroke);
+fn full_pipeline_full_circuit() {
+    let mut mock = MockCapture::new(Modality::Iris);
     let raw = mock.capture().unwrap();
-    let extractor = hus_sdk::extract::get_extractor(Modality::Keystroke).unwrap();
-    let embedding = extractor.extract(&raw).unwrap();
+    let embedding = embed(&raw);
 
-    let seed = seed_fn(Modality::Keystroke);
+    let seed = seed_fn(Modality::Iris);
     let proj_dim = 16;
-    let v_obf = derive_and_project(&seed, &embedding.vector, proj_dim).unwrap();
+    let v_obf = derive_and_project(&seed, &embedding, proj_dim).unwrap();
 
     let (pk, vk) = generate_full_test_keys();
     let binding = hus_sdk::proof_binding(b"owner", b"challenge-e2e-0001");
@@ -146,15 +154,14 @@ fn full_pipeline_keystroke() {
 fn full_pipeline_multimodal() {
     let (pk, vk) = generate_full_test_keys();
 
-    for modality in &[Modality::Keystroke, Modality::TouchGesture] {
+    for modality in Modality::all() {
         let mut mock = MockCapture::new(*modality);
         let raw = mock.capture().unwrap();
-        let extractor = hus_sdk::extract::get_extractor(*modality).unwrap();
-        let embedding = extractor.extract(&raw).unwrap();
+        let embedding = embed(&raw);
 
         let seed = seed_fn(*modality);
         let cfg = hus_sdk::config::ModalityConfig::for_modality(*modality);
-        let v_obf = derive_and_project(&seed, &embedding.vector, cfg.proj_dim).unwrap();
+        let v_obf = derive_and_project(&seed, &embedding, cfg.proj_dim).unwrap();
 
         let binding = hus_sdk::proof_binding(b"owner", b"challenge-e2e-0001");
     let (proof_bytes, commitment) = prove_projected(&pk, &v_obf, &binding).unwrap();

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build libhus_sdk.so (with the face model runtime) for Android on the build
+# Build libhus_sdk.so (with the model runtime) for Android on the build
 # server, and fetch it to target/android-libs/<abi>/libhus_sdk.so.
 #
 #   scripts/build-android.sh
@@ -10,7 +10,7 @@
 # `njd-android-sdk` volume (mounted read-only).
 #
 # Apps load it with dart:ffi / System.loadLibrary("hus_sdk"); the C API is in
-# sdk/src/ffi.rs (hus_face_session_*, hus_typing_session_*, hus_prover_key_*).
+# sdk/src/ffi.rs (hus_prover_key_*, hus_prove, hus_verify, ...).
 set -euo pipefail
 
 HOST="${HUS_BUILD_HOST:-njd-node2}"

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build HusSdk.xcframework (static libhus_sdk.a, with the face model
+# Build HusSdk.xcframework (static libhus_sdk.a, with the model
 # runtime) for iOS devices and simulators. Needs a Mac with Xcode.
 #
 #   scripts/build-ios.sh            # → target/HusSdk.xcframework
 #
 # Link it into the app (Runner target › Frameworks, "Do Not Embed") and keep
 # its symbols: the C API is only called through dart:ffi, so add
-# `-force_load $(PROJECT_DIR)/.../libhus_sdk.a` or `-Wl,-u,_hus_face_session_new`
+# `-force_load $(PROJECT_DIR)/.../libhus_sdk.a` or `-Wl,-u,_hus_prover_key_load`
 # style flags to Other Linker Flags. Dart opens it with DynamicLibrary.process().
 set -euo pipefail
 cd "$(dirname "$0")/.."

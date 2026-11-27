@@ -28,7 +28,7 @@ fn bench_quality_gate_two_modalities(c: &mut Criterion) {
     use hus_sdk::config::ModalityConfig;
     use hus_sdk::quality_gate::QualityGate;
     let cfgs = vec![
-        ModalityConfig::for_modality(hus_sdk::config::Modality::Face),
+        ModalityConfig::for_modality(hus_sdk::config::Modality::Iris),
         ModalityConfig::for_modality(hus_sdk::config::Modality::Iris),
     ];
     let gate = QualityGate::new(cfgs);

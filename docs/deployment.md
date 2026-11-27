@@ -88,7 +88,7 @@ tvm-cli call "<registry_address>" registerApp \
   --endpoint "https://shellnet.ackinacki.org/graphql"
 ```
 
-Passes `modalityIds` as `uint8[]` (e.g., 0=Face, 4=Keystroke, 6=Gait). The contract uses hardcoded `PROJ_DIM=128` and `MIN_SCORE=80`.
+Passes `modalityIds` as `uint8[]` (1=Iris, 3=Fingerprint; ids 0, 2, 4, 5 and 6 are retired). The contract uses hardcoded `PROJ_DIM=128` and `MIN_SCORE=80`.
 
 ## Deposit + Submit
 

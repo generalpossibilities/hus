@@ -175,10 +175,7 @@ hus-onchain = { git = "https://github.com/generalpossibilities/hus" }
 ```rust
 use hus_sdk::{HusClient, Modality, ModalitySelection};
 
-let selection = ModalitySelection::new(vec![
-    Modality::Keystroke,
-    Modality::TouchGesture,
-])?;
+let selection = ModalitySelection::iris_and_fingerprint();
 let client = HusClient::new("app_id".into(), selection, [0x42u8; 32]);
 ```
 

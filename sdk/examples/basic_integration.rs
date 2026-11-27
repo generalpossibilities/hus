@@ -4,7 +4,7 @@
 /// "Has this biometric appeared before on this app?"
 ///
 /// Liveness is mandatory for every modality before projection.
-/// Apps must select 2+ of 7 modalities for their users.
+/// Apps require both modalities: iris and fingerprint.
 ///
 /// Run: cargo run --example basic_integration -p hus-sdk
 use ark_bn254::{Bn254, Fr};
@@ -13,7 +13,6 @@ use ark_groth16::Groth16;
 use ark_serialize::CanonicalSerialize;
 use hus_sdk::capture::{Capture, MockCapture};
 use hus_sdk::circuit::r1cs::HusCircuit;
-use hus_sdk::extract::get_extractor;
 use hus_sdk::projection::derive_and_project;
 use hus_sdk::prover::prove_projected;
 use hus_sdk::{HusClient, Modality, ModalityProof, ModalitySelection};
@@ -27,14 +26,8 @@ fn seed_fn(m: Modality) -> [u8; 32] {
 fn main() {
     println!("=== HUS Uniqueness Oracle Example (BioHashing) ===\n");
 
-    // Step 1: App selects 2+ modalities (7 available: Face, Iris, Voice,
-    //          Fingerprint, Keystroke, TouchGesture, Gait)
-    let selection = ModalitySelection::new(vec![
-        Modality::Keystroke,
-        Modality::TouchGesture,
-        Modality::Gait,
-    ])
-    .expect("need 2+ modalities");
+    // Step 1: Both modalities, captured by the enrolment agent's USB scanners.
+    let selection = ModalitySelection::iris_and_fingerprint();
 
     let configs = selection.configs().to_vec();
     for cfg in &configs {
@@ -88,21 +81,26 @@ fn main() {
         .require_all_liveness(&liveness_results)
         .expect("liveness failed for one or more modalities");
 
-    // Step 5: Capture + extraction
+    // Step 5: Capture + extraction. The real iris and fingerprint models
+    // are loaded with `register_ml_extractor`; this example stands in a
+    // simple image summary so it runs without them.
     let mut embeddings = std::collections::BTreeMap::new();
     let mut passed_flags = Vec::new();
 
     for cfg in &configs {
         let mut capturer = MockCapture::new(cfg.modality);
         let raw = capturer.capture().expect("capture failed");
-        let extractor = get_extractor(cfg.modality).expect("extractor");
-        let embedding = extractor.extract(&raw).expect("extraction failed");
+        let embedding: Vec<f32> = raw
+            .data
+            .chunks(raw.data.len().div_ceil(64))
+            .map(|c| c.iter().map(|&p| p as f32).sum::<f32>() / (c.len() as f32 * 255.0))
+            .collect();
         println!(
-            "[5] {:12}: embedding {} dims",
+            "[5] {:12}: stand-in embedding {} dims",
             cfg.modality.name(),
-            embedding.vector.len()
+            embedding.len()
         );
-        embeddings.insert(cfg.modality, embedding.vector);
+        embeddings.insert(cfg.modality, embedding);
         passed_flags.push(true);
     }
 
