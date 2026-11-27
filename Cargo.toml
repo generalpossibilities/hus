@@ -7,3 +7,8 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = 'abort'
+
+# The SDK's tests grow synthetic fingerprints and irises and make Groth16
+# proofs: unoptimized they take minutes.
+[profile.test.package.hus-sdk]
+opt-level = 2

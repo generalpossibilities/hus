@@ -13,6 +13,7 @@ pub mod crypto;
 pub mod enroll;
 pub mod error;
 pub mod extract;
+pub mod fingerprint;
 pub mod iris;
 pub mod key;
 pub mod liveness;
