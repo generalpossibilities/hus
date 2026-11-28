@@ -17,6 +17,7 @@ mod code;
 mod encode;
 mod image;
 mod normalize;
+pub mod reflex;
 mod segment;
 #[cfg(test)]
 pub(crate) mod synth;

@@ -83,7 +83,7 @@ With Groth16 on BN254 (Powers of Tau trusted setup), a malicious prover cannot f
 **Threat:** An attacker presents a fake biometric (photo, silicone finger, deepfake video).  
 **Mitigation:** 
 - Hardware attestation (see [attestation.md](attestation.md)): every verification and registration must come from the integrator's unmodified app on a genuine, locked device, for exactly that request. This stops scripts, emulators, rooted phones and repackaged apps from feeding in made-up vectors. It does not stop a fake iris or finger presented to a real scanner.
-- Capture only through dedicated USB scanners (near-infrared iris camera, 500 ppi fingerprint scanner) plugged into the user's own phone at an enrolment agent, not phone cameras or sensors.
+- Capture only through dedicated USB scanners (near-infrared iris camera, 500 ppi fingerprint scanner) plugged into the user's own phone, alone or with an enrolment agent watching, not phone cameras or sensors. Scanners sign each capture in hardware; see [anti-fraud.md](anti-fraud.md).
 - Still open: presentation-attack detection for printed irises, patterned contact lenses and silicone or gelatin fingers (scanner PAD plus checks in the capture session).
 
 ### 5.3 Statistical Linkage

@@ -30,8 +30,8 @@ Registries are per app, and the biometric comparison already allows each person
 **at most one slot** in an app's registry. That slot, not the secret, is what makes
 a person "already registered here". Recovery keeps the slot and replaces the key:
 
-1. The person, on a new phone, is scanned again at an agent (attested app, agent
-   co-signature, as at enrolment).
+1. The person, on a new phone, is scanned again as at enrolment (signed
+   scanner captures, attested app, and an agent if the registry requires one).
 2. The operators' comparison finds that this person already holds slot `i` in this
    registry. At enrolment that means "refuse"; for a recovery request it means
    "replace slot `i`'s key". The operators learn nothing they didn't already know:
@@ -68,8 +68,14 @@ credential and again with the new one.
 - **Stolen phone:** the same as a lost one. The person re-scans; the replacement
   kills the stolen credential, and any account the thief opened goes inactive.
 - **Forced scan or a wrong match:** a waiting period (for example 72 hours) before
-  the replacement takes effect, during which the current credential can cancel it
-  by proving membership with its leaf. The slot's holder stays in control.
+  the replacement takes effect, during which it can be cancelled by the current
+  credential **together with a fresh scan of the same body**. A credential alone
+  can't cancel, so someone who bought a credential can't block its seller from
+  taking the slot back.
+- **Sold or rented credentials:** worthless to the buyer. The seller can reclaim
+  the slot at any time with a re-scan, and holder checks
+  ([anti-fraud.md](anti-fraud.md)) ask for the enrolled body before important
+  actions.
 
 ## Optional: a backup the user keeps
 
@@ -93,6 +99,6 @@ HUS must never be able to make.
 |---|---|
 | `circuits/src/membership.rs` | leaf `H(TAG_IDENTITY, s, issued_at)`; public input `opened_at`, with `issued_at ≤ opened_at` checked in the circuit |
 | `avm/contracts/registry` | `replace(index, path, new leaf, issued_at)` signed by the committee, `issued_at` checked against the block time; enrolments sign `issued_at` too; sign-ups pass `opened_at` |
-| operators | recovery requests (match means replace, not refuse), the waiting period, cancellation by the current credential |
+| operators | recovery requests (match means replace, not refuse), the waiting period, cancellation by the current credential plus a matching fresh scan |
 | apps | count an account as active only with a recent membership proof; give one-time actions an opening time |
 | NotJustDex | optional phrase-derived secret; recovery screens |

@@ -16,7 +16,7 @@ HUS solves it by asking: **"Has this person already signed up?"** — without st
 
 Here is how it works (full protocol: [docs/enrollment.md](docs/enrollment.md)):
 
-1. **Get scanned on your own phone.** An enrolment agent plugs dedicated USB scanners (a near-infrared iris camera and a fingerprint scanner) into your Android phone. The HUS app computes iris and fingerprint codes on the phone and discards the images. Iris and fingerprint are the only modalities HUS uses: they are the ones proven to tell apart everyone in a whole population.
+1. **Get scanned on your own phone.** Plug approved USB scanners (a near-infrared iris camera and a fingerprint scanner) into your phone, on your own or, where an app requires it, with an enrolment agent watching. The scanners sign every capture in hardware, and a pupil light-reflex check catches prints, lenses and videos. The HUS app computes iris and fingerprint codes on the phone and discards the images. People missing a finger or an eye can still enrol, with an agent confirming. Iris and fingerprint are the only modalities HUS uses: they are the ones proven to tell apart everyone in a whole population.
 
 2. **Your codes are split into secret shares.** Each share goes to a different independent matching operator. One operator, or any group missing one share, learns nothing about your codes.
 
@@ -219,7 +219,7 @@ See [docs/api-gateway.md](docs/api-gateway.md) for full reference.
 - **Privacy:** Raw iris and fingerprint images never leave the user's phone. The codes leave only as secret shares, one per independent operator; no single operator can read them. The chain stores only commitments.
 - **Unlinkability:** An app sees a nullifier for its own scope; nullifiers of different apps can't be linked to each other or to a registration.
 - **Sybil resistance:** Duplicate detection on both irises and four fingers by the operators (multi-party computation), enrolment only with t-of-n operator signatures, and one nullifier per person per app enforced on chain with a verified zero-knowledge proof.
-- **Bindings:** The phone's hardware attestation and the agent's signature cover the registry, a session nonce, the credential commitment and the commitment to the shares, so the scanned person, the compared codes and the registered credential can't be swapped.
+- **Bindings:** Scanner signatures tie each capture to the session. The phone's hardware attestation (and the agent's signature, when there is one) covers the registry, a session nonce, the credential commitment and the commitment to the shares, so the scanned person, the compared codes and the registered credential can't be swapped. Fake scanners, fake body parts, farms and sold credentials: [docs/anti-fraud.md](docs/anti-fraud.md).
 - **Open:** who runs the operators, recovery that keeps nullifiers stable, calibration on real scanner images. See [docs/enrollment.md](docs/enrollment.md#open-problems).
 
 The sections above about the Solidity contracts, BioHashing, Groth16 and the gateway describe the earlier design, still running on Shellnet until HUS on AVM is live.
@@ -239,7 +239,7 @@ See [docs/security.md](docs/security.md) for the full threat model.
 | REST gateway + JS SDK | ✅ Complete |
 | C FFI for Python/Go/Java/iOS | ✅ Complete |
 | Face, voice, typing, touch and gait modalities | ❌ Removed (2026-11-27): they can't tell apart a whole population; Shellnet still runs the face build until HUS on AVM is live |
-| Iris + fingerprint via USB scanners at enrolment agents | 🚧 In progress |
+| Iris + fingerprint via USB scanners (self-scan or agent-supervised) | 🚧 In progress |
 | HUS on AVM (Rust registry in `avm/contracts`) | 🚧 In progress |
 | Timelocked upgrade mechanism | ✅ Implemented |
 | Chunked proving key upload (17MB) | ✅ Implemented |

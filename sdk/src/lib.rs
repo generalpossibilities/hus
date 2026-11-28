@@ -6,6 +6,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod assurance;
 pub mod bitcode;
 pub mod capture;
 pub mod circuit;
@@ -15,6 +16,7 @@ pub mod enroll;
 pub mod error;
 pub mod extract;
 pub mod fingerprint;
+pub mod holder;
 pub mod iris;
 pub mod key;
 pub mod liveness;

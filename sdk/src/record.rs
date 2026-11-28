@@ -3,7 +3,7 @@
 //! session and to the person's credential.
 //!
 //! ```text
-//! template          = canonical bytes of PersonCodes (both irises, four fingers)
+//! template          = canonical bytes of PersonCodes, fixed length (TEMPLATE_LEN)
 //! share_1..share_k  = XOR secret sharing of the template (any k − 1 look random)
 //! c_i               = SHA-256(SHARE_DOMAIN ‖ i ‖ salt_i ‖ share_i)
 //! record_commitment = SHA-256(RECORD_DOMAIN ‖ k ‖ c_1 ‖ … ‖ c_k)
@@ -11,16 +11,17 @@
 //!                             ‖ identity_commitment ‖ record_commitment)
 //! ```
 //!
-//! The phone's hardware attestation and the agent's signature carry a scan
-//! **session digest** over up to 8 such challenges (real ones shuffled among
-//! random filler, [`session_digest`]), so the agent learns neither which apps
-//! the person enrols in nor how many, while the capture that passed liveness,
-//! the shares the operators compare and the credential entering the registry
-//! stay tied together: none can be swapped for another. Each operator checks that its share opens
-//! `c_i` and that the commitments give `record_commitment`
-//! ([`OperatorBundle::check`]) before matching, and signs the registry
-//! enrolment of (identity commitment, record commitment) only if every check
-//! passed and no one matched.
+//! One scan can enrol the person in up to 8 apps. Their challenges are
+//! shuffled among random filler ([`session_slots`]); the agent signs each
+//! slot separately and the phone attests each with a fresh hardware key. The
+//! agent learns neither which apps nor how many, and the operators of one
+//! app see nothing that also appears in another app's enrolment. The capture
+//! that passed liveness, the shares the operators compare and the credential
+//! entering the registry stay tied together: none can be swapped for
+//! another. Each operator checks that its share opens `c_i` and that the
+//! commitments give `record_commitment` ([`OperatorBundle::check`]) before
+//! matching, and signs the registry enrolment of (identity commitment,
+//! record commitment) only if every check passed and no one matched.
 //!
 //! Raw images never leave the phone; this record does, but only as shares:
 //! one operator, or any k − 1 together, learn nothing about the template.
@@ -28,9 +29,9 @@
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 
-use crate::person::PersonCodes;
+use crate::person::{PersonCodes, Slot};
 
-pub const TEMPLATE_VERSION: u8 = 1;
+pub const TEMPLATE_VERSION: u8 = 2;
 pub const SHARE_DOMAIN: &[u8] = b"HUS-RECORD-SHARE-v1";
 pub const RECORD_DOMAIN: &[u8] = b"HUS-RECORD-v1";
 pub const CHALLENGE_DOMAIN: &[u8] = b"HUS-ENROL-CHALLENGE-v1";
@@ -46,48 +47,85 @@ pub enum RecordError {
     Mismatch,
     /// Shares of different lengths, a missing index, or an index out of range.
     Malformed,
+    /// A record too long for [`TEMPLATE_LEN`] (codes larger than the defaults).
+    TooLong,
 }
 
-/// The canonical template: version ‖ left iris ‖ right iris ‖ left thumb ‖
-/// right thumb ‖ left index ‖ right index, each code in its own byte format
-/// with a u32 LE length prefix.
-pub fn template_bytes(p: &PersonCodes) -> Vec<u8> {
-    let mut out = alloc::vec![TEMPLATE_VERSION];
-    let mut push = |b: Vec<u8>| {
-        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
-        out.extend_from_slice(&b);
-    };
-    push(p.left_iris.to_bytes());
-    push(p.right_iris.to_bytes());
-    for f in &p.fingers {
-        push(f.to_bytes());
+/// Bytes of every template. Large enough for both irises and all ten
+/// fingers at the default code sizes (8,837 bytes); shorter records are
+/// zero-padded, so a share's length doesn't tell an operator which parts a
+/// person lacks.
+pub const TEMPLATE_LEN: usize = 9216;
+
+const SLOT_SKIPPED: u8 = 0;
+const SLOT_MISSING: u8 = 1;
+const SLOT_CODE: u8 = 2;
+
+/// The canonical template: version, then 12 slots (left iris, right iris,
+/// the ten fingers in [`Finger::ALL`](crate::person::Finger::ALL) order),
+/// each a tag (0 skipped, 1 missing, 2 code) and for a code a u32 LE length
+/// and the code in its own byte format; then zeros up to [`TEMPLATE_LEN`].
+pub fn template_bytes(p: &PersonCodes) -> Result<Vec<u8>, RecordError> {
+    fn slot<T>(out: &mut Vec<u8>, s: &Slot<T>, bytes: impl Fn(&T) -> Vec<u8>) {
+        match s {
+            Slot::Skipped => out.push(SLOT_SKIPPED),
+            Slot::Missing => out.push(SLOT_MISSING),
+            Slot::Code(c) => {
+                let b = bytes(c);
+                out.push(SLOT_CODE);
+                out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+                out.extend_from_slice(&b);
+            }
+        }
     }
-    out
+    let mut out = alloc::vec![TEMPLATE_VERSION];
+    for s in &p.irises {
+        slot(&mut out, s, |c| c.to_bytes());
+    }
+    for s in &p.fingers {
+        slot(&mut out, s, |c| c.to_bytes());
+    }
+    if out.len() > TEMPLATE_LEN {
+        return Err(RecordError::TooLong);
+    }
+    out.resize(TEMPLATE_LEN, 0);
+    Ok(out)
 }
 
 /// Decode a template made by [`template_bytes`].
 pub fn parse_template(b: &[u8]) -> Result<PersonCodes, RecordError> {
     use crate::fingerprint::FingerCode;
     use crate::iris::IrisCode;
-    let (&version, mut rest) = b.split_first().ok_or(RecordError::Malformed)?;
-    if version != TEMPLATE_VERSION {
+    if b.len() != TEMPLATE_LEN || b[0] != TEMPLATE_VERSION {
         return Err(RecordError::Malformed);
     }
-    let mut next = || -> Result<&[u8], RecordError> {
-        let len = u32::from_le_bytes(rest.get(..4).ok_or(RecordError::Malformed)?.try_into().unwrap()) as usize;
-        let part = rest.get(4..4 + len).ok_or(RecordError::Malformed)?;
-        rest = &rest[4 + len..];
-        Ok(part)
-    };
-    let iris = |b: &[u8]| IrisCode::from_bytes(b).map_err(|_| RecordError::Malformed);
-    let finger = |b: &[u8]| FingerCode::from_bytes(b).map_err(|_| RecordError::Malformed);
-    let left_iris = iris(next()?)?;
-    let right_iris = iris(next()?)?;
-    let fingers = [finger(next()?)?, finger(next()?)?, finger(next()?)?, finger(next()?)?];
-    if !rest.is_empty() {
+    let mut rest = &b[1..];
+    fn next<'a, T>(rest: &mut &'a [u8], parse: impl Fn(&[u8]) -> Option<T>) -> Result<Slot<T>, RecordError> {
+        let (&tag, tail) = rest.split_first().ok_or(RecordError::Malformed)?;
+        *rest = tail;
+        match tag {
+            SLOT_SKIPPED => Ok(Slot::Skipped),
+            SLOT_MISSING => Ok(Slot::Missing),
+            SLOT_CODE => {
+                let len = u32::from_le_bytes(rest.get(..4).ok_or(RecordError::Malformed)?.try_into().unwrap()) as usize;
+                let part = rest.get(4..4 + len).ok_or(RecordError::Malformed)?;
+                *rest = &rest[4 + len..];
+                parse(part).map(Slot::Code).ok_or(RecordError::Malformed)
+            }
+            _ => Err(RecordError::Malformed),
+        }
+    }
+    let iris = |b: &[u8]| IrisCode::from_bytes(b).ok();
+    let finger = |b: &[u8]| FingerCode::from_bytes(b).ok();
+    let irises = [next(&mut rest, iris)?, next(&mut rest, iris)?];
+    let mut fingers: [Slot<FingerCode>; 10] = core::array::from_fn(|_| Slot::Skipped);
+    for f in fingers.iter_mut() {
+        *f = next(&mut rest, finger)?;
+    }
+    if rest.iter().any(|&x| x != 0) {
         return Err(RecordError::Malformed);
     }
-    Ok(PersonCodes { left_iris, right_iris, fingers })
+    Ok(PersonCodes { irises, fingers })
 }
 
 /// One operator's share.
@@ -137,8 +175,6 @@ pub fn enrollment_challenge(
     h.finalize().into()
 }
 
-/// Domain of a scan-session digest.
-pub const SESSION_DOMAIN: &[u8] = b"HUS-SCAN-SESSION-v1";
 /// Enrolment challenges one scan session covers (unused slots hold random
 /// filler).
 pub const SESSION_SLOTS: usize = 8;
@@ -146,6 +182,14 @@ pub const SESSION_SLOTS: usize = 8;
 /// The slots of a scan session: the real enrolment challenges at random
 /// positions, every other slot random. Fails with more than
 /// [`SESSION_SLOTS`] challenges.
+///
+/// The agent signs every slot separately
+/// ([`agent_statement`](crate::assurance::agent_statement)), and the phone
+/// attests every slot with a fresh hardware key, so the agent sees 8
+/// random-looking values and learns neither which apps nor how many, while
+/// the operators of one app receive signatures over their own challenge
+/// only. No signed value is shared between two apps' enrolments, so
+/// operators of different apps have nothing in common to link a person by.
 pub fn session_slots(
     challenges: &[[u8; 32]],
     rng: &mut impl rand::RngCore,
@@ -168,26 +212,6 @@ pub fn session_slots(
         slots[pos] = *c;
     }
     Ok(slots)
-}
-
-/// What the agent co-signs and the phone's hardware attests for one scan
-/// session. It hides which registries (apps) the person enrols in, and how
-/// many: the agent sees only this digest.
-pub fn session_digest(salt: &[u8; 32], slots: &[[u8; 32]; SESSION_SLOTS]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(SESSION_DOMAIN);
-    h.update(salt);
-    for s in slots {
-        h.update(s);
-    }
-    h.finalize().into()
-}
-
-/// An operator's check that the signed session covers its enrolment: the
-/// salt and slots give the digest, and one slot is its challenge. The other
-/// slots are hashes it can't attribute to any registry.
-pub fn session_covers(salt: &[u8; 32], slots: &[[u8; 32]; SESSION_SLOTS], digest: &[u8; 32], challenge: &[u8; 32]) -> bool {
-    session_digest(salt, slots) == *digest && slots.contains(challenge)
 }
 
 /// Everything one operator receives.
@@ -338,20 +362,15 @@ mod tests {
     }
 
     #[test]
-    fn a_session_hides_the_apps_but_covers_each_enrolment() {
+    fn a_session_hides_the_apps_and_shares_nothing_between_them() {
+        use crate::assurance::agent_statement;
         let mut rng = rand::rngs::StdRng::seed_from_u64(6);
         let a = enrollment_challenge(&[1; 64], &[2; 32], &[3; 32], &[4; 32]);
         let b = enrollment_challenge(&[5; 64], &[6; 32], &[7; 32], &[8; 32]);
         let slots = session_slots(&[a, b], &mut rng).unwrap();
-        let salt = [9u8; 32];
-        let d = session_digest(&salt, &slots);
-        assert!(session_covers(&salt, &slots, &d, &a));
-        assert!(session_covers(&salt, &slots, &d, &b));
-        let other = enrollment_challenge(&[1; 64], &[2; 32], &[3; 32], &[5; 32]);
-        assert!(!session_covers(&salt, &slots, &d, &other), "a challenge not in the session");
-        let mut changed = slots;
-        changed[0][0] ^= 1;
-        assert!(!session_covers(&salt, &changed, &d, &a), "slots altered after signing");
+        assert!(slots.contains(&a) && slots.contains(&b));
+        // Each app's operators get a statement over their own challenge.
+        assert_ne!(agent_statement(&a), agent_statement(&b));
         // Positions are shuffled and the filler differs each session.
         let again = session_slots(&[a, b], &mut rng).unwrap();
         assert_ne!(slots, again);

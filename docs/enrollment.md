@@ -8,9 +8,11 @@ with a public seed and stored on chain), which is kept only for history.
 
 ## What leaves the phone, and what doesn't
 
-- **Raw images never leave the user's phone.** The agent's USB scanners plug into
-  the user's own Android phone; iris and fingerprint codes are computed there
-  (`sdk/src/iris`, `sdk/src/fingerprint`) and the images are discarded.
+- **Raw images never leave the user's phone.** Approved USB scanners plug into
+  the user's own phone, and they sign every capture in hardware. Iris and
+  fingerprint codes are computed there (`sdk/src/iris`, `sdk/src/fingerprint`)
+  and the images are discarded. The phone keeps only its owner's template,
+  encrypted, for holder checks.
 - **The codes do leave, but only as secret shares**, one per independent matching
   operator (`sdk/src/record.rs`). One operator, or any group missing one share,
   learns nothing about them. Matching uses multi-party computation, which reveals
@@ -22,41 +24,64 @@ with a public seed and stored on chain), which is kept only for history.
 
 ## Enrolment
 
+## Who is present: self-scan or agent
+
+Each registry's policy (`sdk/src/assurance.rs`) names the lowest level it
+accepts:
+
+- **Self-scan** (the default): the person scans themselves with approved
+  scanners on their own phone. Nobody else sees the enrolment.
+- **Agent-supervised**: a trained agent also watches and signs each
+  enrolment slot. High-stakes apps (votes, airdrops) can require it.
+  Exception records always need it.
+
+How fake scanners, fake body parts, farms and sold credentials are stopped
+is in [anti-fraud.md](anti-fraud.md).
+
 ```text
-phone (user's own, attested app)     agent            operators 1..k (committee)        registry (AVM)
-  capture via scanners, liveness
-  codes → template (both irises, 4 fingers)
+phone (user's own, attested app)        [agent]          operators 1..k (committee)        registry (AVM)
+  approved scanners sign each capture (session nonce, slot, counter, image hash)
+  pupil light reflex on a random schedule
+  codes → template (standard or exception record, fixed length)
   secret credential s → identity commitment id = H(TAG_ID, s)
   shares of template, c_i, record commitment rc
   challenge = H(registry ‖ session nonce ‖ id ‖ rc)   (one per app enrolled in)
-  session digest over 8 slots (challenges + filler)
-  hardware attestation over digest ────────► co-signs digest (sees only the digest)
-  bundle_i (share_i, salt_i, c_1..c_k, rc) ───────────────► check attestation and agent signature
+  8 slots: challenges + random filler
+  scanner usage tag for each registry
+  fresh attested key per slot ────────► signs each of the 8 slots
+  bundle_i (share_i, salt_i, c_1..c_k, rc, attestation, [agent sig], usage tag) ──► check attestation, [agent sig], policy
+                                                            refuse a usage tag already seen
                                                             check share_i opens c_i, c's give rc
                                                             lock; MPC compare with all stored
                                                             no match → store share_i, unlock
                                                             t-of-n sign enroll(id, rc, next index) ──► append id to the tree
 ```
 
-Bindings: the attestation and the agent's signature cover a scan-session digest
-over 8 slots, holding the enrolment challenges (one per app the person enrols in
-from this scan) shuffled among random filler. Each challenge names the registry, a
-nonce that registry's committee issued, the identity commitment and the record
-commitment. The record commitment covers every share
-commitment, and each operator checks that its own share opens its commitment. So
-the capture that passed liveness, the template that was compared and the credential
-that enters the registry can't be mixed and matched.
+Bindings: each enrolment challenge names the registry, a nonce that
+registry's committee issued, the identity commitment and the record
+commitment. One scan can enrol the person in up to 8 apps: their challenges
+are shuffled among random filler, and the phone attests each slot with a
+fresh hardware key, which the agent (if present) also signs separately. The
+agent sees 8 random-looking values and learns neither which apps nor how
+many. The operators of one app receive signatures over their own challenge
+only, so there is no value that also appears in another app's enrolment. The
+record commitment covers every share commitment, and each operator checks
+that its own share opens its commitment. So the capture that passed
+liveness, the template that was compared and the credential that enters the
+registry can't be mixed and matched.
 
 Formats (`sdk/src/record.rs`):
 
 | Value | Definition |
 |---|---|
-| template | version ‖ left iris ‖ right iris ‖ left thumb ‖ right thumb ‖ left index ‖ right index (each code length-prefixed, in its own byte format) |
+| template | version 2 ‖ 12 slots (left iris, right iris, ten fingers), each tag 0 skipped / 1 missing / 2 code (+ length-prefixed code), zero-padded to 9,216 bytes so every record looks the same length |
 | share_i | XOR secret sharing of the template into k shares |
 | c_i | SHA-256("HUS-RECORD-SHARE-v1" ‖ i ‖ salt_i ‖ len ‖ share_i) |
 | record commitment | SHA-256("HUS-RECORD-v1" ‖ k ‖ c_1 ‖ … ‖ c_k) |
 | challenge | SHA-256("HUS-ENROL-CHALLENGE-v1" ‖ registry address ‖ session nonce ‖ identity commitment ‖ record commitment) |
-| session digest | SHA-256("HUS-SCAN-SESSION-v1" ‖ salt ‖ slot_1 ‖ … ‖ slot_8): the challenges at random positions, other slots random; operators get the salt and slots and check their challenge is one of them |
+| session slots | 8 values: the challenges at random positions, the rest random; each attested with a fresh key, and signed by the agent as SHA-256("HUS-AGENT-SLOT-v1" ‖ slot) |
+| scanner capture | Ed25519 over SHA-256("HUS-SCANNER-CAPTURE-v1" ‖ session nonce ‖ slot ‖ counter ‖ SHA-256(image)); checked by the app, never sent to operators |
+| usage tag | SHA-256("HUS-SCANNER-USAGE-TAG-v1" ‖ BLS signature over (registry, month, k < quota)); the only thing operators learn about the scanner |
 
 The registry (`avm/contracts/registry`) accepts an enrolment only with t-of-n
 committee signatures over (its own address, the next tree index, identity
@@ -83,11 +108,39 @@ records across registries and learn that the same person is in app A and app B.
 - What remains: if every operator of both apps colludes, they can link the person,
   which is the same collusion that would expose the biometric codes themselves.
 
-**The agent.** The agent supervises the scan but learns neither which apps the person
-enrols in nor how many: it signs only the session digest, over 8 slots of real
-challenges shuffled among random filler. A person can enrol in several apps from one
-scan. The agent still knows that someone was scanned; with scanners and supervision
-that can't be avoided.
+**One scan, several apps.** Nothing signed in one app's enrolment appears in
+another's: each slot is attested with its own fresh key and signed on its own.
+Usage tags of one scanner differ in every registry and every month.
+
+**The agent**, when there is one, learns neither which apps the person enrols in
+nor how many: it signs 8 random-looking slots. It does know that someone was
+scanned. With self-scans nobody does.
+
+**The scanner** is never identified to operators: a person's own scanner would
+otherwise act as an identifier across apps.
+
+## People who can't give both irises and four fingers
+
+A missing finger or eye, an eye condition, or prints worn smooth must not shut
+anyone out. Such a person gives an **exception record** (`sdk/src/person.rs`):
+every part they have (both irises if present, all ten fingers) and the rest
+declared missing. Rules:
+
+- an agent must confirm the missing parts, because otherwise one person could
+  enrol twice, once "without" the parts they gave the first time;
+- every present part is required, so a second record shares with the first
+  every part that wasn't falsely declared missing;
+- at least both irises, or four parts in all. With less, the person can't be
+  told apart reliably and needs another way to prove uniqueness (still open);
+- templates are fixed-length, so operators can't tell from the shares who
+  has an exception record or which parts they lack.
+
+## Holder checks
+
+Before an action an app marks as important, the phone asks its owner to
+re-scan one iris or two fingers, chosen at random from the app's nonce, and
+compares them with the template it keeps (`sdk/src/holder.rs`). Only then does
+it make the membership proof. A sold or rented credential fails this check.
 
 ## Sign-up in an app
 
@@ -114,5 +167,11 @@ different apps can't be linked to each other or to a registration.
   before they opened.
 - **Production keys** for the membership circuit must come from the Hermez Powers
   of Tau; the current ones are from a local test setup.
-- **Thresholds** for iris and fingerprint matching are calibrated on synthetic data
-  only; they need real scanner images.
+- **Thresholds** for iris and fingerprint matching, the pupil reflex and the
+  scanner quota are calibrated on synthetic data only; they need real scanner
+  images.
+- **Scanners** that sign captures and usage tags in hardware: models still to
+  be chosen, or our own scanner board.
+- **Fingerprint decisions on shares** use the fixed-length code, which misses
+  some fingers of a returning person; candidates should get a minutiae
+  comparison inside the MPC.
