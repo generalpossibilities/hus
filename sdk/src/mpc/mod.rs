@@ -16,7 +16,9 @@
 //! - [`iris`]: masked Hamming counts of iris codes at every shift;
 //! - [`mcc`]: the fingerprint comparison of [`crate::fingerprint::mcc`];
 //! - [`fusion`]: the evidence fusion of [`crate::fusion`], one shared
-//!   "same person" bit per candidate.
+//!   "same person" bit per candidate;
+//! - [`cipher`]: record bodies decrypted into shares (AES-128 or LowMC
+//!   keystream on shares).
 //!
 //! Nothing is opened along the way; the operators learn only the bits they
 //! choose to open at the end.
@@ -26,6 +28,7 @@
 //! (see [`rss::Engine::and`]), and the engine counts the AND gates, rounds
 //! and bits a networked deployment would send.
 
+pub mod cipher;
 pub mod fusion;
 pub mod iris;
 pub mod mcc;

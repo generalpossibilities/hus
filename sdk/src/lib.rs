@@ -9,6 +9,7 @@ extern crate std;
 pub mod assurance;
 pub mod bitcode;
 pub mod capture;
+pub mod cipher;
 pub mod circuit;
 pub mod config;
 pub mod crypto;

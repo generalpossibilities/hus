@@ -42,6 +42,15 @@ impl Bits {
         b
     }
 
+    /// Public values (every party knows them): held in the first share.
+    pub fn public(values: &[bool]) -> Self {
+        let mut b = Bits::zero(values.len());
+        for (l, &v) in values.iter().enumerate() {
+            set(&mut b.parts[0], l, v);
+        }
+        b
+    }
+
     /// Share `values` (one bool per lane) with randomness from `rng`. Done by
     /// whoever holds the data (the phone at enrolment).
     pub fn share(values: &[bool], rng: &mut impl rand::RngCore) -> Self {

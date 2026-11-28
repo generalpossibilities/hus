@@ -112,12 +112,9 @@ linear in the data size), or, if that committee failed, rebuilds them from
 the chain (expensive, rare). For each new enrolment:
 
 1. Threshold-decrypt the new record's capsule into shares of `k`.
-2. Decrypt the body inside the MPC. With a cipher built for few AND gates
-   (LowMC, Rain or a similar MPC-friendly stream cipher), the keystream is
-   computed on shares and XORed with the public body, which costs nothing.
-   AES would cost about 6,400 ANDs per 16 bytes, about 10 M ANDs per record.
-   An MPC-friendly cipher should cost a small fraction of that; to be
-   measured.
+2. Decrypt the body inside the MPC: compute the counter-mode keystream on
+   shares and XOR in the public body, which costs nothing. Measured (step 1,
+   below).
 3. Screen everyone, select the top K candidates obliviously, then run the
    iris, MCC and fusion stages (already built, `sdk/src/mpc`) and open one
    bit.
@@ -125,9 +122,41 @@ the chain (expensive, rare). For each new enrolment:
    add the record's shares to the working set.
 
 **Rebuilding from the chain** (disaster recovery) decrypts every record in
-the MPC: about 1 M people × the per-record decryption cost. That's
-affordable as a rare event and too slow to do every epoch, which is why
-committees hand shares over instead.
+the MPC. With LowMC that is about 1.15 M AND gates per person: about 430 GB
+of committee traffic for a million people. Hours, as a rare event; too much
+for every epoch, which is why committees hand shares over instead.
+
+### Step 1 result: which cipher
+
+`sdk/src/cipher` (plain) and `sdk/src/mpc/cipher.rs` (on shares). Both
+decrypt a body into shares that open to exactly the original; AES matches
+FIPS-197. Cost of one version-3 record (24,576 bytes, 1,536 blocks):
+
+| Cipher | ANDs per block | Rounds | Per record | Traffic |
+|---|---|---|---|---|
+| AES-128, S-box as x²⁵⁴ in GF(2⁸) (built) | 41,120 | 40 | 63 M | 22.6 MiB |
+| AES-128 with a 32-AND S-box circuit (Boyar–Peralta; estimated) | ≈ 5,100 | ≈ 40–60 | ≈ 7.9 M | ≈ 2.8 MiB |
+| **LowMC-128, 10 S-boxes, 25 rounds (built)** | **750** | **25** | **1.15 M** | **0.41 MiB** |
+
+**Choice: LowMC**, about 7× cheaper than the best AES circuit, with fewer
+rounds. Conditions before production:
+
+- **Round count from the designers' script** (`determine_rounds.py`,
+  github.com/LowMC/lowmc). Each record has its own key and is 1,536 blocks,
+  so the data per key is about 2¹¹ blocks. A partial hand evaluation of the
+  script's bounds for n = k = 128, m = 10 gives at least 23 rounds at 2⁶⁴
+  data. The prototype uses 25, and the cost is linear in it (30 rounds:
+  1.38 M ANDs).
+- **The instance's matrices** come from SHA-256 of a public seed, not the
+  reference's Grain LFSR. That doesn't change the cost; for production use
+  either the reference generator, or this one with the reasoning written
+  down.
+- **Recent cryptanalysis** of low-data LowMC instances must be checked for
+  the chosen parameters.
+
+AES with the 32-AND S-box remains the conservative fallback, about 8 M ANDs
+per record: fine for enrolments, heavier for a full rebuild.
+
 
 **Alternative to measure:** encrypt the body itself with a lattice scheme
 whose threshold decryption outputs shares directly, with no cipher run in
@@ -279,8 +308,8 @@ contract in the notjustdex repo, plugged into the same node.
 
 Each step is a measurable prototype on the existing servers.
 
-1. **Cipher in the MPC.** An MPC-friendly cipher (LowMC or Rain) decrypted
-   on shares with the current engine. Measure ANDs per record against AES.
+1. **Cipher in the MPC** (done): LowMC and AES-128 decrypted on shares;
+   LowMC costs 1.15 M ANDs per record (section 4).
 2. **Record store contract.** Append records, shard over accounts, measure
    storage cost and FUEL on the stand.
 3. **DKG and threshold decryption into shares**, threshold ElGamal first,
