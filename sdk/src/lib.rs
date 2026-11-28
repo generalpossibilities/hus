@@ -21,6 +21,7 @@ pub mod fusion;
 pub mod holder;
 pub mod iris;
 pub mod key;
+pub mod lattice;
 pub mod liveness;
 pub mod metrics;
 pub mod mpc;

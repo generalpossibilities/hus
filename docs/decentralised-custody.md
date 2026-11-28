@@ -62,12 +62,25 @@ by a committee that serves both.
 - **Retirement.** When an app shuts its registry down, the last committee
   destroys its shares. The records on chain become permanently unreadable
   (crypto-shredding).
-- **Post-quantum.** Use a lattice-based threshold KEM (Module-LWE, the
-  family of ML-KEM), so recorded ciphertexts don't fall to a future quantum
-  computer. Threshold lattice decryption is less mature than threshold
-  elliptic-curve decryption. A first version can use threshold ElGamal on a
-  curve, which is simple and well understood, and migrate. The record format
-  carries a scheme identifier for that.
+- **Post-quantum from the start: Saber** (module learning with rounding,
+  FireSaber parameters; `sdk/src/lattice/saber.rs`, `sdk/src/mpc/custody.rs`).
+  Threshold ElGamal was the first idea, but decrypting an ElGamal capsule
+  *into shares* means curve arithmetic inside the MPC: millions of AND gates
+  per record. Saber's moduli are powers of two, so on shares:
+  - key generation draws each operator's small secret part, computes
+    `Aᵀ s` linearly and rounds it on shares; only the public key is opened
+    (89 K ANDs, 7 rounds);
+  - decrypting a capsule is a linear map each operator applies to its own
+    shares, then one 3-way 10-bit addition. It yields the record key as bit
+    shares: **15,360 ANDs and 6 rounds per capsule**;
+  - hand-over re-splits every part for the next committee. The secret and the
+    public key stay the same, and old and new shares don't combine.
+
+  A capsule is 1,472 bytes. Saber was a NIST finalist (not the chosen
+  standard, ML-KEM, whose prime modulus is awkward on bit shares). The
+  matrix and noise expansion here is our own SHAKE-128 scheme, not
+  wire-compatible with the reference. The record format carries a scheme
+  identifier, so the scheme can change later.
 - **Enclaves, as a second wall.** Each node keeps its key share inside a TEE
   (Intel TDX, AMD SEV-SNP, or a phone-grade secure element for small
   shares). A thief then needs both the threshold and the hardware. Enclaves
@@ -81,7 +94,7 @@ bytes plus about 15 KiB of MCC cylinders in template version 3. Then:
 ```text
 k            ← random 256-bit key
 body         = Enc_k(template)                      symmetric, MPC-friendly (section 4)
-capsule      = KEM_encapsulate(registry public key, k)
+capsule      = Saber.Enc(registry public key, k)               1,472 bytes
 record       = scheme ‖ capsule ‖ body
 commitment   = SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)
 ```
@@ -313,8 +326,10 @@ Each step is a measurable prototype on the existing servers.
 2. **Record store contract** (done, `avm/contracts/record-store`): 169
    full-size records per shard on SDK 0.6.6, every operation under 1 M FUEL;
    storage rent, not execution, is the cost to settle.
-3. **DKG and threshold decryption into shares**, threshold ElGamal first,
-   with a hand-over between two simulated committees.
+3. **DKG and threshold decryption into shares** (done): Saber, generated on
+   shares, capsules decrypted into shares, hand-over between committees. End
+   to end: a capsule and LowMC body on chain become a shared template that
+   opens to exactly the original, after a hand-over.
 4. **Node registry contract.** Stake, epochs, committee selection, rewards.
    Check what randomness AN offers.
 5. **Malicious-secure Shamir engine** with identifiable abort, under the
@@ -323,7 +338,9 @@ Each step is a measurable prototype on the existing servers.
    networking. A simulated committee on node1 and node2.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
-8. **Post-quantum KEM migration**, and enclave attestation.
+8. **Enclave attestation**, and larger committees: Shamir-style sharing over
+   Galois rings for `n` > 3, since Saber's power-of-two modulus has no
+   field to share over.
 
 ## Open questions
 

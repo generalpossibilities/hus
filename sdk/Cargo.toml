@@ -28,6 +28,8 @@ ed25519-dalek = { version = "2", default-features = false }
 # the one tag a scanner has for a given slot
 bls12_381 = { version = "0.8", default-features = false, features = ["groups", "pairings", "alloc", "experimental"] }
 sha2_09 = { package = "sha2", version = "0.9", default-features = false }
+# SHAKE-128 to expand the lattice key's public matrix and noise
+sha3 = { version = "0.10", default-features = false }
 
 # Structured logging (no_std safe, becomes no-op without a logger)
 log = { version = "0.4", default-features = false }
