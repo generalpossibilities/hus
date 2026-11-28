@@ -162,6 +162,8 @@ large rotating committees of NotJustDex nodes.
 - Oblivious top-K selection.
 - MCC cylinders in the template (version 3, about 15 KiB more per person for
   ten fingers).
-- Networking between operators, the pairwise PRF keys agreed at setup, and
-  security against an operator who deviates (rather than one who only
-  watches). Both can follow the iris-mpc design.
+- Networking between operators, and the pairwise PRF keys agreed at setup.
+- Security against an operator who deviates is built
+  (`sdk/src/mpc/malicious.rs`): every AND gate is verified with checked
+  triples before any result is opened. It costs about 13× the traffic;
+  distributed zero-knowledge verification is the next optimisation.

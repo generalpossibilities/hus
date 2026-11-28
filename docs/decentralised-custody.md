@@ -191,8 +191,9 @@ decides between the two.
 - **Size.** For example `n` = 24, `t` = 16, re-drawn every 24 hours. Larger
   committees cost more MPC traffic; replicated sharing stops scaling beyond
   a handful of parties, so committees of this size use Shamir sharing.
-- **Security level.** The current engine (`sdk/src/mpc/rss.rs`) is 3-party
-  replicated sharing, semi-honest. A production committee needs:
+- **Security level.** The engine (`sdk/src/mpc/rss.rs`) is 3-party
+  replicated sharing. With `sdk/src/mpc/malicious.rs` it is secure against
+  one cheating operator, with abort. A production committee also needs:
   - Shamir sharing with honest majority, secure against malicious nodes
     (with abort), for example with SPDZ-style MACs or consistency checks;
   - identifiable abort, so a cheating node can be named and slashed.
@@ -339,8 +340,22 @@ Each step is a measurable prototype on the existing servers.
    stand checks pass on SDK 0.6.6. AVM offers contracts only the undocumented
    `block_rand`, which the block producer can bias; a threshold BLS beacon is
    the upgrade.
-5. **Malicious-secure Shamir engine** with identifiable abort, under the
-   existing MCC and fusion circuits.
+5. **Security against cheating operators** (done for three operators,
+   `sdk/src/mpc/malicious.rs`): every AND gate is recorded and checked with
+   cut-and-choose and bucketed triples (Furukawa–Lindell–Nof–Weinstein 2017),
+   and the operators compare hashes of everything they open. Any flipped
+   gate, bad triple or inconsistent opening aborts before a result is opened.
+   It costs about 13× the semi-honest traffic (one MCC pair: 401 KiB to
+   5.2 MiB, +13 rounds). Next:
+   - verification by distributed zero-knowledge proofs (Boneh et al. 2019),
+     whose overhead becomes negligible for large circuits;
+   - Shamir sharing for committees larger than three.
+
+   Identifying the cheater is only partly possible: cheating while making
+   triples can be traced, and conflicting signed messages prove fault, but a
+   flipped online gate is seen by one honest party only. The node registry
+   handles the rest: an aborted committee is replaced, and repeated aborts
+   cost reputation and stake.
 6. **The NotJustDex node binary.** Duty runner, chain client, committee
    networking. A simulated committee on node1 and node2.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,

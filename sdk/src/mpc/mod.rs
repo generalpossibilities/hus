@@ -20,7 +20,9 @@
 //! - [`cipher`]: record bodies decrypted into shares (AES-128 or LowMC
 //!   keystream on shares);
 //! - [`custody`]: the registry's threshold key: generated on shares,
-//!   decrypting capsules into shares, handed over between committees.
+//!   decrypting capsules into shares, handed over between committees;
+//! - [`malicious`]: verification of every AND gate, so a cheating operator
+//!   makes the computation abort instead of changing its result.
 //!
 //! Nothing is opened along the way; the operators learn only the bits they
 //! choose to open at the end.
@@ -34,5 +36,6 @@ pub mod cipher;
 pub mod custody;
 pub mod fusion;
 pub mod iris;
+pub mod malicious;
 pub mod mcc;
 pub mod rss;

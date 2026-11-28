@@ -151,6 +151,23 @@ pub struct Engine {
     pub and_gates: u64,
     pub rounds: u64,
     pub sent_bits: u64,
+    /// Every AND gate `(x, y, z)`, when recording for malicious-security
+    /// verification ([`super::malicious`]).
+    pub log: Option<Vec<(Bits, Bits, Bits)>>,
+    /// A cheating operator, for tests: see [`Tamper`].
+    pub tamper: Option<Tamper>,
+}
+
+/// How a test makes one operator cheat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tamper {
+    /// In AND call number `call` (1-based), `party` flips lane `lane` of
+    /// the share it sends.
+    FlipAnd { party: usize, call: u64, lane: usize },
+    /// When values are opened during verification, `party` flips lane
+    /// `lane` of the share it sends to the party before it, in opening
+    /// number `open` (1-based).
+    BadOpen { party: usize, open: u64, lane: usize },
 }
 
 impl Engine {
@@ -162,7 +179,27 @@ impl Engine {
             h.update([k]);
             h.finalize().into()
         };
-        Engine { keys: [key(0), key(1), key(2)], counter: 0, and_gates: 0, rounds: 0, sent_bits: 0 }
+        Engine { keys: [key(0), key(1), key(2)], counter: 0, and_gates: 0, rounds: 0, sent_bits: 0, log: None, tamper: None }
+    }
+
+    /// AND calls so far.
+    pub fn calls(&self) -> u64 {
+        self.counter
+    }
+
+    /// Random shared bits, free: part `j` comes from key `j`, which its two
+    /// holders share, so no one learns the value and nothing is sent.
+    pub fn random(&mut self, lanes: usize) -> Bits {
+        let w = words(lanes);
+        self.counter += 1;
+        let mut parts = [self.prf(0, w), self.prf(1, w), self.prf(2, w)];
+        if lanes % 64 != 0 {
+            let mask = (1u64 << (lanes % 64)) - 1;
+            for p in parts.iter_mut() {
+                p[w - 1] &= mask;
+            }
+        }
+        Bits { lanes, parts }
     }
 
     fn prf(&self, k: usize, n: usize) -> Vec<u64> {
@@ -209,10 +246,19 @@ impl Engine {
                 share[w - 1] &= mask;
             }
         }
+        if let Some(Tamper::FlipAnd { party, call, lane }) = self.tamper {
+            if call == self.counter && lane < x.lanes {
+                z[party][lane / 64] ^= 1 << (lane % 64);
+            }
+        }
         self.and_gates += x.lanes as u64;
         self.rounds += 1;
         self.sent_bits += 3 * x.lanes as u64;
-        Bits { lanes: x.lanes, parts: z }
+        let out = Bits { lanes: x.lanes, parts: z };
+        if let Some(log) = self.log.as_mut() {
+            log.push((x.clone(), y.clone(), out.clone()));
+        }
+        out
     }
 
     /// OR of every lane: `¬(¬x ∧ ¬y)`.
