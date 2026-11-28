@@ -1,0 +1,183 @@
+//! The fingerprint comparison of [`crate::fingerprint::mcc`] on shares.
+//!
+//! For each finger pair, with `m` cylinders per finger and `b` bits per
+//! cylinder, the operators compute, all in shares:
+//!
+//! ```text
+//! dot[i][j]    = |a_i ∧ b_j|                  m² · b ANDs, then bit counts
+//! |a_i|, |b_j|                                bit counts
+//! strong[i][j] = 200·dot > τ·(|a_i| + |b_j|)  constant multiples, one comparison
+//! rows = #i with some strong[i][j]            OR trees, bit count
+//! cols = #j with some strong[i][j]
+//! match = rows ≥ min_pairs ∧ cols ≥ min_pairs
+//! ```
+//!
+//! Every finger pair of a batch goes into the same gate calls, so the number
+//! of rounds doesn't grow with the number of pairs. The result is one shared
+//! bit per pair; nothing is opened here.
+
+use alloc::vec::Vec;
+
+use super::rss::{add, and_all, at_least, greater, mul_const, popcount, Bits, Engine, Int};
+use crate::fingerprint::mcc::{MccMatchParams, MccParams, MccTemplate};
+
+/// One finger's cylinders, shared: plane `t` holds bit `t` of every
+/// cylinder, one lane per cylinder.
+#[derive(Debug, Clone)]
+pub struct SharedFinger {
+    pub planes: Vec<Bits>,
+}
+
+impl SharedFinger {
+    pub fn cylinders(&self) -> usize {
+        self.planes[0].lanes
+    }
+}
+
+/// Share a finger's cylinders (done on the phone).
+pub fn share_finger(t: &MccTemplate, p: &MccParams, rng: &mut impl rand::RngCore) -> SharedFinger {
+    let planes = (0..p.bits())
+        .map(|bit| {
+            let values: Vec<bool> = t.cylinders.iter().map(|c| c[bit / 64] >> (bit % 64) & 1 == 1).collect();
+            Bits::share(&values, rng)
+        })
+        .collect();
+    SharedFinger { planes }
+}
+
+/// Shared results, one lane per finger pair.
+pub struct MccOutcome {
+    pub is_match: Bits,
+    pub rows: Int,
+    pub cols: Int,
+}
+
+fn bits_for(v: u64) -> usize {
+    (64 - v.leading_zeros()) as usize
+}
+
+/// OR over groups of `m` consecutive lanes; returns one lane per group.
+fn or_groups(e: &mut Engine, bits: &Bits, mut m: usize) -> Bits {
+    let groups = bits.lanes / m;
+    let mut cur = bits.clone();
+    while m > 1 {
+        let half = m / 2;
+        let next = half + m % 2;
+        // A zero lane at the end stands in for a missing partner.
+        let padded = Bits::concat(&[&cur, &Bits::zero(1)]);
+        let zero = cur.lanes;
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for g in 0..groups {
+            for k in 0..next {
+                left.push(g * m + k);
+                right.push(if k < half { g * m + half + k } else { zero });
+            }
+        }
+        cur = e.or(&padded.gather(&left), &padded.gather(&right));
+        m = next;
+    }
+    cur
+}
+
+/// Compare every pair `(new, stored)` in one batch.
+pub fn mcc_match(e: &mut Engine, pairs: &[(&SharedFinger, &SharedFinger)], mp: &MccMatchParams) -> MccOutcome {
+    let n_pairs = pairs.len();
+    let m = pairs[0].0.cylinders();
+    let nbits = pairs[0].0.planes.len();
+    assert!(pairs.iter().all(|(a, b)| a.cylinders() == m && b.cylinders() == m && a.planes.len() == nbits));
+    let lanes = n_pairs * m * m;
+
+    // Lane (p, i, j) = p·m² + i·m + j takes cylinder i of a_p and j of b_p.
+    let idx_a: Vec<usize> = (0..lanes).map(|l| (l / (m * m)) * m + (l % (m * m)) / m).collect();
+    let idx_b: Vec<usize> = (0..lanes).map(|l| (l / (m * m)) * m + l % m).collect();
+    let plane_a = |t: usize| Bits::concat(&pairs.iter().map(|(a, _)| &a.planes[t]).collect::<Vec<_>>());
+    let plane_b = |t: usize| Bits::concat(&pairs.iter().map(|(_, b)| &b.planes[t]).collect::<Vec<_>>());
+
+    // All m² · b products in one round.
+    let all_a: Vec<Bits> = (0..nbits).map(|t| plane_a(t).gather(&idx_a)).collect();
+    let all_b: Vec<Bits> = (0..nbits).map(|t| plane_b(t).gather(&idx_b)).collect();
+    let prod = and_all(e, &all_a, &all_b);
+    let dot = popcount(e, &prod);
+
+    // Cylinder sizes, counted once per cylinder, then spread to the pairs.
+    let sizes_a = popcount(e, &(0..nbits).map(plane_a).collect::<Vec<_>>());
+    let sizes_b = popcount(e, &(0..nbits).map(plane_b).collect::<Vec<_>>());
+    let size_bits = bits_for(2 * nbits as u64);
+    let sum = add(e, &sizes_a.gather(&idx_a), &sizes_b.gather(&idx_b), size_bits, false, false);
+
+    // strong = 200·dot > τ·(|a| + |b|)
+    let max = (200 * nbits as u64).max(mp.tau as u64 * 2 * nbits as u64);
+    let w = bits_for(max) + 1;
+    let lhs = mul_const(e, &dot, 200, w);
+    let rhs = mul_const(e, &sum, mp.tau as u64, w);
+    let strong = greater(e, &lhs, &rhs, w);
+
+    // Rows: OR over j (lanes already grouped by (p, i)). Columns: regroup by (p, j).
+    let by_col: Vec<usize> = (0..lanes)
+        .map(|l| {
+            let (p, r) = (l / (m * m), l % (m * m));
+            let (j, i) = (r / m, r % m);
+            p * m * m + i * m + j
+        })
+        .collect();
+    let row_hit = or_groups(e, &strong, m);
+    let col_hit = or_groups(e, &strong.gather(&by_col), m);
+
+    // Counts per pair: plane k holds hit k of every pair.
+    let per_pair = |hits: &Bits| -> Vec<Bits> {
+        (0..m).map(|k| hits.gather(&(0..n_pairs).map(|p| p * m + k).collect::<Vec<_>>())).collect()
+    };
+    let rows = popcount(e, &per_pair(&row_hit));
+    let cols = popcount(e, &per_pair(&col_hit));
+    let wc = bits_for(m as u64) + 2;
+    let rows_ok = at_least(e, &rows, mp.min_pairs as u64, wc);
+    let cols_ok = at_least(e, &cols, mp.min_pairs as u64, wc);
+    let is_match = e.and(&rows_ok, &cols_ok);
+    MccOutcome { is_match, rows, cols }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fingerprint::mcc::{mcc_compare, mcc_template};
+    use crate::fingerprint::synth::{impression, master, Press, IMP_H, IMP_W};
+    use crate::fingerprint::{fingerprint_template, FingerImage};
+    use rand::SeedableRng;
+
+    fn template(seed: u64, press: &Press) -> MccTemplate {
+        let px = impression(&master(seed), press);
+        let t = fingerprint_template(&FingerImage::new(IMP_W, IMP_H, &px).unwrap()).unwrap();
+        mcc_template(t.minutiae(), &MccParams::default())
+    }
+
+    #[test]
+    fn shares_give_the_same_decision_as_the_plain_comparison() {
+        let (p, mp) = (MccParams::default(), MccMatchParams::default());
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        let enrolled = [template(5000, &Press { seed: 1, ..Press::clean() }), template(5001, &Press { seed: 2, ..Press::clean() })];
+        let again = template(
+            5000,
+            &Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 77 },
+        );
+        let s_again = share_finger(&again, &p, &mut rng);
+        let s_enrolled: Vec<SharedFinger> = enrolled.iter().map(|t| share_finger(t, &p, &mut rng)).collect();
+
+        let mut e = Engine::new([3; 32]);
+        let pairs: Vec<(&SharedFinger, &SharedFinger)> = s_enrolled.iter().map(|s| (&s_again, s)).collect();
+        let out = mcc_match(&mut e, &pairs, &mp);
+        let (and_gates, rounds, sent) = (e.and_gates, e.rounds, e.sent_bits);
+        let decided = out.is_match.reveal(&mut e);
+        let rows = out.rows.reveal(&mut e);
+        let cols = out.cols.reveal(&mut e);
+        for (k, t) in enrolled.iter().enumerate() {
+            let plain = mcc_compare(&again, t, &mp);
+            assert_eq!((rows[k] as u32, cols[k] as u32), (plain.rows, plain.cols), "pair {k}");
+            assert_eq!(decided[k], plain.is_match(&mp), "pair {k}");
+        }
+        assert_eq!(decided, [true, false], "same finger, then a different one");
+        std::println!(
+            "2 finger pairs: {and_gates} AND gates, {rounds} rounds, {} KiB sent in all",
+            sent / 8 / 1024
+        );
+    }
+}

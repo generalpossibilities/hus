@@ -20,6 +20,7 @@ mod code;
 mod enhance;
 mod image;
 mod matcher;
+pub mod mcc;
 mod minutiae;
 #[cfg(test)]
 pub(crate) mod synth;

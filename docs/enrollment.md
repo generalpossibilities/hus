@@ -172,6 +172,8 @@ different apps can't be linked to each other or to a registration.
   images.
 - **Scanners** that sign captures and usage tags in hardware: models still to
   be chosen, or our own scanner board.
-- **Fingerprint decisions on shares** use the fixed-length code, which misses
-  some fingers of a returning person; candidates should get a minutiae
-  comparison inside the MPC.
+- **Fingerprint decisions on shares**: the fixed-length code misses some
+  fingers of a returning person. A minutiae comparison (MCC) on shares is
+  built and matches the plain result exactly; screening, oblivious candidate
+  selection and evidence fusion around it are still to build
+  ([mpc-matching.md](mpc-matching.md)).

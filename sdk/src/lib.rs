@@ -21,6 +21,7 @@ pub mod iris;
 pub mod key;
 pub mod liveness;
 pub mod metrics;
+pub mod mpc;
 #[cfg(all(feature = "ml", feature = "std"))]
 pub mod model_downloader;
 pub mod model_registry;

@@ -144,9 +144,10 @@ collisions.
 shares is a candidate filter. On the hard synthetic second visit, a returning
 person's four fingers match 3 or 4 times for most people and twice for some,
 while strangers never matched a single finger. So fingers alone catch most
-people hiding their irises, not all. Two things would close the gap:
-calibration on real scanners, and a minutiae comparison of the candidates
-inside the MPC.
+people hiding their irises, not all. The minutiae comparison (MCC) closes
+this gap: on the same kind of impressions every genuine pair had at least 10
+strong cylinders and no impostor pair more than 2. It now runs on shares
+([mpc-matching.md](mpc-matching.md)).
 
 ## What Worldcoin does, and what HUS takes
 
