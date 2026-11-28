@@ -148,6 +148,12 @@ seconds across continents at 50 ms per round.
 Traffic fell slightly as well, because carry-save trees need fewer AND gates
 than chains of additions.
 
+## Beyond three operators
+
+[decentralised-custody.md](decentralised-custody.md) designs the move to records stored
+encrypted on Acki Nacki, per-registry threshold keys that no one holds, and
+large rotating committees of NotJustDex nodes.
+
 ## Still to build
 
 - Running the iris and MCC stages concurrently over the network (saves
