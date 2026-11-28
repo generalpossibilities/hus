@@ -57,12 +57,11 @@ exactly those of the plain comparison.
 
 | | AND gates | Rounds | Sent, all operators |
 |---|---|---|---|
-| per finger pair | 1.3 M | 285 for the whole batch | ≈ 480 KiB |
-| one enrolment, 8 candidates × 16 finger pairs | 168 M | 285 | ≈ 60 MiB |
+| per finger pair | 1.1 M | 54 for the whole batch | ≈ 400 KiB |
+| one enrolment, 8 candidates × 16 finger pairs | 140 M | 54 | ≈ 50 MiB |
 
 The number of rounds doesn't grow with the number of pairs, because they all
-share the same gate calls. On a fast link between operators, one enrolment's
-minutiae stage takes about a second.
+share the same gate calls.
 
 ## Trust: this changes who must collude
 
@@ -132,16 +131,27 @@ bit, with nothing opened but the final bit.
   (150), and the shared decision equals the plain one.
 
 **Cost**, 2 candidates (4 iris pairs × 17 shifts plus 9 finger pairs each):
-25.7 M AND gates, 9.4 MiB, **3,532 rounds**. The rounds come from
-ripple-carry adders in the 39-bit iris test: fine when the operators sit
-close together, too slow across continents (50 ms per round is about 3
-minutes). Log-depth adders and batching the five iris bands into one set of
-calls should bring this to a few hundred rounds.
+21.9 M AND gates, 7.8 MiB, **208 rounds**. Of those, 48 are the iris counts,
+54 the MCC comparison and 106 the fusion. The iris and MCC stages are
+independent and can run at the same time, so the critical path is about
+**160 rounds**: under a second between operators in one region, about 8
+seconds across continents at 50 ms per round.
+
+## How the rounds came down
+
+| Step | MCC rounds | Whole decision |
+|---|---|---|
+| Ripple-carry adders, one addition at a time | 285 | 3,532 |
+| Kogge–Stone adders (log₂ width rounds) and carry-save (Wallace) trees for bit counts, sums and products | 124 | 455 |
+| Batching independent steps into the same gate calls (five iris bands, rows and columns, both iris pairings, all comparisons of one stage); `200·dot > 50·s` reduced to `4·dot > s` | **54** | **208** |
+
+Traffic fell slightly as well, because carry-save trees need fewer AND gates
+than chains of additions.
 
 ## Still to build
 
-- Fewer rounds: log-depth (Kogge–Stone) adders, and batching per-lane
-  constants.
+- Running the iris and MCC stages concurrently over the network (saves
+  about 50 rounds).
 - Stage 1 on shares: screening every stored person with the cheap codes.
 - Oblivious top-K selection.
 - MCC cylinders in the template (version 3, about 15 KiB more per person for

@@ -85,6 +85,19 @@ impl Bits {
         b
     }
 
+    /// AND with a public bit per lane: local (each party masks its shares).
+    pub fn and_public(&self, mask: &[bool]) -> Bits {
+        let mut out = Bits::zero(self.lanes);
+        for (l, &m) in mask.iter().enumerate() {
+            if m {
+                for i in 0..3 {
+                    set(&mut out.parts[i], l, get(&self.parts[i], l));
+                }
+            }
+        }
+        out
+    }
+
     /// Lane `l` of the result is lane `idx[l]` of `self`. Local: every
     /// party applies the same rearrangement to its shares.
     pub fn gather(&self, idx: &[usize]) -> Bits {
@@ -230,6 +243,22 @@ impl Int {
         Int { planes: (0..width).map(|t| Bits::constant(lanes, value >> t & 1 == 1)).collect() }
     }
 
+    /// A public constant per lane.
+    pub fn constant_lanes(values: &[u64], width: usize) -> Int {
+        let lanes = values.len();
+        Int {
+            planes: (0..width)
+                .map(|t| {
+                    let mut b = Bits::zero(lanes);
+                    for (l, v) in values.iter().enumerate() {
+                        set(&mut b.parts[0], l, v >> t & 1 == 1);
+                    }
+                    b
+                })
+                .collect(),
+        }
+    }
+
     /// Zero-extended (or truncated) to `width` planes.
     pub fn resized(&self, width: usize) -> Int {
         let lanes = self.lanes();
@@ -266,65 +295,144 @@ impl Int {
     }
 }
 
-/// `a + b + carry_in` with a ripple-carry adder: one AND per bit, one round
-/// per bit. The result has `width` planes, plus the final carry as one more
-/// plane if `keep_carry`.
+/// Bits needed for `v`.
+pub fn bits_for(v: u64) -> usize {
+    (64 - v.leading_zeros()) as usize
+}
+
+/// `a + b + carry_in`, `width` planes, plus the final carry as one more
+/// plane if `keep_carry`. Kogge–Stone: the generate bits in one round, then
+/// ⌈log₂ width⌉ rounds of prefix combination
+/// (`G ← G ⊕ (P ∧ G′)`, `P ← P ∧ P′`; with `P = a ⊕ b` a span that
+/// propagates can't also generate, so XOR is OR).
 pub fn add(e: &mut Engine, a: &Int, b: &Int, width: usize, carry_in: bool, keep_carry: bool) -> Int {
     let (a, b) = (a.resized(width), b.resized(width));
     let lanes = a.lanes();
-    let mut c = Bits::constant(lanes, carry_in);
+    let p: Vec<Bits> = (0..width).map(|t| a.planes[t].xor(&b.planes[t])).collect();
+    // Prefix carries needed: out of bits 0..need.
+    let need = if keep_carry { width } else { width - 1 };
+    let mut g: Vec<Bits> = if need > 0 { and_all(e, &a.planes[..need], &b.planes[..need]) } else { Vec::new() };
+    if carry_in && need > 0 {
+        // Carry out of bit 0 with a carry in: a₀ ∨ b₀ = g₀ ⊕ p₀.
+        g[0] = g[0].xor(&p[0]);
+    }
+    let mut pp: Vec<Bits> = p[..need].to_vec();
+    let mut d = 1;
+    while d < need {
+        let idx: Vec<usize> = (d..need).collect();
+        let last = 2 * d >= need;
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        for &i in &idx {
+            xs.push(pp[i].clone());
+            ys.push(g[i - d].clone());
+        }
+        if !last {
+            for &i in &idx {
+                xs.push(pp[i].clone());
+                ys.push(pp[i - d].clone());
+            }
+        }
+        let r = and_all(e, &xs, &ys);
+        let n = idx.len();
+        let mut ng = g.clone();
+        for (k, &i) in idx.iter().enumerate() {
+            ng[i] = g[i].xor(&r[k]);
+        }
+        if !last {
+            let mut np = pp.clone();
+            for (k, &i) in idx.iter().enumerate() {
+                np[i] = r[n + k].clone();
+            }
+            pp = np;
+        }
+        g = ng;
+        d *= 2;
+    }
     let mut planes = Vec::with_capacity(width + 1);
     for t in 0..width {
-        let (x, y) = (&a.planes[t], &b.planes[t]);
-        planes.push(x.xor(y).xor(&c));
-        if t + 1 < width || keep_carry {
-            // carry = maj(x, y, c) = ((x ⊕ c) ∧ (y ⊕ c)) ⊕ c
-            c = e.and(&x.xor(&c), &y.xor(&c)).xor(&c);
-        }
+        let c = if t == 0 { Bits::constant(lanes, carry_in) } else { g[t - 1].clone() };
+        planes.push(p[t].xor(&c));
     }
     if keep_carry {
-        planes.push(c);
+        planes.push(g[width - 1].clone());
     }
     Int { planes }
 }
 
-/// Multiply by a public constant: a sum of shifted copies, `width` planes.
-pub fn mul_const(e: &mut Engine, a: &Int, k: u64, width: usize) -> Int {
-    let mut acc: Option<Int> = None;
-    for t in 0..64 {
-        if k >> t & 1 == 1 {
-            let term = a.shifted(t).resized(width);
-            acc = Some(match acc {
-                None => term,
-                Some(s) => add(e, &s, &term, width, false, false),
-            });
+/// The sum of every bit in `columns` (column `k` weighs `2^k`), mod
+/// `2^width`. A carry-save (Wallace) tree turns each three bits of a column
+/// into a sum bit and a carry bit with one AND, all columns in one round,
+/// until no column holds more than two bits; then one fast addition.
+pub fn compress(e: &mut Engine, lanes: usize, mut columns: Vec<Vec<Bits>>, width: usize) -> Int {
+    columns.resize(width, Vec::new());
+    columns.truncate(width);
+    while columns.iter().any(|c| c.len() > 2) {
+        let mut next: Vec<Vec<Bits>> = alloc::vec![Vec::new(); width];
+        let (mut xs, mut ys, mut carry_of) = (Vec::new(), Vec::new(), Vec::new());
+        for (k, col) in columns.into_iter().enumerate() {
+            if col.len() <= 2 {
+                next[k].extend(col);
+                continue;
+            }
+            let triples = col.len() / 3;
+            let mut it = col.into_iter();
+            for _ in 0..triples {
+                let (x, y, z) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
+                next[k].push(x.xor(&y).xor(&z));
+                // carry = maj(x, y, z) = ((x ⊕ z) ∧ (y ⊕ z)) ⊕ z
+                xs.push(x.xor(&z));
+                ys.push(y.xor(&z));
+                carry_of.push((k, z));
+            }
+            next[k].extend(it);
         }
+        let r = and_all(e, &xs, &ys);
+        for (m, (k, z)) in r.into_iter().zip(carry_of) {
+            if k + 1 < width {
+                next[k + 1].push(m.xor(&z));
+            }
+        }
+        columns = next;
     }
-    acc.unwrap_or_else(|| Int::constant(a.lanes(), 0, width))
+    let pick = |n: usize| Int {
+        planes: columns.iter().map(|c| c.get(n).cloned().unwrap_or_else(|| Bits::zero(lanes))).collect(),
+    };
+    let x = pick(0);
+    if columns.iter().all(|c| c.len() <= 1) {
+        return x;
+    }
+    add(e, &x, &pick(1), width, false, false)
 }
 
-/// Count of set bits across `bits` (each `lanes` wide), per lane, by an
-/// adder tree; all additions at one level run in the same rounds.
-pub fn popcount(e: &mut Engine, bits: &[Bits]) -> Int {
-    let lanes = bits[0].lanes;
-    // The level is one Int whose lanes are `groups × lanes`.
-    let mut level = Int::from_bit(Bits::concat(&bits.iter().collect::<Vec<_>>()));
-    let mut groups = bits.len();
-    while groups > 1 {
-        let half = groups / 2;
-        let left = level.slice(0, half * lanes);
-        let right = level.slice(half * lanes, half * lanes);
-        let w = level.width();
-        let sum = add(e, &left, &right, w, false, true);
-        level = if groups % 2 == 1 {
-            let odd = level.slice(2 * half * lanes, lanes).resized(w + 1);
-            Int::concat(&[&sum, &odd])
-        } else {
-            sum
-        };
-        groups = half + groups % 2;
+/// Multiply by a public constant, `width` planes: the shifted copies summed
+/// in one carry-save tree (a power of two costs nothing).
+pub fn mul_const(e: &mut Engine, a: &Int, k: u64, width: usize) -> Int {
+    mul_const_lanes(e, a, &alloc::vec![k; a.lanes()], width)
+}
+
+/// Multiply each lane by its own public constant. A shared bit ANDed with
+/// a public bit is local, so lanes with different constants share rounds.
+pub fn mul_const_lanes(e: &mut Engine, a: &Int, ks: &[u64], width: usize) -> Int {
+    let lanes = a.lanes();
+    let mut columns: Vec<Vec<Bits>> = alloc::vec![Vec::new(); width];
+    for t in 0..64 {
+        let mask: Vec<bool> = ks.iter().map(|k| k >> t & 1 == 1).collect();
+        if !mask.iter().any(|&m| m) {
+            continue;
+        }
+        let all = mask.iter().all(|&m| m);
+        for (s, plane) in a.planes.iter().enumerate() {
+            if t + s < width {
+                columns[t + s].push(if all { plane.clone() } else { plane.and_public(&mask) });
+            }
+        }
     }
-    level
+    compress(e, lanes, columns, width)
+}
+
+/// Count of set bits across `bits` (each `lanes` wide), per lane.
+pub fn popcount(e: &mut Engine, bits: &[Bits]) -> Int {
+    compress(e, bits[0].lanes, alloc::vec![bits.to_vec()], bits_for(bits.len() as u64))
 }
 
 /// `a − b` in `width` bits, two's complement.
@@ -333,34 +441,39 @@ pub fn sub(e: &mut Engine, a: &Int, b: &Int, width: usize) -> Int {
     add(e, a, &not_b, width, true, false)
 }
 
-/// `a · b` of two shared values, truncated to `width` bits (schoolbook:
-/// one AND per bit pair, then additions).
+/// `a · b` of two shared values, truncated to `width` bits: every partial
+/// product in one round, then one carry-save tree.
 pub fn mul(e: &mut Engine, a: &Int, b: &Int, width: usize) -> Int {
-    let a = a.resized(width);
-    let mut acc: Option<Int> = None;
-    for (t, bt) in b.planes.iter().enumerate().take(width) {
-        // a ∧ b_t, all planes of a in one round.
-        let wa = width - t;
-        let partial = and_all(e, &a.planes[..wa], &alloc::vec![bt.clone(); wa]);
-        let term = Int { planes: partial }.shifted(t).resized(width);
-        acc = Some(match acc {
-            None => term,
-            Some(s) => add(e, &s, &term, width, false, false),
-        });
+    let (mut xs, mut ys, mut at) = (Vec::new(), Vec::new(), Vec::new());
+    for (s, ap) in a.planes.iter().enumerate() {
+        for (t, bp) in b.planes.iter().enumerate() {
+            if s + t < width {
+                xs.push(ap.clone());
+                ys.push(bp.clone());
+                at.push(s + t);
+            }
+        }
     }
-    acc.unwrap_or_else(|| Int::constant(a.lanes(), 0, width))
+    let mut columns: Vec<Vec<Bits>> = alloc::vec![Vec::new(); width];
+    if !xs.is_empty() {
+        for (pp, k) in and_all(e, &xs, &ys).into_iter().zip(at) {
+            columns[k].push(pp);
+        }
+    }
+    compress(e, a.lanes(), columns, width)
 }
 
-/// `Σ bits[k] · weights[k]` for public weights (a bit times a constant is
-/// free: its planes are the bit or zero).
+/// `Σ bits[k] · weights[k]` for public weights, in one carry-save tree.
 pub fn weighted_sum(e: &mut Engine, bits: &[Bits], weights: &[u64], width: usize) -> Int {
-    let lanes = bits[0].lanes;
-    let mut acc = Int::constant(lanes, 0, width);
+    let mut columns: Vec<Vec<Bits>> = alloc::vec![Vec::new(); width];
     for (b, &w) in bits.iter().zip(weights) {
-        let term = Int { planes: (0..width).map(|t| if w >> t & 1 == 1 { b.clone() } else { Bits::zero(lanes) }).collect() };
-        acc = add(e, &acc, &term, width, false, false);
+        for (t, col) in columns.iter_mut().enumerate() {
+            if w >> t & 1 == 1 {
+                col.push(b.clone());
+            }
+        }
     }
-    acc
+    compress(e, bits[0].lanes, columns, width)
 }
 
 /// `a > b` for unsigned values below `2^(width − 1)`: the sign of `b − a`
@@ -373,8 +486,13 @@ pub fn greater(e: &mut Engine, a: &Int, b: &Int, width: usize) -> Bits {
 
 /// `a ≥ k` for a public `k`, with `a` and `k` below `2^(width − 1)`.
 pub fn at_least(e: &mut Engine, a: &Int, k: u64, width: usize) -> Bits {
+    at_least_lanes(e, a, &alloc::vec![k; a.lanes()], width)
+}
+
+/// `a ≥ ks[lane]` per lane, for public `ks`.
+pub fn at_least_lanes(e: &mut Engine, a: &Int, ks: &[u64], width: usize) -> Bits {
     // a ≥ k ⇔ ¬(k > a)
-    greater(e, &Int::constant(a.lanes(), k, width), a, width).not()
+    greater(e, &Int::constant_lanes(ks, width), a, width).not()
 }
 
 #[cfg(test)]
@@ -425,6 +543,10 @@ mod tests {
         let bit_a = Bits::share(&a.iter().map(|v| v & 1 == 1).collect::<Vec<_>>(), &mut rng);
         let bit_b = Bits::share(&b.iter().map(|v| v & 2 == 2).collect::<Vec<_>>(), &mut rng);
         let ws = weighted_sum(&mut e, &[bit_a, bit_b], &[45, 20], 8).reveal(&mut e);
+        let ks: Vec<u64> = (0..100).map(|l| [3u64, 1741, 200, 0][l % 4]).collect();
+        let per_lane = mul_const_lanes(&mut e, &sa, &ks, 26).reveal(&mut e);
+        let ge_lanes = at_least_lanes(&mut e, &sa, &ks, 14).reveal(&mut e);
+        let sum_c = add(&mut e, &sa, &sb, 14, true, true).reveal(&mut e);
         for l in 0..100 {
             assert_eq!(sum[l], a[l] + b[l]);
             assert_eq!(prod[l], a[l] * 200);
@@ -433,6 +555,9 @@ mod tests {
             assert_eq!(prod2[l], a[l] * b[l]);
             assert_eq!(diff[l], (a[l] as i64 - b[l] as i64).rem_euclid(1 << 14) as u64);
             assert_eq!(ws[l], 45 * (a[l] & 1) + 20 * ((b[l] >> 1) & 1));
+            assert_eq!(per_lane[l], a[l] * ks[l]);
+            assert_eq!(ge_lanes[l], a[l] >= ks[l]);
+            assert_eq!(sum_c[l], a[l] + b[l] + 1);
         }
         // Bit counts over 37 inputs (an odd number).
         let inputs: Vec<Vec<bool>> = (0..37).map(|_| (0..50).map(|_| rng.gen()).collect()).collect();

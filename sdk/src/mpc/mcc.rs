@@ -18,7 +18,7 @@
 
 use alloc::vec::Vec;
 
-use super::rss::{add, and_all, at_least, greater, mul_const, popcount, Bits, Engine, Int};
+use super::rss::{add, and_all, at_least, bits_for, greater, mul_const_lanes, popcount, Bits, Engine, Int};
 use crate::fingerprint::mcc::{MccMatchParams, MccParams, MccTemplate};
 
 /// One finger's cylinders, shared: plane `t` holds bit `t` of every
@@ -52,12 +52,16 @@ pub struct MccOutcome {
     pub cols: Int,
 }
 
-fn bits_for(v: u64) -> usize {
-    (64 - v.leading_zeros()) as usize
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 {
+        a.max(1)
+    } else {
+        gcd(b, a % b)
+    }
 }
 
 /// OR over groups of `m` consecutive lanes; returns one lane per group.
-fn or_groups(e: &mut Engine, bits: &Bits, mut m: usize) -> Bits {
+pub(crate) fn or_groups(e: &mut Engine, bits: &Bits, mut m: usize) -> Bits {
     let groups = bits.lanes / m;
     let mut cur = bits.clone();
     while m > 1 {
@@ -93,26 +97,33 @@ pub fn mcc_match(e: &mut Engine, pairs: &[(&SharedFinger, &SharedFinger)], mp: &
     let plane_a = |t: usize| Bits::concat(&pairs.iter().map(|(a, _)| &a.planes[t]).collect::<Vec<_>>());
     let plane_b = |t: usize| Bits::concat(&pairs.iter().map(|(_, b)| &b.planes[t]).collect::<Vec<_>>());
 
-    // All m² · b products in one round.
+    // All m² · b products in one round; the dot products and the cylinder
+    // sizes counted in one carry-save tree.
     let all_a: Vec<Bits> = (0..nbits).map(|t| plane_a(t).gather(&idx_a)).collect();
     let all_b: Vec<Bits> = (0..nbits).map(|t| plane_b(t).gather(&idx_b)).collect();
     let prod = and_all(e, &all_a, &all_b);
-    let dot = popcount(e, &prod);
-
-    // Cylinder sizes, counted once per cylinder, then spread to the pairs.
-    let sizes_a = popcount(e, &(0..nbits).map(plane_a).collect::<Vec<_>>());
-    let sizes_b = popcount(e, &(0..nbits).map(plane_b).collect::<Vec<_>>());
+    let sizes_lanes = n_pairs * m;
+    let planes: Vec<Bits> = (0..nbits).map(|t| Bits::concat(&[&prod[t], &plane_a(t), &plane_b(t)])).collect();
+    let counts = popcount(e, &planes);
+    let dot = counts.slice(0, lanes);
+    let sizes_a = counts.slice(lanes, sizes_lanes);
+    let sizes_b = counts.slice(lanes + sizes_lanes, sizes_lanes);
     let size_bits = bits_for(2 * nbits as u64);
     let sum = add(e, &sizes_a.gather(&idx_a), &sizes_b.gather(&idx_b), size_bits, false, false);
 
-    // strong = 200·dot > τ·(|a| + |b|)
-    let max = (200 * nbits as u64).max(mp.tau as u64 * 2 * nbits as u64);
+    // strong = 200·dot > τ·(|a| + |b|), with both constants divided by
+    // their common factor (τ = 50: 4·dot > |a| + |b|, shifts only).
+    let g = gcd(200, mp.tau as u64);
+    let (kd, ks) = (200 / g, mp.tau as u64 / g);
+    let max = (kd * nbits as u64).max(ks * 2 * nbits as u64);
     let w = bits_for(max) + 1;
-    let lhs = mul_const(e, &dot, 200, w);
-    let rhs = mul_const(e, &sum, mp.tau as u64, w);
-    let strong = greater(e, &lhs, &rhs, w);
+    let both = Int::concat(&[&dot.resized(w), &sum.resized(w)]);
+    let consts: Vec<u64> = (0..2 * lanes).map(|l| if l < lanes { kd } else { ks }).collect();
+    let scaled = mul_const_lanes(e, &both, &consts, w);
+    let strong = greater(e, &scaled.slice(0, lanes), &scaled.slice(lanes, lanes), w);
 
-    // Rows: OR over j (lanes already grouped by (p, i)). Columns: regroup by (p, j).
+    // Rows: OR over j (lanes grouped by (p, i)); columns: regrouped by
+    // (p, j). Both in the same rounds.
     let by_col: Vec<usize> = (0..lanes)
         .map(|l| {
             let (p, r) = (l / (m * m), l % (m * m));
@@ -120,19 +131,21 @@ pub fn mcc_match(e: &mut Engine, pairs: &[(&SharedFinger, &SharedFinger)], mp: &
             p * m * m + i * m + j
         })
         .collect();
-    let row_hit = or_groups(e, &strong, m);
-    let col_hit = or_groups(e, &strong.gather(&by_col), m);
+    let hits = or_groups(e, &Bits::concat(&[&strong, &strong.gather(&by_col)]), m);
 
-    // Counts per pair: plane k holds hit k of every pair.
-    let per_pair = |hits: &Bits| -> Vec<Bits> {
-        (0..m).map(|k| hits.gather(&(0..n_pairs).map(|p| p * m + k).collect::<Vec<_>>())).collect()
-    };
-    let rows = popcount(e, &per_pair(&row_hit));
-    let cols = popcount(e, &per_pair(&col_hit));
+    // Counts per pair, rows then columns: plane k holds hit k of each.
+    let half = n_pairs * m;
+    let per_pair: Vec<Bits> = (0..m)
+        .map(|k| {
+            let idx: Vec<usize> = (0..2 * n_pairs).map(|q| (q / n_pairs) * half + (q % n_pairs) * m + k).collect();
+            hits.gather(&idx)
+        })
+        .collect();
+    let counts = popcount(e, &per_pair);
     let wc = bits_for(m as u64) + 2;
-    let rows_ok = at_least(e, &rows, mp.min_pairs as u64, wc);
-    let cols_ok = at_least(e, &cols, mp.min_pairs as u64, wc);
-    let is_match = e.and(&rows_ok, &cols_ok);
+    let ok = at_least(e, &counts, mp.min_pairs as u64, wc);
+    let is_match = e.and(&ok.slice(0, n_pairs), &ok.slice(n_pairs, n_pairs));
+    let (rows, cols) = (counts.slice(0, n_pairs), counts.slice(n_pairs, n_pairs));
     MccOutcome { is_match, rows, cols }
 }
 
