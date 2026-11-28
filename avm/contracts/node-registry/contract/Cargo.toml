@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "njd-node-registry"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE.md"
+description = "NotJustDex node registry AVM contract: stakes, commit-reveal epochs, stake-weighted HUS custody committees, rewards and slashing"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+avm-contract-sdk = { path = "../../crates/avm-contract-sdk" }
+njd-node-registry-core = { path = "../core" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

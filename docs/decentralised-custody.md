@@ -100,7 +100,10 @@ commitment   = SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)
 ```
 
 - The phone posts `record` to the registry's record store and gets a slot
-  number. The enrolment challenge binds the commitment as today, so a
+  number. On AVM only an account's owner key may send it external messages,
+  so the phone posts through an internal message: from its own app account
+  (NotJustDex accounts can `send`), or through a forwarder that relays it
+  without changing it. The enrolment challenge binds the commitment as today, so a
   committee can't match one record and enrol another.
 - **Nobody connects to a node.** The committee reads records from the chain.
   The phone never opens a connection to a node, so no node sees its IP
@@ -330,8 +333,12 @@ Each step is a measurable prototype on the existing servers.
    shares, capsules decrypted into shares, hand-over between committees. End
    to end: a capsule and LowMC body on chain become a shared template that
    opens to exactly the original, after a hand-over.
-4. **Node registry contract.** Stake, epochs, committee selection, rewards.
-   Check what randomness AN offers.
+4. **Node registry contract** (done, `avm/contracts/node-registry`): stakes,
+   commit–reveal epochs mixed with `block_rand`, stake-weighted committees,
+   fee sharing, withdrawal, slashing for double-signed enrolments. 35 of 35
+   stand checks pass on SDK 0.6.6. AVM offers contracts only the undocumented
+   `block_rand`, which the block producer can bias; a threshold BLS beacon is
+   the upgrade.
 5. **Malicious-secure Shamir engine** with identifiable abort, under the
    existing MCC and fusion circuits.
 6. **The NotJustDex node binary.** Duty runner, chain client, committee

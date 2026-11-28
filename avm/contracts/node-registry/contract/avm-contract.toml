@@ -1,0 +1,133 @@
+[descriptor]
+execution_mode = "message_isolated"
+state_schema_id = "4855534e00000000000000000000000000000000000000000000000000000001"
+owner_key_offset = 0
+
+[build]
+stack_bytes = 262144
+arena_bytes = 1048576
+max_memory_bytes = 33554432
+
+[bindings]
+enabled = true
+
+[abi]
+init_input_type_id = 2
+
+[[abi.types]]
+id = 2
+kind = "bytes"
+name = "bytes"
+
+[[abi.methods]]
+name = "node.join"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "node.top_up"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "node.leave"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "node.withdraw"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "node.commit"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "node.reveal"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "node.pay_fee"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "node.advance"
+input_type_id = 2
+
+[[abi.methods]]
+name = "node.slash"
+input_type_id = 2
+
+[[abi.errors]]
+status_code = 3300
+name = "invalid_input"
+message = "Malformed arguments"
+
+[[abi.errors]]
+status_code = 3301
+name = "bad_state"
+message = "The registry state is malformed"
+
+[[abi.errors]]
+status_code = 3302
+name = "not_internal"
+message = "This call must come from the node's own account"
+
+[[abi.errors]]
+status_code = 3303
+name = "stake_too_low"
+message = "The stake is below the minimum"
+
+[[abi.errors]]
+status_code = 3304
+name = "already_joined"
+message = "This account already runs a node"
+
+[[abi.errors]]
+status_code = 3305
+name = "key_in_use"
+message = "This signing key belongs to another node"
+
+[[abi.errors]]
+status_code = 3306
+name = "not_a_node"
+message = "The caller runs no node here"
+
+[[abi.errors]]
+status_code = 3307
+name = "not_active"
+message = "The node is not active"
+
+[[abi.errors]]
+status_code = 3308
+name = "wrong_phase"
+message = "Not the commit or reveal window for this"
+
+[[abi.errors]]
+status_code = 3309
+name = "bad_reveal"
+message = "The revealed value does not match the commitment"
+
+[[abi.errors]]
+status_code = 3310
+name = "too_early"
+message = "The epoch is not over yet"
+
+[[abi.errors]]
+status_code = 3311
+name = "nothing_to_withdraw"
+message = "Nothing to withdraw yet"
+
+[[abi.errors]]
+status_code = 3312
+name = "bad_evidence"
+message = "The evidence does not show two different enrolments signed by this node"
+
+[[abi.errors]]
+status_code = 3313
+name = "unknown_method"
+message = "The method is not supported"
