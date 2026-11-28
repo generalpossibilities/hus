@@ -16,6 +16,7 @@ pub mod enroll;
 pub mod error;
 pub mod extract;
 pub mod fingerprint;
+pub mod fusion;
 pub mod holder;
 pub mod iris;
 pub mod key;

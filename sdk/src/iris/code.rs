@@ -95,6 +95,16 @@ impl IrisCode {
 
     /// `"IC"`, version, rows (u8), cols (u16 LE), then the bit words and the
     /// mask words, each u64 LE.
+    /// Differing and jointly valid bits at every shift `-max_shift..=max_shift`.
+    pub fn shift_counts(&self, other: &IrisCode, max_shift: usize) -> Option<Vec<(u32, u32)>> {
+        self.code.shift_counts(&other.code, max_shift, 2)
+    }
+
+    /// The compared-bit count at which normalization leaves a distance unchanged.
+    pub fn reference_bits(&self) -> f32 {
+        REFERENCE_FRACTION * self.total_bits() as f32
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(6 + 16 * (self.total_bits() as usize / 64));
         out.extend_from_slice(&MAGIC);

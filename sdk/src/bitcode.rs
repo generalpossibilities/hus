@@ -136,6 +136,35 @@ impl BitCode {
         best
     }
 
+    /// For each shift `-max_shift..=max_shift` (as in [`compare`](Self::compare)):
+    /// differing bits and jointly valid bits. What fusion and the MPC
+    /// work from.
+    pub fn shift_counts(&self, other: &BitCode, max_shift: usize, step: usize) -> Option<Vec<(u32, u32)>> {
+        if self.rows != other.rows || self.row_bits != other.row_bits || step == 0 {
+            return None;
+        }
+        let wpr = self.words_per_row();
+        let max_shift = max_shift.min(self.row_bits / step / 2) as i32;
+        let (mut ob, mut om) = (vec![0u64; wpr], vec![0u64; wpr]);
+        let mut out = Vec::new();
+        for s in -max_shift..=max_shift {
+            let rot = (s * step as i32).rem_euclid(self.row_bits as i32) as usize;
+            let (mut diff, mut count) = (0u32, 0u32);
+            for r in 0..self.rows {
+                let row = r * wpr..(r + 1) * wpr;
+                rotate(&other.bits[row.clone()], rot, &mut ob);
+                rotate(&other.mask[row.clone()], rot, &mut om);
+                for (w, k) in row.enumerate() {
+                    let m = self.mask[k] & om[w];
+                    count += m.count_ones();
+                    diff += ((self.bits[k] ^ ob[w]) & m).count_ones();
+                }
+            }
+            out.push((diff, count));
+        }
+        Some(out)
+    }
+
     /// The bit words then the mask words, each u64 LE.
     pub fn write_words(&self, out: &mut Vec<u8>) {
         for w in self.bits.iter().chain(&self.mask) {

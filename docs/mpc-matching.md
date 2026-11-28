@@ -100,13 +100,52 @@ person by minutiae is too expensive (a million people × 16 finger pairs). So:
 Only that final bit is ever opened. Operators don't learn which stored
 people were candidates.
 
+## Evidence fusion (built)
+
+`sdk/src/fusion.rs` turns everything measured between two records into one
+decision. `sdk/src/mpc/fusion.rs` makes the same decision on shares, bit for
+bit, with nothing opened but the final bit.
+
+- **Iris pairs** (`sdk/src/mpc/iris.rs`): masked Hamming counts at all 17
+  shifts, computed on shares and checked against the plain counts. The
+  normalized distance `0.5 − (0.5 − d/n)·√(n/r) ≤ e` becomes the integer test
+  `n ≥ 300 ∧ n > 2d ∧ (n − 2d)²·10⁴ ≥ n·K_e`, so no square root is needed.
+  Five distance bands give 45 to 120 decibans (tenths of log10 of the
+  false-match odds, counted conservatively).
+- **Finger pairs**: the MCC strong-cylinder counts, in three bands (25, 40
+  and 50 decibans).
+- **Pairing**: the irises count in the better of two pairings, straight or
+  eyes swapped. Each finger counts once, at its best partner, and the smaller
+  of the two directions is taken.
+- **Only agreement counts.** A disagreeing part adds 0 and never subtracts,
+  so faking one modality can't cancel another.
+- **Threshold**: `10·(⌈log10 N⌉ + 4)` decibans for a registry of N people
+  (100 at a million), so an honest newcomer is wrongly refused about once in
+  10,000 enrolments.
+- **No minimum or maximum on shares.** "Some iris pairing plus each finger
+  count reaches the threshold" is exactly "total ≥ threshold".
+
+**Tested on synthetic data:**
+- A returning person scores over 200 from the irises alone; strangers score
+  0.
+- A returning person behind patterned lenses is caught by three fingers
+  (150), and the shared decision equals the plain one.
+
+**Cost**, 2 candidates (4 iris pairs × 17 shifts plus 9 finger pairs each):
+25.7 M AND gates, 9.4 MiB, **3,532 rounds**. The rounds come from
+ripple-carry adders in the 39-bit iris test: fine when the operators sit
+close together, too slow across continents (50 ms per round is about 3
+minutes). Log-depth adders and batching the five iris bands into one set of
+calls should bring this to a few hundred rounds.
+
 ## Still to build
 
-- Stage 1 on shares: masked Hamming distances for iris and finger codes.
+- Fewer rounds: log-depth (Kogge–Stone) adders, and batching per-lane
+  constants.
+- Stage 1 on shares: screening every stored person with the cheap codes.
 - Oblivious top-K selection.
 - MCC cylinders in the template (version 3, about 15 KiB more per person for
   ten fingers).
-- Combining the evidence: one score, opened as one bit.
 - Networking between operators, the pairwise PRF keys agreed at setup, and
   security against an operator who deviates (rather than one who only
   watches). Both can follow the iris-mpc design.

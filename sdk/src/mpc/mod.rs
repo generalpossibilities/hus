@@ -9,17 +9,24 @@
 //! one of the three misbehaves or leaks). XOR and NOT cost nothing; an AND
 //! costs each operator one bit sent to one neighbour and one round.
 //!
-//! [`rss`] has the sharing, gates and integer gadgets (adders, bit counts,
-//! comparisons), all bit-sliced: one gate call works on thousands of lanes
-//! at once. [`mcc`] builds the fingerprint comparison of
-//! [`crate::fingerprint::mcc`] from them and returns one shared bit per
-//! finger pair, so the operators learn nothing until they open the final
-//! decision.
+//! [`rss`] has the sharing, gates and integer gadgets (adders, multipliers,
+//! bit counts, comparisons), all bit-sliced: one gate call works on
+//! thousands of lanes at once. On top of them:
+//!
+//! - [`iris`]: masked Hamming counts of iris codes at every shift;
+//! - [`mcc`]: the fingerprint comparison of [`crate::fingerprint::mcc`];
+//! - [`fusion`]: the evidence fusion of [`crate::fusion`], one shared
+//!   "same person" bit per candidate.
+//!
+//! Nothing is opened along the way; the operators learn only the bits they
+//! choose to open at the end.
 //!
 //! This is an in-process simulation: all three parties' shares live in one
 //! process, but each party's computation reads only its own two shares
 //! (see [`rss::Engine::and`]), and the engine counts the AND gates, rounds
 //! and bits a networked deployment would send.
 
+pub mod fusion;
+pub mod iris;
 pub mod mcc;
 pub mod rss;

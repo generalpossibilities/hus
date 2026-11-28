@@ -327,6 +327,42 @@ pub fn popcount(e: &mut Engine, bits: &[Bits]) -> Int {
     level
 }
 
+/// `a − b` in `width` bits, two's complement.
+pub fn sub(e: &mut Engine, a: &Int, b: &Int, width: usize) -> Int {
+    let not_b = Int { planes: b.resized(width).planes.iter().map(|p| p.not()).collect() };
+    add(e, a, &not_b, width, true, false)
+}
+
+/// `a · b` of two shared values, truncated to `width` bits (schoolbook:
+/// one AND per bit pair, then additions).
+pub fn mul(e: &mut Engine, a: &Int, b: &Int, width: usize) -> Int {
+    let a = a.resized(width);
+    let mut acc: Option<Int> = None;
+    for (t, bt) in b.planes.iter().enumerate().take(width) {
+        // a ∧ b_t, all planes of a in one round.
+        let wa = width - t;
+        let partial = and_all(e, &a.planes[..wa], &alloc::vec![bt.clone(); wa]);
+        let term = Int { planes: partial }.shifted(t).resized(width);
+        acc = Some(match acc {
+            None => term,
+            Some(s) => add(e, &s, &term, width, false, false),
+        });
+    }
+    acc.unwrap_or_else(|| Int::constant(a.lanes(), 0, width))
+}
+
+/// `Σ bits[k] · weights[k]` for public weights (a bit times a constant is
+/// free: its planes are the bit or zero).
+pub fn weighted_sum(e: &mut Engine, bits: &[Bits], weights: &[u64], width: usize) -> Int {
+    let lanes = bits[0].lanes;
+    let mut acc = Int::constant(lanes, 0, width);
+    for (b, &w) in bits.iter().zip(weights) {
+        let term = Int { planes: (0..width).map(|t| if w >> t & 1 == 1 { b.clone() } else { Bits::zero(lanes) }).collect() };
+        acc = add(e, &acc, &term, width, false, false);
+    }
+    acc
+}
+
 /// `a > b` for unsigned values below `2^(width − 1)`: the sign of `b − a`
 /// computed in `width` bits.
 pub fn greater(e: &mut Engine, a: &Int, b: &Int, width: usize) -> Bits {
@@ -384,11 +420,19 @@ mod tests {
         let prod = mul_const(&mut e, &sa, 200, 21).reveal(&mut e);
         let gt = greater(&mut e, &sa, &sb, 14).reveal(&mut e);
         let ge = at_least(&mut e, &sa, 2500, 14).reveal(&mut e);
+        let prod2 = mul(&mut e, &sa, &sb, 26).reveal(&mut e);
+        let diff = sub(&mut e, &sa, &sb, 14).reveal(&mut e);
+        let bit_a = Bits::share(&a.iter().map(|v| v & 1 == 1).collect::<Vec<_>>(), &mut rng);
+        let bit_b = Bits::share(&b.iter().map(|v| v & 2 == 2).collect::<Vec<_>>(), &mut rng);
+        let ws = weighted_sum(&mut e, &[bit_a, bit_b], &[45, 20], 8).reveal(&mut e);
         for l in 0..100 {
             assert_eq!(sum[l], a[l] + b[l]);
             assert_eq!(prod[l], a[l] * 200);
             assert_eq!(gt[l], a[l] > b[l], "{} > {}", a[l], b[l]);
             assert_eq!(ge[l], a[l] >= 2500);
+            assert_eq!(prod2[l], a[l] * b[l]);
+            assert_eq!(diff[l], (a[l] as i64 - b[l] as i64).rem_euclid(1 << 14) as u64);
+            assert_eq!(ws[l], 45 * (a[l] & 1) + 20 * ((b[l] >> 1) & 1));
         }
         // Bit counts over 37 inputs (an odd number).
         let inputs: Vec<Vec<bool>> = (0..37).map(|_| (0..50).map(|_| rng.gen()).collect()).collect();

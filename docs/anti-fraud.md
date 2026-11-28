@@ -124,21 +124,29 @@ collisions.
 **HUS.**
 
 - **Irises lead.** Both irises are in every standard record. Each carries
-  about 249 degrees of freedom; at the 0.32 distance threshold, Daugman's
-  figures put a false match between two eyes at about 1 in 26 million, and
-  both eyes together far lower.
-- **Fingers alone must agree three times.** A duplicate is one very strong
-  iris match (below 0.25), or an iris match plus one more match, or three
-  matching fingers with no iris match (`PersonMatch::is_duplicate`). Two
-  chance finger matches, which become likely in large registries, are not
-  enough. Fingers still catch a returning person who hides their irises
-  behind lenses.
+  about 249 degrees of freedom; at the 0.32 distance threshold the binomial
+  model of iris codes puts a false match between two eyes near 1 in 250
+  million. HUS counts it far more conservatively, as about 1 in 3 million.
+- **All evidence is fused into one decision** (`sdk/src/fusion.rs`). Each
+  part that agrees adds evidence in proportion to how rarely strangers agree
+  that closely, and the parts' evidence adds up because they are independent.
+  The total must reach a threshold set by the registry's size: 100 decibans
+  for a million people, meaning about 1 refused honest newcomer in 10,000
+  enrolments. Both irises matching is far above it. Two chance finger
+  matches stay below it.
+- **Disagreement never subtracts.** Someone hiding their irises behind lenses
+  can make them disagree, so a mismatch must not cancel the fingers that do
+  agree. Combining modalities therefore makes the decision stronger, never
+  easier to dodge.
 - **Registries are per app.** Each enrolment is compared with one app's
   members, not the world's. That means millions of comparisons, not
   billions.
 - **For comparison:** India's Aadhaar deduplicated over a billion people
   with ten fingers and two irises. Fusing several biometrics works at that
   scale.
+- **The quick rule** (`PersonMatch::is_duplicate`: a strong iris, or an iris
+  plus one more part, or three fingers) remains for screening with the cheap
+  codes. The fused score is the final decision.
 
 **Measured limit.** The fixed-length fingerprint code used for matching on
 shares is a candidate filter. On the hard synthetic second visit, a returning

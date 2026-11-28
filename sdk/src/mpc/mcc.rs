@@ -69,7 +69,7 @@ fn or_groups(e: &mut Engine, bits: &Bits, mut m: usize) -> Bits {
         let (mut left, mut right) = (Vec::new(), Vec::new());
         for g in 0..groups {
             for k in 0..next {
-                left.push(g * m + k);
+                left.push(if k < half { g * m + k } else { g * m + m - 1 });
                 right.push(if k < half { g * m + half + k } else { zero });
             }
         }
