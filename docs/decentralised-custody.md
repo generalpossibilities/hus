@@ -310,8 +310,9 @@ Each step is a measurable prototype on the existing servers.
 
 1. **Cipher in the MPC** (done): LowMC and AES-128 decrypted on shares;
    LowMC costs 1.15 M ANDs per record (section 4).
-2. **Record store contract.** Append records, shard over accounts, measure
-   storage cost and FUEL on the stand.
+2. **Record store contract** (done, `avm/contracts/record-store`): 169
+   full-size records per shard on SDK 0.6.6, every operation under 1 M FUEL;
+   storage rent, not execution, is the cost to settle.
 3. **DKG and threshold decryption into shares**, threshold ElGamal first,
    with a hand-over between two simulated committees.
 4. **Node registry contract.** Stake, epochs, committee selection, rewards.

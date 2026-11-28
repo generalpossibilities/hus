@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "hus-record-store"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE.md"
+description = "HUS record store AVM contract: encrypted enrolment records on chain, appended by phones, revoked and rotated by the custody committee"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+avm-contract-sdk = { path = "../../crates/avm-contract-sdk" }
+hus-record-store-core = { path = "../core" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,15 @@
+[package]
+name = "hus-record-store-core"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE.md"
+description = "HUS record store state machine: fixed-size encrypted enrolment records appended by anyone, revoked and rotated by the custody committee"
+
+[dependencies]
+
+[dev-dependencies]
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+sha2 = "0.10"
+serde_json = "1.0"
+
+[workspace]

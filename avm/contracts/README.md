@@ -13,6 +13,7 @@ Everything here is MIT-licensed. It is laid out like
 | Path | What |
 |---|---|
 | `registry/` | **The HUS registry contract**: committee-signed enrolments into an on-chain Poseidon tree, revocation, committee rotation, and nullifier sign-ups checked with an on-chain Halo2 proof. End-to-end on the SDK 0.6.5 stand: enrol 27–28M FUEL, sign-up 265–266M, revoke 53–54M. |
+| `record-store/` | **HUS record store**: encrypted enrolment records on chain, appended by phones, revoked and rotated by the custody committee. 41 full-size records per shard on SDK 0.6.5 (1 MiB), 169 on 0.6.6 (4 MiB); every operation under 1 M FUEL; storage rent dominates the cost. |
 | `examples/hus-registry/` | The earlier design (obfuscated face/typing vectors compared by L2 distance on chain), kept for the AVM SDK bounty submission; superseded by `registry/`. |
 | `examples/hus-zk/` | Library: BN254 `g1_add`, `g1_mul`, `pairing_check` (EIP-196/197 encoding) and Groth16 verification, with a pure-WASM backend and a native backend over proposed host functions. |
 | `examples/hus-zk/HOST-FUNCTIONS.md` | The specification of the three host functions we ask AVM to add. |
