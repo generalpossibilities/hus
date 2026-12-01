@@ -12,7 +12,9 @@
 //! 2. **Triples.** The operators make random shared `a`, `b` (free) and
 //!    `c = a ∧ b` with the same AND gate, for `B·G + C` lanes (`G` gates).
 //! 3. **Cut and choose.** A joint random permutation is drawn after the
-//!    triples exist; `C` triples are opened and must satisfy `c = a ∧ b`.
+//!    triples exist (a commit–reveal coin tossed at that moment: a
+//!    permutation known in advance would let a cheater spoil one whole
+//!    bucket alike and flip the gate checked against it); `C` triples are opened and must satisfy `c = a ∧ b`.
 //! 4. **Buckets.** The rest go into `G` buckets of `B` (triple `j` of bucket
 //!    `k` is lane `C + j·G + k` after the permutation, so each slot is one
 //!    contiguous run). The first triple of each
@@ -58,6 +60,37 @@ pub enum Abort {
     /// Operators reconstructed different values: someone sent inconsistent
     /// shares.
     Views,
+    /// A coin reveal didn't match its commitment.
+    Coin,
+    /// A ring value's MAC didn't check ([`super::arith`]).
+    Mac,
+}
+
+/// A joint random value drawn now: in operator mode, each operator commits
+/// to fresh randomness, then all reveal; the result hashes all three and
+/// `seed`. In a simulation, `seed` alone. Draw it only after everything it
+/// protects is fixed.
+pub fn fresh_coin(e: &mut Engine, seed: [u8; 32]) -> Result<[u8; 32], Abort> {
+    let Some(me) = e.me() else { return Ok(seed) };
+    let mut mine = [0u8; 32];
+    getrandom::getrandom(&mut mine).expect("operating system randomness");
+    let commits = e.broadcast(Sha256::digest(mine).to_vec());
+    let reveals = e.broadcast(mine.to_vec());
+    let mut all: [[u8; 32]; 3] = [[0; 32]; 3];
+    all[me] = mine;
+    for (k, (c, r)) in commits.iter().zip(&reveals).enumerate() {
+        if Sha256::digest(r).as_slice() != c.as_slice() || r.len() != 32 {
+            return Err(Abort::Coin);
+        }
+        all[if k == 0 { (me + 2) % 3 } else { (me + 1) % 3 }].copy_from_slice(r);
+    }
+    let mut h = Sha256::new();
+    h.update(b"HUS-MPC-COIN");
+    h.update(seed);
+    for a in all {
+        h.update(a);
+    }
+    Ok(h.finalize().into())
 }
 
 /// Bucket size for `gates` AND gates, and the triples opened, for
@@ -204,9 +237,9 @@ pub fn verify_then_open(e: &mut Engine, coin: [u8; 32], result: &Bits) -> Result
     Ok(result.reveal(e))
 }
 
-/// Check every AND gate recorded in `e.log` (and clear the log). `coin` is
-/// the joint random value drawn after the triples are made (in a deployment,
-/// a coin toss among the operators).
+/// Check every AND gate recorded in `e.log` (and clear the log). The
+/// permutation comes from a coin tossed after the triples are made
+/// ([`fresh_coin`]), mixed with `coin`; in a simulation `coin` alone.
 pub fn verify(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
     let log = e.log.take().unwrap_or_default();
     let (g0, r0, s0) = (e.and_gates, e.rounds, e.sent_bits);
@@ -221,6 +254,7 @@ pub fn verify(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
     let a = e.random(n);
     let bb = e.random(n);
     let cc = e.and(&a, &bb);
+    let coin = fresh_coin(e, coin)?;
 
     // 3. A permutation drawn after the triples exist, applied to whole
     // triples in place (Fisher–Yates).
