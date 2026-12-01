@@ -15,6 +15,16 @@ panic = 'abort'
 [profile.test.package.hus-sdk]
 opt-level = 2
 
-# The node runs the MPC: always optimise the SDK under it.
+# The node runs the MPC: always optimise the SDK under it, and the node
+# itself (generic crypto such as ChaCha20-Poly1305 is compiled into the
+# crate that uses it; unoptimised, a link moves under 2 MB/s).
 [profile.dev.package.hus-sdk]
+opt-level = 3
+
+[profile.dev.package.njd-node]
+opt-level = 3
+
+# ... and every dependency (SHA-256, ChaCha, the AEAD): unoptimised they
+# dominate verification. Still no LTO, so builds stay quick.
+[profile.dev.package."*"]
 opt-level = 3

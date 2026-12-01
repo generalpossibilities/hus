@@ -123,6 +123,36 @@ The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
 
+## Speed (2026-12-01)
+
+A profile showed the matching circuit itself took about 1.4 s; checking its
+AND gates took 46 s, 97% of the job. Three fixes, with no change to the
+protocol or what it proves:
+
+1. **Optimised builds of the dependencies and the node.** The dev profile
+   optimised only the SDK. SHA-256 and ChaCha ran unoptimised, and so did
+   ChaCha20-Poly1305, which is compiled into the crate that uses it: a link
+   moved 2.2 MB in 1.3 s, now in 0.037 s. There's still no LTO, so builds
+   stay quick.
+2. **Verification works on whole words.**
+   - Triples are shuffled as packed lanes (all their shares in one `u16`),
+     not by an index permutation followed by nine bit gathers.
+   - Each bucket slot is a contiguous run, so there are no strided gathers.
+   - Openings and their view hashes use 64-bit words, not one `bool` per
+     lane.
+3. **A cache-friendly shuffle (Rao–Sandelius).** Each lane goes into one of
+   256 random bins, then each bin gets a Fisher–Yates shuffle. It's still a
+   uniformly random permutation.
+
+| Comparison | Before | After |
+|---|---|---|
+| 2 fingers, three operators on a 4-core laptop | 48 s | 6 s (verification 4.8 s) |
+| 4 fingers, `enroll` on node1 (nice 15) | 59–60 s | 10–12 s |
+
+Outcomes are unchanged, and the cheating tests (flipped gates, bad triples,
+inconsistent openings) still abort. `HUS_MPC_TRACE=1` prints the time and
+gates of each phase.
+
 ## Not yet
 
 - **Reading from a network:** an RPC backend for `chain.rs`, the committee
@@ -132,6 +162,7 @@ RPC endpoint.
 - **Stored records' shares kept between jobs**, and screening many
   candidates at once: today each comparison decrypts both records, so a
   job's time grows with each enrolled record.
-- **Speed:** most of the time is CPU in this unoptimised prototype
-  (bit-by-bit gathers, bit-sliced work with no SIMD). Worldcoin's iris-mpc
-  runs a comparable workload on GPUs.
+- **Cheaper verification:** checking the gates with triples needs three
+  triples per AND and about 13× the traffic. Distributed zero-knowledge
+  proofs (Boneh et al. 2019) check them all with traffic that grows only
+  logarithmically.

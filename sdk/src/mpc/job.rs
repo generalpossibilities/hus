@@ -175,9 +175,19 @@ pub fn match_records(
     coin: [u8; 32],
 ) -> Result<(bool, JobCost), Abort> {
     let (g0, r0, s0) = (e.and_gates, e.rounds, e.sent_bits);
+    // HUS_MPC_TRACE=1: time and gates per phase, on stderr.
+    let trace = std::env::var_os("HUS_MPC_TRACE").is_some();
+    let mut mark = (std::time::Instant::now(), e.and_gates, e.rounds);
+    let mut phase = |e: &Engine, name: &str| {
+        if trace {
+            eprintln!("phase {name:<10} {:>7.2} s {:>11} ANDs {:>4} rounds", mark.0.elapsed().as_secs_f64(), e.and_gates - mark.1, e.rounds - mark.2);
+        }
+        mark = (std::time::Instant::now(), e.and_gates, e.rounds);
+    };
     e.log = Some(Vec::new());
     let st = open_record(e, sk, cipher, stored).ok_or(Abort::Gate)?;
     let nw = open_record(e, sk, cipher, new).ok_or(Abort::Gate)?;
+    phase(e, "decrypt");
     let (si, sf) = split(layout, &st);
     let (ni, nf) = split(layout, &nw);
     let mut iris_pairs = Vec::new();
@@ -194,10 +204,14 @@ pub fn match_records(
     }
     let mp = MccMatchParams::default();
     let counts = iris_shift_counts(e, &iris_pairs, DEFAULT_MAX_SHIFT, 2);
+    phase(e, "iris");
     let fingers = mcc_match(e, &finger_pairs, &mp);
+    phase(e, "mcc");
     let reference = 0.85 * layout.iris_bits() as f32;
     let score = fuse(e, 1, &counts, reference, &fingers, nf.len(), sf.len(), threshold);
+    phase(e, "fuse");
     let opened = verify_then_open(e, coin, &score.duplicate)?;
+    phase(e, "verify");
     e.log = None;
     Ok((opened[0], JobCost { and_gates: e.and_gates - g0, rounds: e.rounds - r0, sent_bits: e.sent_bits - s0 }))
 }

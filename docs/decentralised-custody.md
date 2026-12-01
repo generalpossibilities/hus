@@ -377,9 +377,13 @@ Each step is a measurable prototype on the existing servers.
    - behind lenses: refused;
    - stranger: enrolled, with 2 in the registry.
 
+   **Speed:** verification was 97% of a job. With packed triples, word-level
+   openings, a cache-friendly shuffle and optimised crypto builds, a
+   4-finger comparison on node1 went from 59–60 s to 10–12 s.
+
    Still to do: reads and submission on a network (RPC and a forwarder),
    the committee from the node registry, keeping stored shares between
-   jobs, and speed.
+   jobs, and verification by distributed zero-knowledge proofs.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

@@ -74,6 +74,13 @@ impl Bits {
         b
     }
 
+    /// Public values given as packed words (lane `l` is bit `l % 64` of word `l / 64`).
+    pub fn public_words(lanes: usize, mut words_: Vec<u64>) -> Self {
+        words_.resize(words(lanes), 0);
+        mask_tail(&mut words_, lanes);
+        Bits { lanes, parts: [words_, alloc::vec![0; words(lanes)], alloc::vec![0; words(lanes)]] }
+    }
+
     /// Share `values` (one bool per lane) with randomness from `rng`. Done by
     /// whoever holds the data (the phone at enrolment).
     pub fn share(values: &[bool], rng: &mut impl rand::RngCore) -> Self {
@@ -128,6 +135,12 @@ impl Bits {
         out
     }
 
+    /// AND with public bits given as packed words: local.
+    pub fn and_public_words(&self, mask: &[u64]) -> Bits {
+        let m = |i: usize| self.parts[i].iter().zip(mask).map(|(a, b)| a & b).collect::<Vec<u64>>();
+        Bits { lanes: self.lanes, parts: [m(0), m(1), m(2)] }
+    }
+
     /// Lane `l` of the result is lane `idx[l]` of `self`. Local: every
     /// party applies the same rearrangement to its shares.
     pub fn gather(&self, idx: &[usize]) -> Bits {
@@ -175,6 +188,14 @@ pub trait Net {
 pub struct Party {
     pub me: usize,
     pub net: alloc::boxed::Box<dyn Net>,
+}
+
+fn mask_tail(v: &mut [u64], lanes: usize) {
+    if lanes % 64 != 0 {
+        if let Some(last) = v.get_mut(lanes / 64) {
+            *last &= (1u64 << (lanes % 64)) - 1;
+        }
+    }
 }
 
 fn to_bytes(v: &[u64]) -> Vec<u8> {
@@ -303,25 +324,28 @@ impl Engine {
     }
 
     /// Open for verification: each operator's own reconstruction (all three
-    /// in a simulation, one for an operator), with [`Tamper::BadOpen`] applied.
-    pub fn open_views(&mut self, b: &Bits) -> Vec<(usize, Vec<bool>)> {
+    /// in a simulation, one for an operator) as packed words, with
+    /// [`Tamper::BadOpen`] applied.
+    pub fn open_views(&mut self, b: &Bits) -> Vec<(usize, Vec<u64>)> {
         self.opens += 1;
         self.rounds += 1;
         self.sent_bits += 3 * b.lanes as u64;
         let bad = match self.tamper {
-            Some(Tamper::BadOpen { party, open, lane }) if open == self.opens => Some((party, lane)),
+            Some(Tamper::BadOpen { party, open, lane }) if open == self.opens && lane < b.lanes => Some((party, lane)),
             _ => None,
         };
+        let w = words(b.lanes);
         match self.me() {
             None => (0..3)
                 .map(|i| {
                     let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-                    let v = (0..b.lanes)
-                        .map(|l| {
-                            let flip = bad == Some((j, l));
-                            get(&b.parts[i], l) ^ get(&b.parts[j], l) ^ get(&b.parts[k], l) ^ flip
-                        })
-                        .collect();
+                    let mut v: Vec<u64> = (0..w).map(|x| b.parts[i][x] ^ b.parts[j][x] ^ b.parts[k][x]).collect();
+                    // Party i receives share i + 2 from party j = i + 1.
+                    if let Some((party, lane)) = bad {
+                        if party == j {
+                            v[lane / 64] ^= 1 << (lane % 64);
+                        }
+                    }
                     (i, v)
                 })
                 .collect(),
@@ -329,13 +353,15 @@ impl Engine {
                 let j = (me + 1) % 3;
                 let mut send = b.parts[j].clone();
                 if let Some((party, lane)) = bad {
-                    if party == me && lane < b.lanes {
+                    if party == me {
                         send[lane / 64] ^= 1 << (lane % 64);
                     }
                 }
                 let got = self.exchange(to_bytes(&send));
-                let other = from_bytes(&got, words(b.lanes));
-                alloc::vec![(me, (0..b.lanes).map(|l| get(&b.parts[me], l) ^ get(&b.parts[j], l) ^ get(&other, l)).collect())]
+                let other = from_bytes(&got, w);
+                let mut v: Vec<u64> = (0..w).map(|x| b.parts[me][x] ^ b.parts[j][x] ^ other[x]).collect();
+                mask_tail(&mut v, b.lanes);
+                alloc::vec![(me, v)]
             }
         }
     }

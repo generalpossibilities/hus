@@ -212,3 +212,35 @@ pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, t
     }
     Ok(TcpNet { links, sent: Arc::new(AtomicU64::new(0)), recvd: 0 })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "measurement"]
+    fn link_throughput() {
+        let keys: Vec<SigningKey> = (1..=3u8).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let members: Vec<Member> =
+            (0..3).map(|i| Member { index: i, addr: format!("127.0.0.1:{}", 9400 + i), key: keys[i].verifying_key() }).collect();
+        let hs: Vec<_> = (0..3)
+            .map(|me| {
+                let (m, k) = (members.clone(), keys[me].clone());
+                thread::spawn(move || {
+                    let mut net = connect("bench", me, &m, &k, Duration::from_secs(10)).unwrap();
+                    let msg = vec![7u8; 2_200_000];
+                    let t = Instant::now();
+                    for _ in 0..5 {
+                        net.send((me + 2) % 3, msg.clone());
+                        let got = net.recv((me + 1) % 3);
+                        assert_eq!(got.len(), msg.len());
+                    }
+                    t.elapsed().as_secs_f64() / 5.0
+                })
+            })
+            .collect();
+        for (i, h) in hs.into_iter().enumerate() {
+            std::println!("operator {i}: {:.3} s per 2.2 MB exchange", h.join().unwrap());
+        }
+    }
+}

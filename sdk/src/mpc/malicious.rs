@@ -13,8 +13,10 @@
 //!    `c = a ∧ b` with the same AND gate, for `B·G + C` lanes (`G` gates).
 //! 3. **Cut and choose.** A joint random permutation is drawn after the
 //!    triples exist; `C` triples are opened and must satisfy `c = a ∧ b`.
-//! 4. **Buckets.** The rest go into buckets of `B`. The first triple of each
-//!    bucket is checked against each other one: open `ρ = a ⊕ a′`,
+//! 4. **Buckets.** The rest go into `G` buckets of `B` (triple `j` of bucket
+//!    `k` is lane `C + j·G + k` after the permutation, so each slot is one
+//!    contiguous run). The first triple of each
+//!    The first triple of each bucket is checked against each other one: open `ρ = a ⊕ a′`,
 //!    `σ = b ⊕ b′`, then `c ⊕ c′ ⊕ σa′ ⊕ ρb′ ⊕ ρσ` must open to 0. A bucket
 //!    passes only if all its triples are right or all wrong; with the
 //!    permutation unknown in advance, a cheater can't arrange that (error
@@ -91,16 +93,23 @@ impl Opener {
         Opener { views: [Some(Sha256::new()), Some(Sha256::new()), Some(Sha256::new())] }
     }
 
-    /// Open `b`; returns this process's reconstruction.
-    fn open(&mut self, e: &mut Engine, b: &Bits) -> Vec<bool> {
-        let views = e.open_views(b);
+    /// Open `b`; returns this process's reconstruction as packed words.
+    fn open(&mut self, e: &mut Engine, b: &Bits) -> Vec<u64> {
+        let mut views = e.open_views(b);
         for (i, v) in &views {
-            let bytes: Vec<u8> = v.iter().map(|&x| x as u8).collect();
             if let Some(h) = self.views[*i].as_mut() {
-                h.update(&bytes);
+                h.update((b.lanes as u64).to_le_bytes());
+                for w in v {
+                    h.update(w.to_le_bytes());
+                }
             }
         }
-        views[0].1.clone()
+        views.swap_remove(0).1
+    }
+
+    /// Open `b`, which should be zero in every lane.
+    fn zero(&mut self, e: &mut Engine, b: &Bits) -> bool {
+        self.open(e, b).iter().all(|&w| w == 0)
     }
 
     /// In a simulation, compare the three hashes; an operator compares its
@@ -121,9 +130,71 @@ impl Opener {
     }
 }
 
-/// `x ∧ p` for a public bit per lane: local.
-fn and_public(x: &Bits, p: &[bool]) -> Bits {
-    x.and_public(p)
+/// The triples' shares, one `u16` per lane: bit `3v + i` is share `i` of
+/// value `v` (`a`, `b`, `c`). Shuffling these moves a whole triple at once.
+fn pack(a: &Bits, b: &Bits, c: &Bits) -> Vec<u16> {
+    let mut out = alloc::vec![0u16; a.lanes];
+    for (v, x) in [a, b, c].into_iter().enumerate() {
+        for i in 0..3 {
+            for (k, &w) in x.parts[i].iter().enumerate() {
+                if w == 0 {
+                    continue;
+                }
+                let base = k * 64;
+                let end = (base + 64).min(a.lanes);
+                for (l, slot) in out[base..end].iter_mut().enumerate() {
+                    *slot |= ((w >> l & 1) as u16) << (3 * v + i);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A uniformly random permutation of `t` (Rao–Sandelius): deal every lane
+/// into one of 256 bins at random, shuffle each bin (Fisher–Yates), and
+/// join the bins. Uniform like a plain Fisher–Yates, but each step works in
+/// cache instead of jumping across the whole array.
+fn shuffle(t: &mut [u16], rng: &mut impl rand::RngCore) {
+    let below = |rng: &mut dyn rand::RngCore, m: usize| ((rng.next_u64() as u128 * m as u128) >> 64) as usize;
+    let mut bins: Vec<Vec<u16>> = (0..256).map(|_| Vec::with_capacity(t.len() / 256 + 64)).collect();
+    for chunk in t.chunks(8) {
+        let r = rng.next_u64().to_le_bytes();
+        for (x, &bin) in chunk.iter().zip(&r) {
+            bins[bin as usize].push(*x);
+        }
+    }
+    let mut at = 0;
+    for bin in &mut bins {
+        for i in (1..bin.len()).rev() {
+            bin.swap(i, below(rng, i + 1));
+        }
+        t[at..at + bin.len()].copy_from_slice(bin);
+        at += bin.len();
+    }
+}
+
+/// Value `v` of packed lanes `t` back into shares.
+fn unpack(t: &[u16], v: usize) -> Bits {
+    let mut out = Bits::zero(t.len());
+    for i in 0..3 {
+        let bit = 3 * v + i;
+        for (k, chunk) in t.chunks(64).enumerate() {
+            out.parts[i][k] = chunk.iter().enumerate().fold(0u64, |w, (l, &x)| w | ((x >> bit & 1) as u64) << l);
+        }
+    }
+    out
+}
+
+/// `σ ∧ ρ`, wordwise.
+fn and_words(a: &[u64], b: &[u64]) -> Vec<u64> {
+    a.iter().zip(b).map(|(x, y)| x & y).collect()
+}
+
+/// `(x ⊕ x′) ⊕ (y ∧ σ) ⊕ (y′ ∧ ρ) ⊕ ρσ`: zero in every lane when the
+/// triple `(a′, b′, x′)` checks the product `x` of `a, b` (y = a′, y′ = b′).
+fn check(x: &Bits, c: &Bits, a: &Bits, b: &Bits, rho: &[u64], sigma: &[u64]) -> Bits {
+    x.xor(c).xor(&a.and_public_words(sigma)).xor(&b.and_public_words(rho)).xor(&Bits::public_words(x.lanes, and_words(rho, sigma)))
 }
 
 /// Verify, then open: the only safe way to open a result computed with a
@@ -151,47 +222,38 @@ pub fn verify(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
     let bb = e.random(n);
     let cc = e.and(&a, &bb);
 
-    // 3. A permutation drawn after the triples exist.
-    let mut perm: Vec<usize> = (0..n).collect();
+    // 3. A permutation drawn after the triples exist, applied to whole
+    // triples in place (Fisher–Yates).
     let mut h = Sha256::new();
     h.update(b"HUS-MPC-TRIPLES");
     h.update(coin);
     let seed: [u8; 32] = h.finalize().into();
     // Every operator derives the same stream from the coin (ChaCha12).
     let mut stream = <rand::rngs::StdRng as rand::SeedableRng>::from_seed(seed);
-    for i in (1..n).rev() {
-        let r = rand::RngCore::next_u64(&mut stream);
-        perm.swap(i, (r % (i as u64 + 1)) as usize);
-    }
-    let pa = a.gather(&perm);
-    let pb = bb.gather(&perm);
-    let pc = cc.gather(&perm);
-
+    let mut t = pack(&a, &bb, &cc);
+    drop((a, bb, cc));
+    shuffle(&mut t, &mut stream);
     let mut op = Opener::new();
     // Opened triples must be correct.
-    let (oa, ob, oc) = (op.open(e, &pa.slice(0, c)), op.open(e, &pb.slice(0, c)), op.open(e, &pc.slice(0, c)));
-    let cut_ok = (0..c).all(|l| oc[l] == (oa[l] & ob[l]));
+    let (oa, ob, oc) = (op.open(e, &unpack(&t[..c], 0)), op.open(e, &unpack(&t[..c], 1)), op.open(e, &unpack(&t[..c], 2)));
+    let cut_ok = (0..c).all(|l| (oc[l / 64] >> (l % 64) & 1) == (oa[l / 64] & ob[l / 64]) >> (l % 64) & 1);
 
-    // 4. Buckets: lanes C + k·B + j, j = 0 the checked triple.
-    let first: Vec<usize> = (0..gates).map(|k| c + k * b).collect();
-    let (fa, fb, fc) = (pa.gather(&first), pb.gather(&first), pc.gather(&first));
+    // 4. Buckets: slot j is lanes C + j·G .. C + (j + 1)·G.
+    let slot = |j: usize| &t[c + j * gates..c + (j + 1) * gates];
+    let (fa, fb, fc) = (unpack(slot(0), 0), unpack(slot(0), 1), unpack(slot(0), 2));
     let mut bucket_ok = true;
     for j in 1..b {
-        let other: Vec<usize> = (0..gates).map(|k| c + k * b + j).collect();
-        let (xa, xb, xc) = (pa.gather(&other), pb.gather(&other), pc.gather(&other));
+        let (xa, xb, xc) = (unpack(slot(j), 0), unpack(slot(j), 1), unpack(slot(j), 2));
         let rho = op.open(e, &fa.xor(&xa));
         let sigma = op.open(e, &fb.xor(&xb));
-        let rs: Vec<bool> = rho.iter().zip(&sigma).map(|(r, s)| r & s).collect();
-        let check = fc.xor(&xc).xor(&and_public(&xa, &sigma)).xor(&and_public(&xb, &rho)).xor(&Bits::public(&rs));
-        bucket_ok &= op.open(e, &check).iter().all(|&v| !v);
+        bucket_ok &= op.zero(e, &check(&fc, &xc, &xa, &xb, &rho, &sigma));
     }
+    drop(t);
 
     // 5. Gates against their bucket's checked triple.
     let rho = op.open(e, &x.xor(&fa));
     let sigma = op.open(e, &y.xor(&fb));
-    let rs: Vec<bool> = rho.iter().zip(&sigma).map(|(r, s)| r & s).collect();
-    let check = z.xor(&fc).xor(&and_public(&fa, &sigma)).xor(&and_public(&fb, &rho)).xor(&Bits::public(&rs));
-    let gates_ok = op.open(e, &check).iter().all(|&v| !v);
+    let gates_ok = op.zero(e, &check(&z, &fc, &fa, &fb, &rho, &sigma));
 
     // 6. Views.
     let views_ok = op.agree(e);
@@ -247,6 +309,24 @@ mod tests {
         let mut e = Engine::new([41; 32]);
         e.log = Some(Vec::new());
         e
+    }
+
+    #[test]
+    fn the_shuffle_is_a_permutation_that_moves_lanes_everywhere() {
+        let n = 100_003usize;
+        let mut t: Vec<u16> = (0..n).map(|i| (i % 65_536) as u16).collect();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(9);
+        shuffle(&mut t, &mut rng);
+        let mut sorted = t.clone();
+        sorted.sort_unstable();
+        let mut want: Vec<u16> = (0..n).map(|i| (i % 65_536) as u16).collect();
+        want.sort_unstable();
+        assert_eq!(sorted, want);
+        // Lane 0's value lands anywhere: the first and last tenths each hold
+        // about a tenth of the small values.
+        let small = |r: &[u16]| r.iter().filter(|&&v| v < 6_554).count();
+        let (head, tail) = (small(&t[..n / 10]), small(&t[n - n / 10..]));
+        assert!((1_000..1_400).contains(&head) && (1_000..1_400).contains(&tail), "{head} {tail}");
     }
 
     #[test]
@@ -318,5 +398,41 @@ mod tests {
             cost.sent_bits / 8 / 1024,
             (s + cost.sent_bits) as f64 / s as f64
         );
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+    #[test]
+    #[ignore = "measurement"]
+    fn primitive_costs() {
+        let n = 17_613_540usize / 3;
+        let mut e = Engine::new([1; 32]);
+        let t = std::time::Instant::now();
+        let lap = |t: &mut std::time::Instant, s: &str| {
+            std::println!("{s:<12} {:>7.3} s", t.elapsed().as_secs_f64());
+            *t = std::time::Instant::now();
+        };
+        let mut t = t;
+        let a = e.random(n);
+        lap(&mut t, "random");
+        let b = e.random(n);
+        let c = e.and(&a, &b);
+        lap(&mut t, "and");
+        let x = a.xor(&b);
+        lap(&mut t, "xor");
+        let p = pack(&a, &b, &c);
+        lap(&mut t, "pack");
+        let u = unpack(&p, 1);
+        lap(&mut t, "unpack");
+        let o = e.open_views(&x);
+        lap(&mut t, "open_views");
+        let mut op = Opener::new();
+        let r = op.open(&mut e, &x);
+        lap(&mut t, "opener");
+        let k = check(&a, &b, &c, &u, &r, &o[0].1);
+        lap(&mut t, "check");
+        std::println!("{}", k.lanes);
     }
 }
