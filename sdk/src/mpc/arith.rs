@@ -21,11 +21,23 @@
 //!   bit-shared integers for free; one carry-save layer and one adder give
 //!   their sum's low `k` bits.
 //!
-//! **Security:** this layer is semi-honest for now. A cheating operator
-//! could change a reshared product undetected; the boolean layer's checks
-//! ([`super::malicious`]) don't cover it. MACs over Z/2⁶⁴ (SPDZ2k style:
-//! 16 data bits, the rest for security) come next, and nothing deployed
-//! uses this layer until they do.
+//! **Security against a cheating operator: MACs** ([`Auth`], [`Macs`]),
+//! following Abspoel, Dalskov, Escudero and Nof (ACNS 2021), who carry
+//! Chida et al.'s compiler (CRYPTO 2018) to Z/2ᵏ with SPDZ2k-style MACs:
+//!
+//! - every value `x` travels with `α·x`, where `α` is a random shared key no
+//!   one knows; linear steps update both;
+//! - a product or dot product computes `z = Σ x·y` and `α·z = Σ (α·x)·y` in
+//!   the same round (two elements per lane instead of one);
+//! - at the end ([`super::malicious::verify_macs`]) a coin drawn then gives
+//!   a random coefficient to every value; with `u = Σ r·z` and
+//!   `w = Σ r·(α·z)`, `α` is opened and `w − α·u` must open to zero, the
+//!   same for every operator.
+//!
+//! The ring is Z/2⁶⁴, with values meaningful in the low 16 bits (k = 16,
+//! s = 48): an error in those bits passes with probability about 2⁻⁴²
+//! (SPDZ2k's bound, 2^(−s + log₂(s + 1))). Everything that leaves the ring
+//! for bits uses at most 13 bits.
 
 use alloc::vec::Vec;
 
@@ -146,8 +158,9 @@ fn word_bits(words: &[u64], lanes: usize) -> Vec<u64> {
     (0..lanes).map(|l| words[l / 64] >> (l % 64) & 1).collect()
 }
 
-/// Shared bits as ring values 0 or 1 (see the module notes). All of `bits`
-/// go through the same two rounds.
+/// Shared bits as ring values 0 or 1 (see the module notes), without MACs
+/// (semi-honest; matching uses [`auth_from_bits`]). All of `bits` go
+/// through the same two rounds.
 pub fn from_bits(e: &mut Engine, bits: &[&Bits]) -> Vec<Arith> {
     let all = Bits::concat(bits);
     let lanes = all.lanes;
@@ -194,6 +207,141 @@ pub fn to_int(e: &mut Engine, a: &Arith, k: usize) -> Int {
     };
     let columns: Vec<Vec<Bits>> = (0..k).map(|t| (0..3).map(|j| plane(j, t)).collect()).collect();
     compress(e, lanes, columns, k)
+}
+
+/// A ring value and its MAC `α·v`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Auth {
+    pub v: Arith,
+    pub m: Arith,
+}
+
+/// The MAC key `α` (shared, never opened until the check) and every
+/// product computed so far, to be checked.
+pub struct Macs {
+    alpha: Arith,
+    pub(crate) wires: Vec<(Arith, Arith)>,
+}
+
+impl Macs {
+    pub fn new(e: &mut Engine) -> Self {
+        Macs { alpha: Arith { lanes: 1, parts: e.random_ring(1) }, wires: Vec::new() }
+    }
+
+    pub(crate) fn alpha(&self) -> &Arith {
+        &self.alpha
+    }
+
+    fn alpha_lanes(&self, lanes: usize) -> Arith {
+        self.alpha.gather(&alloc::vec![0; lanes])
+    }
+
+    fn record(&mut self, a: &Auth) {
+        self.wires.push((a.v.clone(), a.m.clone()));
+    }
+}
+
+impl Auth {
+    pub fn zero(lanes: usize) -> Self {
+        Auth { v: Arith::zero(lanes), m: Arith::zero(lanes) }
+    }
+
+    pub fn lanes(&self) -> usize {
+        self.v.lanes
+    }
+
+    pub fn add(&self, o: &Auth) -> Auth {
+        Auth { v: self.v.add(&o.v), m: self.m.add(&o.m) }
+    }
+
+    pub fn sub(&self, o: &Auth) -> Auth {
+        Auth { v: self.v.sub(&o.v), m: self.m.sub(&o.m) }
+    }
+
+    pub fn scale(&self, k: u64) -> Auth {
+        Auth { v: self.v.scale(k), m: self.m.scale(k) }
+    }
+
+    /// Plus a public constant: the MAC gains `c·α`.
+    pub fn add_const(&self, macs: &Macs, c: u64) -> Auth {
+        Auth { v: self.v.add_const(c), m: self.m.add(&macs.alpha_lanes(self.lanes()).scale(c)) }
+    }
+
+    pub fn gather(&self, idx: &[usize]) -> Auth {
+        Auth { v: self.v.gather(idx), m: self.m.gather(idx) }
+    }
+
+    pub fn concat(xs: &[&Auth]) -> Auth {
+        Auth {
+            v: Arith::concat(&xs.iter().map(|x| &x.v).collect::<Vec<_>>()),
+            m: Arith::concat(&xs.iter().map(|x| &x.m).collect::<Vec<_>>()),
+        }
+    }
+
+    pub fn slice(&self, from: usize, lanes: usize) -> Auth {
+        Auth { v: self.v.slice(from, lanes), m: self.m.slice(from, lanes) }
+    }
+}
+
+/// `Σₜ x[t] · y[t]` with its MAC `Σₜ (α·x[t]) · y[t]`, in one round: two
+/// ring elements per lane per operator. The result is recorded for the
+/// check.
+pub fn auth_dot(e: &mut Engine, macs: &mut Macs, x: &[Auth], y: &[Auth]) -> Auth {
+    let lanes = x[0].lanes();
+    let xs: Vec<Arith> = x.iter().map(|a| Arith::concat(&[&a.v, &a.m])).collect();
+    let ys: Vec<Arith> = y.iter().map(|b| Arith::concat(&[&b.v, &b.v])).collect();
+    let both = dot(e, &xs, &ys);
+    let out = Auth { v: both.slice(0, lanes), m: both.slice(lanes, lanes) };
+    macs.record(&out);
+    out
+}
+
+/// Shared bits as authenticated ring values 0 or 1. The three bit shares
+/// `x₀, x₁, x₂` are already ring sharings, each held by the two operators
+/// that hold it as a bit share. Then, for every bit at once:
+///
+/// 1. their MACs `α·xⱼ`, and `x₀·x₁`;
+/// 2. the MAC of `x₀·x₁`, so `y = x₀ ⊕ x₁ = x₀ + x₁ − 2·x₀x₁` is
+///    authenticated;
+/// 3. `y·x₂` with its MAC, so `x = y + x₂ − 2·y·x₂`.
+///
+/// Three rounds and seven ring elements per bit per operator; do it once
+/// per record.
+pub fn auth_from_bits(e: &mut Engine, macs: &mut Macs, bits: &[&Bits]) -> Vec<Auth> {
+    let all = Bits::concat(bits);
+    let lanes = all.lanes;
+    let x: [Arith; 3] = core::array::from_fn(|j| {
+        let mut a = Arith::zero(lanes);
+        a.parts[j] = word_bits(&all.parts[j], lanes);
+        a
+    });
+    let al = macs.alpha_lanes(lanes);
+    // 1. α·x₀, α·x₁, α·x₂ and x₀·x₁ in one round.
+    let r1 = dot(
+        e,
+        &[Arith::concat(&[&al, &al, &al, &x[0]])],
+        &[Arith::concat(&[&x[0], &x[1], &x[2], &x[1]])],
+    );
+    let xa: [Auth; 3] = core::array::from_fn(|j| Auth { v: x[j].clone(), m: r1.slice(j * lanes, lanes) });
+    for a in &xa {
+        macs.record(a);
+    }
+    let z01 = r1.slice(3 * lanes, lanes);
+    // 2. MAC of x₀·x₁ = (α·x₀)·x₁.
+    let p01 = Auth { v: z01, m: mul(e, &xa[0].m, &x[1]) };
+    macs.record(&p01);
+    let y = xa[0].add(&xa[1]).sub(&p01.scale(2));
+    // 3. y·x₂ with its MAC.
+    let yx2 = auth_dot(e, macs, core::slice::from_ref(&y), core::slice::from_ref(&xa[2]));
+    let out = y.add(&xa[2]).sub(&yx2.scale(2));
+    let mut at = 0;
+    bits.iter()
+        .map(|b| {
+            let s = out.slice(at, b.lanes);
+            at += b.lanes;
+            s
+        })
+        .collect()
 }
 
 #[cfg(test)]

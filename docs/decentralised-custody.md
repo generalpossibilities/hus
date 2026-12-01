@@ -460,10 +460,20 @@ Each step is a measurable prototype on the existing servers.
    the same as above. A node that lost a record got it back in the next
    job. With a record lost from every node, enrolment stopped.
 
+   **Matching on ring shares** (`sdk/src/mpc/arith.rs`): the iris counts
+   and the MCC cylinder scores are dot products on shares over Z/2⁶⁴, at
+   two ring elements each with their MACs, and only their signs and counts
+   go back to bits. Both layers are checked before anything is opened. With
+   4 fingers on node1, a comparison job's traffic went from 31.4 MB to
+   10.8 MB per operator, with the same outcomes.
+
+   The AND-gate check's coin is now tossed after its triples exist; tossed
+   before, it would have let a cheater flip a gate unseen.
+
    Still to do: reads and submission on a network (RPC and a forwarder),
-   the committee from the node registry, the upload endpoint, matching on
-   arithmetic shares (dot products for one ring element each), and
-   verification by distributed zero-knowledge proofs.
+   the committee from the node registry, the upload endpoint, ring shares
+   kept between jobs, and verification by distributed zero-knowledge
+   proofs.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

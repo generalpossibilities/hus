@@ -19,7 +19,8 @@ use super::cipher::{decrypt_into_shares as body_into_shares, lowmc_keystream};
 use super::custody::{cipher_key, decrypt_into_shares, SharedSecret};
 use super::fusion::fuse;
 use super::iris::{iris_shift_counts, iris_shift_counts_ring, to_ring_irises, SharedIris};
-use super::malicious::{verify_then_open, Abort};
+use super::arith::Macs;
+use super::malicious::{verify_macs, verify_then_open, Abort};
 use super::mcc::{mcc_match, mcc_match_ring, to_ring_fingers, RingFinger, SharedFinger};
 use super::rss::{Bits, Engine};
 use crate::cipher::lowmc::LowMc;
@@ -220,8 +221,9 @@ pub fn match_records(
 /// ([`super::arith`]): both records are decrypted into bit shares as
 /// before, converted to ring shares, compared with
 /// [`iris_shift_counts_ring`] and [`mcc_match_ring`], and fused and opened
-/// as before. The boolean gates are verified; **the ring layer is
-/// semi-honest until its MACs land**, so nothing deployed calls this yet.
+/// as before. Both layers are checked before anything is opened: the ring
+/// products by their MACs ([`verify_macs`]), the AND gates by
+/// [`verify_then_open`].
 #[allow(clippy::too_many_arguments)]
 pub fn match_records_ring(
     e: &mut Engine,
@@ -248,14 +250,15 @@ pub fn match_records_ring(
         mark = (std::time::Instant::now(), e.and_gates, e.sent_bits);
     };
     e.log = Some(Vec::new());
+    let mut macs = Macs::new(e);
     let st = open_record(e, sk, cipher, stored).ok_or(Abort::Gate)?;
     let nw = open_record(e, sk, cipher, new).ok_or(Abort::Gate)?;
     phase(e, "decrypt");
     let (si, sf) = split(layout, &st);
     let (ni, nf) = split(layout, &nw);
-    let irises = to_ring_irises(e, &[&ni[0], &ni[1], &si[0], &si[1]]);
+    let irises = to_ring_irises(e, &mut macs, &[&ni[0], &ni[1], &si[0], &si[1]]);
     let fingers: Vec<&SharedFinger> = nf.iter().chain(sf.iter()).collect();
-    let rf = to_ring_fingers(e, &fingers);
+    let rf = to_ring_fingers(e, &mut macs, &fingers);
     phase(e, "to ring");
     let (rnf, rsf) = rf.split_at(nf.len());
     let mut iris_pairs = Vec::new();
@@ -265,13 +268,15 @@ pub fn match_records_ring(
         }
     }
     let finger_pairs: Vec<(&RingFinger, &RingFinger)> = rnf.iter().flat_map(|a| rsf.iter().map(move |b| (a, b))).collect();
-    let counts = iris_shift_counts_ring(e, &iris_pairs, DEFAULT_MAX_SHIFT, 2);
+    let counts = iris_shift_counts_ring(e, &mut macs, &iris_pairs, DEFAULT_MAX_SHIFT, 2);
     phase(e, "iris");
-    let fingers = mcc_match_ring(e, &finger_pairs, &MccMatchParams::default());
+    let fingers = mcc_match_ring(e, &mut macs, &finger_pairs, &MccMatchParams::default());
     phase(e, "mcc");
     let reference = 0.85 * layout.iris_bits() as f32;
     let score = fuse(e, 1, &counts, reference, &fingers, nf.len(), sf.len(), threshold);
     phase(e, "fuse");
+    verify_macs(e, &mut macs, coin)?;
+    phase(e, "macs");
     let opened = verify_then_open(e, coin, &score.duplicate)?;
     phase(e, "verify");
     e.log = None;

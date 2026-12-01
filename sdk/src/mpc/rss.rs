@@ -240,6 +240,9 @@ pub enum Tamper {
     /// `lane` of the share it sends to the party before it, in opening
     /// number `open` (1-based).
     BadOpen { party: usize, open: u64, lane: usize },
+    /// In call number `call` that reshares ring values, `party` adds
+    /// `delta` to lane `lane` of the value it sends.
+    RingAdd { party: usize, call: u64, lane: usize, delta: u64 },
 }
 
 impl Engine {
@@ -498,18 +501,28 @@ impl Engine {
         self.counter += 1;
         self.rounds += 1;
         self.sent_bits += 3 * 64 * lanes as u64;
-        let mask = |z: Vec<u64>, r: &[u64], r1: &[u64]| -> Vec<u64> {
-            z.iter().zip(r).zip(r1).map(|((v, a), b)| v.wrapping_add(*a).wrapping_sub(*b)).collect()
+        let bad = match self.tamper {
+            Some(Tamper::RingAdd { party, call, lane, delta }) if call == self.counter && lane < lanes => Some((party, lane, delta)),
+            _ => None,
+        };
+        let mask = |i: usize, z: Vec<u64>, r: &[u64], r1: &[u64]| -> Vec<u64> {
+            let mut out: Vec<u64> = z.iter().zip(r).zip(r1).map(|((v, a), b)| v.wrapping_add(*a).wrapping_sub(*b)).collect();
+            if let Some((party, lane, delta)) = bad {
+                if party == i {
+                    out[lane] = out[lane].wrapping_add(delta);
+                }
+            }
+            out
         };
         match self.me() {
             None => {
                 let r = [self.prf(0, lanes), self.prf(1, lanes), self.prf(2, lanes)];
-                core::array::from_fn(|i| mask(local(i), &r[i], &r[(i + 1) % 3]))
+                core::array::from_fn(|i| mask(i, local(i), &r[i], &r[(i + 1) % 3]))
             }
             Some(me) => {
                 let j = (me + 1) % 3;
                 let (ri, rj) = (self.prf(me, lanes), self.prf(j, lanes));
-                let zi = mask(local(me), &ri, &rj);
+                let zi = mask(me, local(me), &ri, &rj);
                 let got = self.exchange(to_bytes(&zi));
                 let mut parts: [Vec<u64>; 3] = [alloc::vec![0; lanes], alloc::vec![0; lanes], alloc::vec![0; lanes]];
                 parts[j] = from_bytes(&got, lanes);
@@ -517,6 +530,12 @@ impl Engine {
                 parts
             }
         }
+    }
+
+    /// Random shared ring values, free (as [`Engine::random`]: share `j`
+    /// from key `j`).
+    pub fn random_ring(&mut self, lanes: usize) -> [Vec<u64>; 3] {
+        self.random(64 * lanes).parts
     }
 
     /// Open ring values: operator `i` sends share `i + 1` to operator

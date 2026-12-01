@@ -148,6 +148,35 @@ The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
 
+## The ring layer with MACs (2026-12-01)
+
+`match` and `enroll` now use `match_records_ring`. The iris counts and the
+MCC cylinder scores are dot products on authenticated ring shares
+(`sdk/src/mpc/arith.rs`), and only the counts and the scores' signs go back
+to bits. Before anything is opened, both layers are checked:
+
+- every ring product's MAC (`verify_macs`);
+- every AND gate (`verify`).
+
+The same node1 run as above (4 fingers, records on the nodes, both drills)
+gave the same outcomes:
+
+| Job | Outcome | Time | Sent per operator |
+|---|---|---|---|
+| stored | `new: signed` (nothing to compare) | 3.4 s | |
+| returning | `refused: already registered` | 7.2 s | |
+| behind patterned lenses | `refused: already registered` | 5.5 s | |
+| stranger | `new: signed`, registry count 2 | 5.9 s | 10.8 MB, was 31.4 MB on bits |
+
+Converting both records to the ring is now most of the traffic. Keeping the
+converted shares between jobs removes it from every comparison after the
+first.
+
+**Fixed:** the coin that drives the AND-gate check used to be tossed before
+the match. A cheater who knew it in advance could spoil every triple of one
+bucket alike and flip the gate checked against it. The coin is now tossed
+inside the check, after the triples exist.
+
 ## Speed (2026-12-01)
 
 A profile showed the matching circuit itself took about 1.4 s; checking its
@@ -185,9 +214,10 @@ gates of each phase.
   through a forwarder, since external calls on AVM must be signed by the
   account's owner. Today it's the local stand only.
 - **Matching that scales:** each enrolment is compared with every enrolled
-  person, at about 31 MB per operator per comparison. Most of the matching
-  is dot products, which cost one ring element each with arithmetic
-  shares instead of one bit per AND gate. That's the next step.
+  person. Next:
+  - keep the ring shares of enrolled records between jobs;
+  - move more of the fusion onto the ring;
+  - verify the AND gates with distributed zero-knowledge proofs.
 - **Uploads:** an upload endpoint on the agent station or gateway, a time
   limit for records never enrolled, and deleting revoked records. Records
   go straight into a store directory for now.

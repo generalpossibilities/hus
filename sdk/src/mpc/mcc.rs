@@ -18,7 +18,7 @@
 
 use alloc::vec::Vec;
 
-use super::arith::{dot, from_bits, to_int, Arith};
+use super::arith::{auth_dot, auth_from_bits, to_int, Auth, Macs};
 use super::rss::{add, and_all, at_least, bits_for, greater, mul_const_lanes, popcount, Bits, Engine, Int};
 use crate::fingerprint::mcc::{MccMatchParams, MccParams, MccTemplate};
 
@@ -157,37 +157,37 @@ fn finish(e: &mut Engine, strong: &Bits, n_pairs: usize, m: usize, mp: &MccMatch
     MccOutcome { is_match, rows, cols }
 }
 
-/// One finger's cylinders as ring values 0/1: plane `t` holds bit `t` of
-/// every cylinder.
+/// One finger's cylinders as authenticated ring values 0/1: plane `t`
+/// holds bit `t` of every cylinder.
 #[derive(Debug, Clone)]
 pub struct RingFinger {
-    pub planes: Vec<Arith>,
+    pub planes: Vec<Auth>,
 }
 
-/// Convert shared fingers to the ring, all in the same two rounds.
-pub fn to_ring_fingers(e: &mut Engine, fingers: &[&SharedFinger]) -> Vec<RingFinger> {
+/// Convert shared fingers to the ring, all in the same rounds.
+pub fn to_ring_fingers(e: &mut Engine, macs: &mut Macs, fingers: &[&SharedFinger]) -> Vec<RingFinger> {
     let all: Vec<&Bits> = fingers.iter().flat_map(|f| f.planes.iter()).collect();
-    let mut ring = from_bits(e, &all).into_iter();
+    let mut ring = auth_from_bits(e, macs, &all).into_iter();
     fingers.iter().map(|f| RingFinger { planes: ring.by_ref().take(f.planes.len()).collect() }).collect()
 }
 
 /// [`mcc_match`] with the dot products on the ring: each cylinder pair's
 /// `dot` is one ring element, the sizes are local sums, and
 /// `4·dot − |a| − |b| − 1` (for τ = 50) goes back to bits only for its sign.
-pub fn mcc_match_ring(e: &mut Engine, pairs: &[(&RingFinger, &RingFinger)], mp: &MccMatchParams) -> MccOutcome {
+pub fn mcc_match_ring(e: &mut Engine, macs: &mut Macs, pairs: &[(&RingFinger, &RingFinger)], mp: &MccMatchParams) -> MccOutcome {
     let n_pairs = pairs.len();
-    let m = pairs[0].0.planes[0].lanes;
+    let m = pairs[0].0.planes[0].lanes();
     let nbits = pairs[0].0.planes.len();
     let lanes = n_pairs * m * m;
     let idx_a: Vec<usize> = (0..lanes).map(|l| (l / (m * m)) * m + (l % (m * m)) / m).collect();
     let idx_b: Vec<usize> = (0..lanes).map(|l| (l / (m * m)) * m + l % m).collect();
-    let plane_a = |t: usize| Arith::concat(&pairs.iter().map(|(a, _)| &a.planes[t]).collect::<Vec<_>>());
-    let plane_b = |t: usize| Arith::concat(&pairs.iter().map(|(_, b)| &b.planes[t]).collect::<Vec<_>>());
-    let (pa, pb): (Vec<Arith>, Vec<Arith>) = (0..nbits).map(|t| (plane_a(t), plane_b(t))).unzip();
-    let xs: Vec<Arith> = pa.iter().map(|p| p.gather(&idx_a)).collect();
-    let ys: Vec<Arith> = pb.iter().map(|p| p.gather(&idx_b)).collect();
-    let dots = dot(e, &xs, &ys);
-    let size = |planes: &[Arith]| planes.iter().skip(1).fold(planes[0].clone(), |s, p| s.add(p));
+    let plane_a = |t: usize| Auth::concat(&pairs.iter().map(|(a, _)| &a.planes[t]).collect::<Vec<_>>());
+    let plane_b = |t: usize| Auth::concat(&pairs.iter().map(|(_, b)| &b.planes[t]).collect::<Vec<_>>());
+    let (pa, pb): (Vec<Auth>, Vec<Auth>) = (0..nbits).map(|t| (plane_a(t), plane_b(t))).unzip();
+    let xs: Vec<Auth> = pa.iter().map(|p| p.gather(&idx_a)).collect();
+    let ys: Vec<Auth> = pb.iter().map(|p| p.gather(&idx_b)).collect();
+    let dots = auth_dot(e, macs, &xs, &ys);
+    let size = |planes: &[Auth]| planes.iter().skip(1).fold(planes[0].clone(), |s, p| s.add(p));
     let (sa, sb) = (size(&pa).gather(&idx_a), size(&pb).gather(&idx_b));
 
     // strong = 200·dot > τ·(|a| + |b|)  ⇔  kd·dot − ks·(|a| + |b|) − 1 ≥ 0.
@@ -195,8 +195,8 @@ pub fn mcc_match_ring(e: &mut Engine, pairs: &[(&RingFinger, &RingFinger)], mp: 
     let (kd, ks) = (200 / g, mp.tau as u64 / g);
     let max = (kd * nbits as u64).max(ks * 2 * nbits as u64 + 1);
     let w = bits_for(max) + 1;
-    let d = dots.scale(kd).sub(&sa.add(&sb).scale(ks)).add_const(u64::MAX);
-    let sign = to_int(e, &d, w).planes.pop().unwrap();
+    let d = dots.scale(kd).sub(&sa.add(&sb).scale(ks)).add_const(macs, u64::MAX);
+    let sign = to_int(e, &d.v, w).planes.pop().unwrap();
     finish(e, &sign.not(), n_pairs, m, mp)
 }
 
@@ -242,13 +242,15 @@ mod tests {
 
         // The ring version decides the same, with the same counts.
         let mut e = Engine::new([3; 32]);
+        let mut macs = Macs::new(&mut e);
         let mut all = vec![&s_again];
         all.extend(s_enrolled.iter());
-        let ring = to_ring_fingers(&mut e, &all);
+        let ring = to_ring_fingers(&mut e, &mut macs, &all);
         let (g0, s0) = (e.and_gates, e.sent_bits);
         let pairs: Vec<(&RingFinger, &RingFinger)> = ring[1..].iter().map(|s| (&ring[0], s)).collect();
-        let out = mcc_match_ring(&mut e, &pairs, &mp);
+        let out = mcc_match_ring(&mut e, &mut macs, &pairs, &mp);
         let (ring_gates, ring_sent) = (e.and_gates - g0, e.sent_bits - s0);
+        super::super::malicious::verify_macs(&mut e, &mut macs, [6; 32]).unwrap();
         assert_eq!(out.is_match.reveal(&mut e), decided);
         assert_eq!(out.rows.reveal(&mut e), rows);
         assert_eq!(out.cols.reveal(&mut e), cols);

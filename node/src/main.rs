@@ -43,7 +43,7 @@ use hus_sdk::cipher::lowmc::LowMc;
 use hus_sdk::fusion::{threshold, DEFAULT_FALSE_REFUSAL_EXP};
 use hus_sdk::lattice::saber::{PublicKey, L, N};
 use hus_sdk::mpc::custody::{dkg, ArithShares, SharedSecret};
-use hus_sdk::mpc::job::{demo_template, match_records, Layout, Record};
+use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, Layout, Record};
 use hus_sdk::mpc::rss::{Engine, Net};
 use rand::RngCore;
 use serde_json::{json, Value};

@@ -148,7 +148,7 @@ seconds across continents at 50 ms per round.
 Traffic fell slightly as well, because carry-save trees need fewer AND gates
 than chains of additions.
 
-## Sums of products on the ring (built, semi-honest)
+## Sums of products on the ring (built, with MACs)
 
 Most of the comparison is dot products. The iris Hamming distance with
 masks is `count = M·N` and `diff = A·N + M·B − 2·A·B` (with `A = a ∧ mₐ`,
@@ -188,11 +188,30 @@ The conversion is per record, so it belongs at enrolment, with the ring
 shares kept between jobs. Without it, a comparison is about 6 MiB, and most
 of that is verifying the fusion and MCC gates.
 
-**Not yet secure against a cheating operator:** the AND gates are verified,
-but a reshared ring product is not. SPDZ2k-style MACs come next: 16 data
-bits and 40 security bits in the 64-bit ring, with each value carrying
-`α·x`. A dot product then costs 2 elements. `njd-node` uses only the bit
-layer until then.
+**Secure against a cheating operator: MACs.** These follow Abspoel,
+Dalskov, Escudero and Nof (ACNS 2021), who carry Chida et al.'s compiler to
+Z/2ᵏ with SPDZ2k-style MACs.
+
+- Every ring value carries `α·x`, where `α` is a random shared key.
+- A dot product computes `Σ x·y` and `Σ (α·x)·y` in the same round: two
+  elements per lane.
+- Converting bits: the three bit shares are ring sharings already. Their
+  MACs and `x₀·x₁` are computed in one round, then the MAC of `x₀·x₁`, then
+  `y·x₂` with its MAC: 3 rounds and 7 elements per bit.
+- At the end (`verify_macs`), a coin tossed then gives each value a random
+  coefficient. `α` is opened, then `Σ r·(α·z) − α·Σ r·z`, which must be 0
+  for all three operators.
+- With values in the low 16 bits of Z/2⁶⁴, a changed product passes with
+  probability about 2⁻⁴².
+
+Tests change every ring reshare, by every operator, by 1, 2¹⁵ or 2⁴⁰, in
+simulation and over the network: each one aborts. The AND gates keep their
+own check (`verify`).
+
+With MACs, one 2-finger job (both records decrypted and converted) is
+5.1 M ANDs and 17.0 MiB for all three operators, against 23.5 M ANDs and
+27.9 MiB on bits. The conversion is 10.5 MiB of that. It happens once per
+record, so it belongs at enrolment, with the ring shares kept between jobs.
 
 ## Beyond three operators
 
@@ -213,7 +232,7 @@ large rotating committees of NotJustDex nodes.
   (`sdk/src/mpc/malicious.rs`): every AND gate is verified with checked
   triples before any result is opened. It costs about 13× the traffic;
   distributed zero-knowledge verification is the next optimisation.
-- MACs for the ring layer, then ring shares kept between jobs, converted
-  once at enrolment.
+- Ring shares kept between jobs, converted once at enrolment and refreshed
+  at every hand-over.
 - More of the fusion on the ring: `(n − 2d)²`, the band products and the
   weighted sums are ring products and linear combinations.

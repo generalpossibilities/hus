@@ -47,6 +47,7 @@
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 
+use super::arith::{Arith, Macs};
 use super::rss::{Bits, Engine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,6 +231,53 @@ fn check(x: &Bits, c: &Bits, a: &Bits, b: &Bits, rho: &[u64], sigma: &[u64]) -> 
     x.xor(c).xor(&a.and_public_words(sigma)).xor(&b.and_public_words(rho)).xor(&Bits::public_words(x.lanes, and_words(rho, sigma)))
 }
 
+/// Open ring values, and in operator mode make sure all three operators
+/// reconstructed the same thing (hashes exchanged).
+fn open_ring_agreed(e: &mut Engine, a: &Arith) -> Result<Vec<u64>, Abort> {
+    let v = a.reveal(e);
+    if e.me().is_some() {
+        let mut h = Sha256::new();
+        h.update(b"HUS-MPC-RING-VIEW");
+        for x in &v {
+            h.update(x.to_le_bytes());
+        }
+        let own: [u8; 32] = h.finalize().into();
+        let [p, n] = e.broadcast(own.to_vec());
+        if p != own || n != own {
+            return Err(Abort::Views);
+        }
+    }
+    Ok(v)
+}
+
+/// Check the MAC of every ring product recorded in `macs` (and forget
+/// them). A coin drawn now gives each value-and-lane a random coefficient
+/// `r`; each operator sums `u = Σ r·z` and `w = Σ r·(α·z)` locally; `α` is
+/// opened, then `w − α·u`, which must be zero for every operator.
+pub fn verify_macs(e: &mut Engine, macs: &mut Macs, coin: [u8; 32]) -> Result<(), Abort> {
+    let coin = fresh_coin(e, coin)?;
+    let mut h = Sha256::new();
+    h.update(b"HUS-MPC-MACS");
+    h.update(coin);
+    let mut stream = <rand::rngs::StdRng as rand::SeedableRng>::from_seed(h.finalize().into());
+    let (mut u, mut w) = (Arith::zero(1), Arith::zero(1));
+    for (z, m) in core::mem::take(&mut macs.wires) {
+        for l in 0..z.lanes {
+            let r = rand::RngCore::next_u64(&mut stream);
+            for i in 0..3 {
+                u.parts[i][0] = u.parts[i][0].wrapping_add(r.wrapping_mul(z.parts[i][l]));
+                w.parts[i][0] = w.parts[i][0].wrapping_add(r.wrapping_mul(m.parts[i][l]));
+            }
+        }
+    }
+    let alpha = open_ring_agreed(e, macs.alpha())?[0];
+    let t = w.sub(&u.scale(alpha));
+    if open_ring_agreed(e, &t)?[0] != 0 {
+        return Err(Abort::Mac);
+    }
+    Ok(())
+}
+
 /// Verify, then open: the only safe way to open a result computed with a
 /// recording engine. A tampered result is never opened.
 pub fn verify_then_open(e: &mut Engine, coin: [u8; 32], result: &Bits) -> Result<Vec<bool>, Abort> {
@@ -343,6 +391,50 @@ mod tests {
         let mut e = Engine::new([41; 32]);
         e.log = Some(Vec::new());
         e
+    }
+
+    /// A small authenticated computation: bits to the ring, a dot product,
+    /// a constant; returns the low bits of the result, the expected ones,
+    /// and the engine's call count after the last ring product.
+    fn ring_circuit(e: &mut Engine, macs: &mut super::super::arith::Macs) -> (Vec<u64>, Vec<u64>, u64) {
+        use super::super::arith::{auth_dot, auth_from_bits, to_int};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(61);
+        let (lanes, terms) = (20usize, 30usize);
+        let bits: Vec<Vec<bool>> = (0..2 * terms).map(|_| (0..lanes).map(|_| rng.gen()).collect()).collect();
+        let shared: Vec<Bits> = bits.iter().map(|b| Bits::share(b, &mut rng)).collect();
+        let ring = auth_from_bits(e, macs, &shared.iter().collect::<Vec<_>>());
+        let d = auth_dot(e, macs, &ring[..terms], &ring[terms..]).add_const(macs, 5u64.wrapping_neg());
+        let ring_calls = e.calls();
+        let low = to_int(e, &d.v, 8).reveal(e);
+        let want = (0..lanes)
+            .map(|l| ((0..terms).filter(|&t| bits[t][l] && bits[terms + t][l]).count() as u64).wrapping_sub(5) & 0xff)
+            .collect();
+        (low, want, ring_calls)
+    }
+
+    #[test]
+    fn ring_macs_pass_honestly_and_catch_any_changed_product() {
+        use super::super::arith::Macs;
+        let mut e = Engine::new([62; 32]);
+        let mut macs = Macs::new(&mut e);
+        let start = e.calls();
+        let (low, want, ring_calls) = ring_circuit(&mut e, &mut macs);
+        assert_eq!(low, want);
+        // The ring reshares (the AND gates after them are checked by `verify`).
+        let reshares = ring_calls - start;
+        assert_eq!(reshares, 4, "three for the conversion, one for the dot product");
+        assert_eq!(verify_macs(&mut e, &mut macs, [63; 32]), Ok(()));
+        // Every reshare round, every party, small and high-bit errors.
+        for call in 1..=reshares {
+            for (party, delta) in [(0usize, 1u64), (1, 1 << 15), (2, 1 << 40)] {
+                let mut e = Engine::new([62; 32]);
+                let mut macs = Macs::new(&mut e);
+                e.tamper = Some(Tamper::RingAdd { party, call: start + call, lane: 3, delta });
+                let _ = ring_circuit(&mut e, &mut macs);
+                e.tamper = None;
+                assert_eq!(verify_macs(&mut e, &mut macs, [64; 32]), Err(Abort::Mac), "call {call} party {party} delta {delta}");
+            }
+        }
     }
 
     #[test]

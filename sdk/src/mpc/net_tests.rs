@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 
+use super::malicious::Abort;
 use super::rss::{add, greater, Bits, Engine, Int, Net, Tamper};
 
 /// Unbounded channels: `send` never blocks.
@@ -126,6 +127,7 @@ fn verification_passes_honestly_and_catches_a_cheating_operator() {
                 // views; every operator aborts.
                 assert!(out.iter().all(|r| r.is_err()), "bad opening: {out:?}")
             }
+            Some(Tamper::RingAdd { .. }) => unreachable!("not used here"),
         }
     }
 }
@@ -225,5 +227,35 @@ fn the_ring_layer_on_three_operators() {
         assert_eq!(ring_bits, bv.iter().map(|&v| v as u64).collect::<Vec<_>>());
         let want_low: Vec<u64> = want_dot.iter().map(|v| v.wrapping_sub(300_000) & ((1 << 21) - 1)).collect();
         assert_eq!(low, want_low);
+    }
+}
+
+#[test]
+fn ring_macs_on_three_operators() {
+    use super::arith::{auth_dot, auth_from_bits, Macs};
+    use super::malicious::verify_macs;
+    use rand::{Rng, SeedableRng};
+    let mut rng = rand::rngs::StdRng::seed_from_u64(71);
+    let bits: Vec<Vec<bool>> = (0..20).map(|_| (0..16).map(|_| rng.gen()).collect()).collect();
+    let shared: Vec<Bits> = bits.iter().map(|b| Bits::share(b, &mut rng)).collect();
+    let want: Vec<u64> = (0..16).map(|l| (0..10).filter(|&t| bits[t][l] && bits[10 + t][l]).count() as u64).collect();
+    for cheat in [None, Some(Tamper::RingAdd { party: 1, call: 5, lane: 2, delta: 1 })] {
+        let (shared, want) = (shared.clone(), want.clone());
+        let out = run([72; 32], move |e, me| {
+            let mut macs = Macs::new(e);
+            e.tamper = cheat;
+            let mine: Vec<Bits> = shared.iter().map(|b| restrict(b, me)).collect();
+            let ring = auth_from_bits(e, &mut macs, &mine.iter().collect::<Vec<_>>());
+            let d = auth_dot(e, &mut macs, &ring[..10], &ring[10..]);
+            e.tamper = None;
+            let ok = verify_macs(e, &mut macs, [73; 32]);
+            (ok, d.v.reveal(e))
+        });
+        for (ok, v) in out {
+            match cheat {
+                None => assert_eq!((ok, v), (Ok(()), want.clone())),
+                Some(_) => assert_eq!(ok, Err(Abort::Mac)),
+            }
+        }
     }
 }

@@ -24,8 +24,9 @@
 //! - [`malicious`]: verification of every AND gate, so a cheating operator
 //!   makes the computation abort instead of changing its result;
 //! - [`arith`]: replicated sharing over Z/2⁶⁴, where a whole dot product
-//!   costs one ring element, for the sums of products in matching (semi-
-//!   honest for now).
+//!   costs one ring element (two with its MAC), for the sums of products in
+//!   matching; every product carries a MAC checked by
+//!   [`malicious::verify_macs`].
 //!
 //! Nothing is opened along the way; the operators learn only the bits they
 //! choose to open at the end.
