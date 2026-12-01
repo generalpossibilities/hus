@@ -19,6 +19,29 @@ fn get(v: &[u64], l: usize) -> bool {
     v[l / 64] >> (l % 64) & 1 == 1
 }
 
+/// Copy `len` bits from `src` at bit `from` into `dst` at bit `to`, a word
+/// at a time (`dst`'s bits there must be zero).
+fn copy_bits(dst: &mut [u64], to: usize, src: &[u64], from: usize, len: usize) {
+    let mut k = 0;
+    while k < len {
+        let n = (len - k).min(64);
+        let (sw, sb) = ((from + k) / 64, (from + k) % 64);
+        let mut v = src[sw] >> sb;
+        if sb != 0 && sw + 1 < src.len() {
+            v |= src[sw + 1] << (64 - sb);
+        }
+        if n < 64 {
+            v &= (1u64 << n) - 1;
+        }
+        let (dw, db) = ((to + k) / 64, (to + k) % 64);
+        dst[dw] |= v << db;
+        if db != 0 && db + n > 64 {
+            dst[dw + 1] |= v >> (64 - db);
+        }
+        k += n;
+    }
+}
+
 fn set(v: &mut [u64], l: usize, b: bool) {
     if b {
         v[l / 64] |= 1 << (l % 64);
@@ -75,9 +98,7 @@ impl Bits {
 
     /// Open every lane (each party sends one share to the next).
     pub fn reveal(&self, e: &mut Engine) -> Vec<bool> {
-        e.rounds += 1;
-        e.sent_bits += 3 * self.lanes as u64;
-        (0..self.lanes).map(|l| get(&self.parts[0], l) ^ get(&self.parts[1], l) ^ get(&self.parts[2], l)).collect()
+        e.open(self)
     }
 
     pub fn xor(&self, o: &Bits) -> Bits {
@@ -125,10 +146,8 @@ impl Bits {
         let mut out = Bits::zero(lanes);
         let mut at = 0;
         for b in parts {
-            for l in 0..b.lanes {
-                for i in 0..3 {
-                    set(&mut out.parts[i], at + l, get(&b.parts[i], l));
-                }
+            for i in 0..3 {
+                copy_bits(&mut out.parts[i], at, &b.parts[i], 0, b.lanes);
             }
             at += b.lanes;
         }
@@ -137,12 +156,40 @@ impl Bits {
 
     /// Lanes `from..from + lanes`.
     pub fn slice(&self, from: usize, lanes: usize) -> Bits {
-        let idx: Vec<usize> = (from..from + lanes).collect();
-        self.gather(&idx)
+        let mut out = Bits::zero(lanes);
+        for i in 0..3 {
+            copy_bits(&mut out.parts[i], 0, &self.parts[i], from, lanes);
+        }
+        out
     }
 }
 
-/// Correlated randomness and cost counters for one computation.
+/// Messages between the three operators. Implementations must not block on
+/// `send` (queue it): every party sends before it receives.
+pub trait Net {
+    fn send(&mut self, to: usize, data: Vec<u8>);
+    fn recv(&mut self, from: usize) -> Vec<u8>;
+}
+
+/// This process is operator `me`, talking to the other two over `net`.
+pub struct Party {
+    pub me: usize,
+    pub net: alloc::boxed::Box<dyn Net>,
+}
+
+fn to_bytes(v: &[u64]) -> Vec<u8> {
+    v.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+fn from_bytes(b: &[u8], words: usize) -> Vec<u64> {
+    let mut out: Vec<u64> = b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+    out.resize(words, 0);
+    out
+}
+
+/// Correlated randomness and cost counters for one computation. Either a
+/// simulation of all three operators in one process, or one operator
+/// ([`Engine::party`]) holding only its own two shares of every value.
 pub struct Engine {
     /// PRF key `k` is known to parties `k` and `k − 1` (in a deployment,
     /// agreed pairwise at setup).
@@ -156,6 +203,10 @@ pub struct Engine {
     pub log: Option<Vec<(Bits, Bits, Bits)>>,
     /// A cheating operator, for tests: see [`Tamper`].
     pub tamper: Option<Tamper>,
+    /// `Some` when this process is one operator.
+    pub party: Option<Party>,
+    /// Openings made in verification views (for [`Tamper::BadOpen`]).
+    opens: u64,
 }
 
 /// How a test makes one operator cheat.
@@ -179,7 +230,114 @@ impl Engine {
             h.update([k]);
             h.finalize().into()
         };
-        Engine { keys: [key(0), key(1), key(2)], counter: 0, and_gates: 0, rounds: 0, sent_bits: 0, log: None, tamper: None }
+        Engine {
+            keys: [key(0), key(1), key(2)],
+            counter: 0,
+            and_gates: 0,
+            rounds: 0,
+            sent_bits: 0,
+            log: None,
+            tamper: None,
+            party: None,
+            opens: 0,
+        }
+    }
+
+    /// Operator `me` of a networked committee. `own` is PRF key `me` and
+    /// `next` key `me + 1`: party `me` holds those two, shared with its
+    /// neighbours (in a deployment each pair agrees on its key at setup; for
+    /// tests, [`Engine::keys_for`] gives the same keys as a simulation).
+    pub fn party(me: usize, own: [u8; 32], next: [u8; 32], net: alloc::boxed::Box<dyn Net>) -> Self {
+        let mut e = Engine::new([0; 32]);
+        e.keys = [[0; 32]; 3];
+        e.keys[me] = own;
+        e.keys[(me + 1) % 3] = next;
+        e.party = Some(Party { me, net });
+        e
+    }
+
+    /// The PRF keys operator `me` holds in the committee [`Engine::new`]`(seed)`
+    /// simulates: `(own, next)`.
+    pub fn keys_for(seed: [u8; 32], me: usize) -> ([u8; 32], [u8; 32]) {
+        let e = Engine::new(seed);
+        (e.keys[me], e.keys[(me + 1) % 3])
+    }
+
+    /// This operator's index, or `None` in a simulation.
+    pub fn me(&self) -> Option<usize> {
+        self.party.as_ref().map(|p| p.me)
+    }
+
+    /// Send `data` to the previous operator and receive the next one's.
+    pub fn exchange(&mut self, data: Vec<u8>) -> Vec<u8> {
+        let p = self.party.as_mut().expect("exchange needs a networked operator");
+        let (prev, next) = ((p.me + 2) % 3, (p.me + 1) % 3);
+        p.net.send(prev, data);
+        p.net.recv(next)
+    }
+
+    /// Send `data` to both other operators; their two messages, previous then next.
+    pub fn broadcast(&mut self, data: Vec<u8>) -> [Vec<u8>; 2] {
+        let p = self.party.as_mut().expect("broadcast needs a networked operator");
+        let (prev, next) = ((p.me + 2) % 3, (p.me + 1) % 3);
+        p.net.send(prev, data.clone());
+        p.net.send(next, data);
+        [p.net.recv(prev), p.net.recv(next)]
+    }
+
+    /// Open every lane. A simulation XORs the three shares; operator `i`
+    /// sends share `i + 1` to operator `i − 1` and receives share `i + 2`
+    /// from operator `i + 1`.
+    pub fn open(&mut self, b: &Bits) -> Vec<bool> {
+        self.rounds += 1;
+        self.sent_bits += 3 * b.lanes as u64;
+        match self.me() {
+            None => (0..b.lanes).map(|l| get(&b.parts[0], l) ^ get(&b.parts[1], l) ^ get(&b.parts[2], l)).collect(),
+            Some(me) => {
+                let j = (me + 1) % 3;
+                let got = self.exchange(to_bytes(&b.parts[j]));
+                let other = from_bytes(&got, words(b.lanes));
+                (0..b.lanes).map(|l| get(&b.parts[me], l) ^ get(&b.parts[j], l) ^ get(&other, l)).collect()
+            }
+        }
+    }
+
+    /// Open for verification: each operator's own reconstruction (all three
+    /// in a simulation, one for an operator), with [`Tamper::BadOpen`] applied.
+    pub fn open_views(&mut self, b: &Bits) -> Vec<(usize, Vec<bool>)> {
+        self.opens += 1;
+        self.rounds += 1;
+        self.sent_bits += 3 * b.lanes as u64;
+        let bad = match self.tamper {
+            Some(Tamper::BadOpen { party, open, lane }) if open == self.opens => Some((party, lane)),
+            _ => None,
+        };
+        match self.me() {
+            None => (0..3)
+                .map(|i| {
+                    let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                    let v = (0..b.lanes)
+                        .map(|l| {
+                            let flip = bad == Some((j, l));
+                            get(&b.parts[i], l) ^ get(&b.parts[j], l) ^ get(&b.parts[k], l) ^ flip
+                        })
+                        .collect();
+                    (i, v)
+                })
+                .collect(),
+            Some(me) => {
+                let j = (me + 1) % 3;
+                let mut send = b.parts[j].clone();
+                if let Some((party, lane)) = bad {
+                    if party == me && lane < b.lanes {
+                        send[lane / 64] ^= 1 << (lane % 64);
+                    }
+                }
+                let got = self.exchange(to_bytes(&send));
+                let other = from_bytes(&got, words(b.lanes));
+                alloc::vec![(me, (0..b.lanes).map(|l| get(&b.parts[me], l) ^ get(&b.parts[j], l) ^ get(&other, l)).collect())]
+            }
+        }
     }
 
     /// AND calls so far.
@@ -192,7 +350,15 @@ impl Engine {
     pub fn random(&mut self, lanes: usize) -> Bits {
         let w = words(lanes);
         self.counter += 1;
-        let mut parts = [self.prf(0, w), self.prf(1, w), self.prf(2, w)];
+        let mut parts = match self.me() {
+            None => [self.prf(0, w), self.prf(1, w), self.prf(2, w)],
+            Some(me) => {
+                let mut p: [Vec<u64>; 3] = [alloc::vec![0; w], alloc::vec![0; w], alloc::vec![0; w]];
+                p[me] = self.prf(me, w);
+                p[(me + 1) % 3] = self.prf((me + 1) % 3, w);
+                p
+            }
+        };
         if lanes % 64 != 0 {
             let mask = (1u64 << (lanes % 64)) - 1;
             for p in parts.iter_mut() {
@@ -229,6 +395,9 @@ impl Engine {
         assert_eq!(x.lanes, y.lanes);
         let w = words(x.lanes);
         self.counter += 1;
+        if let Some(me) = self.me() {
+            return self.and_as_party(me, x, y, w);
+        }
         let r = [self.prf(0, w), self.prf(1, w), self.prf(2, w)];
         let mut z: [Vec<u64>; 3] = [alloc::vec![0; w], alloc::vec![0; w], alloc::vec![0; w]];
         for i in 0..3 {
@@ -255,6 +424,37 @@ impl Engine {
         self.rounds += 1;
         self.sent_bits += 3 * x.lanes as u64;
         let out = Bits { lanes: x.lanes, parts: z };
+        if let Some(log) = self.log.as_mut() {
+            log.push((x.clone(), y.clone(), out.clone()));
+        }
+        out
+    }
+
+    /// Operator `me`'s AND: its share of the product from its own two
+    /// shares and a share of zero, sent to the previous operator; the next
+    /// operator's share received.
+    fn and_as_party(&mut self, me: usize, x: &Bits, y: &Bits, w: usize) -> Bits {
+        let j = (me + 1) % 3;
+        let (ri, rj) = (self.prf(me, w), self.prf(j, w));
+        let mut zi: Vec<u64> = (0..w)
+            .map(|k| (x.parts[me][k] & y.parts[me][k]) ^ (x.parts[me][k] & y.parts[j][k]) ^ (x.parts[j][k] & y.parts[me][k]) ^ ri[k] ^ rj[k])
+            .collect();
+        if x.lanes % 64 != 0 {
+            zi[w - 1] &= (1u64 << (x.lanes % 64)) - 1;
+        }
+        if let Some(Tamper::FlipAnd { party, call, lane }) = self.tamper {
+            if party == me && call == self.counter && lane < x.lanes {
+                zi[lane / 64] ^= 1 << (lane % 64);
+            }
+        }
+        let got = self.exchange(to_bytes(&zi));
+        let mut parts: [Vec<u64>; 3] = [alloc::vec![0; w], alloc::vec![0; w], alloc::vec![0; w]];
+        parts[j] = from_bytes(&got, w);
+        parts[me] = zi;
+        self.and_gates += x.lanes as u64;
+        self.rounds += 1;
+        self.sent_bits += 3 * x.lanes as u64;
+        let out = Bits { lanes: x.lanes, parts };
         if let Some(log) = self.log.as_mut() {
             log.push((x.clone(), y.clone(), out.clone()));
         }
@@ -343,10 +543,11 @@ impl Int {
         Int { planes: self.planes.iter().map(|p| p.slice(from, lanes)).collect() }
     }
 
+    /// Open every lane; all planes in one round.
     pub fn reveal(&self, e: &mut Engine) -> Vec<u64> {
-        let bits: Vec<Vec<bool>> = self.planes.iter().map(|p| p.reveal(e)).collect();
-        e.rounds -= self.width() as u64 - 1; // one round for all planes
-        (0..self.lanes()).map(|l| bits.iter().enumerate().map(|(t, b)| (b[l] as u64) << t).sum()).collect()
+        let lanes = self.lanes();
+        let all = e.open(&Bits::concat(&self.planes.iter().collect::<Vec<_>>()));
+        (0..lanes).map(|l| (0..self.width()).map(|t| (all[t * lanes + l] as u64) << t).sum()).collect()
     }
 }
 

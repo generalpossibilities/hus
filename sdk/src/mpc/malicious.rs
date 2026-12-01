@@ -43,7 +43,7 @@
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 
-use super::rss::{Bits, Engine, Tamper};
+use super::rss::{Bits, Engine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Abort {
@@ -80,51 +80,44 @@ pub struct Cost {
     pub sent_bits: u64,
 }
 
-fn get(v: &[u64], l: usize) -> bool {
-    v[l / 64] >> (l % 64) & 1 == 1
-}
-
-/// Opening with views: party `i` reconstructs each lane from its parts `i`,
-/// `i + 1` and part `i + 2` as sent by party `i + 1`; every party hashes
-/// what it reconstructed.
+/// Opening with views: each operator reconstructs every opened lane itself
+/// and hashes what it saw; at the end the hashes must agree.
 struct Opener {
-    views: [Sha256; 3],
-    opens: u64,
+    views: [Option<Sha256>; 3],
 }
 
 impl Opener {
     fn new() -> Self {
-        Opener { views: [Sha256::new(), Sha256::new(), Sha256::new()], opens: 0 }
+        Opener { views: [Some(Sha256::new()), Some(Sha256::new()), Some(Sha256::new())] }
     }
 
-    /// Open `b`; returns what party 0 reconstructed (all agree when honest).
+    /// Open `b`; returns this process's reconstruction.
     fn open(&mut self, e: &mut Engine, b: &Bits) -> Vec<bool> {
-        self.opens += 1;
-        e.rounds += 1;
-        e.sent_bits += 3 * b.lanes as u64;
-        let mut seen: [Vec<bool>; 3] = Default::default();
-        for i in 0..3 {
-            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-            seen[i] = (0..b.lanes)
-                .map(|l| {
-                    let mut received = get(&b.parts[k], l);
-                    if let Some(Tamper::BadOpen { party, open, lane }) = e.tamper {
-                        if party == j && open == self.opens && lane == l {
-                            received = !received;
-                        }
-                    }
-                    get(&b.parts[i], l) ^ get(&b.parts[j], l) ^ received
-                })
-                .collect();
-            let bytes: Vec<u8> = seen[i].iter().map(|&x| x as u8).collect();
-            self.views[i].update(&bytes);
+        let views = e.open_views(b);
+        for (i, v) in &views {
+            let bytes: Vec<u8> = v.iter().map(|&x| x as u8).collect();
+            if let Some(h) = self.views[*i].as_mut() {
+                h.update(&bytes);
+            }
         }
-        seen[0].clone()
+        views[0].1.clone()
     }
 
-    fn agree(self) -> bool {
-        let [a, b, c] = self.views.map(|h| h.finalize());
-        a == b && b == c
+    /// In a simulation, compare the three hashes; an operator compares its
+    /// own with the two it receives.
+    fn agree(self, e: &mut Engine) -> bool {
+        match e.me() {
+            None => {
+                let [a, b, c] = self.views.map(|h| h.unwrap().finalize());
+                a == b && b == c
+            }
+            Some(me) => {
+                let [mut views] = [self.views];
+                let own: [u8; 32] = views[me].take().unwrap().finalize().into();
+                let [p, n] = e.broadcast(own.to_vec());
+                p == own && n == own
+            }
+        }
     }
 }
 
@@ -164,11 +157,10 @@ pub fn verify(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
     h.update(b"HUS-MPC-TRIPLES");
     h.update(coin);
     let seed: [u8; 32] = h.finalize().into();
+    // Every operator derives the same stream from the coin (ChaCha12).
+    let mut stream = <rand::rngs::StdRng as rand::SeedableRng>::from_seed(seed);
     for i in (1..n).rev() {
-        let mut d = Sha256::new();
-        d.update(seed);
-        d.update((i as u64).to_le_bytes());
-        let r = u64::from_le_bytes(d.finalize()[..8].try_into().unwrap());
+        let r = rand::RngCore::next_u64(&mut stream);
         perm.swap(i, (r % (i as u64 + 1)) as usize);
     }
     let pa = a.gather(&perm);
@@ -202,7 +194,7 @@ pub fn verify(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
     let gates_ok = op.open(e, &check).iter().all(|&v| !v);
 
     // 6. Views.
-    let views_ok = op.agree();
+    let views_ok = op.agree(e);
     let cost = Cost {
         gates: gates as u64,
         triples: n as u64,
@@ -227,7 +219,7 @@ pub fn verify(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::rss::{add, greater, Int};
+    use super::super::rss::{add, greater, Int, Tamper};
     use super::*;
     use rand::{Rng, SeedableRng};
 

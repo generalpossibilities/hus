@@ -1,0 +1,194 @@
+//! Three operators in three threads, talking over channels: every result
+//! must equal the simulation's, and each operator holds only its own shares.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread;
+
+use super::rss::{add, greater, Bits, Engine, Int, Net, Tamper};
+
+/// Unbounded channels: `send` never blocks.
+pub struct ChannelNet {
+    tx: [Option<Sender<Vec<u8>>>; 3],
+    rx: [Option<Receiver<Vec<u8>>>; 3],
+}
+
+impl Net for ChannelNet {
+    fn send(&mut self, to: usize, data: Vec<u8>) {
+        self.tx[to].as_ref().unwrap().send(data).unwrap();
+    }
+    fn recv(&mut self, from: usize) -> Vec<u8> {
+        self.rx[from].as_ref().unwrap().recv().unwrap()
+    }
+}
+
+/// One `ChannelNet` per operator, fully connected.
+pub fn mesh() -> Vec<ChannelNet> {
+    let mut nets: Vec<ChannelNet> = (0..3).map(|_| ChannelNet { tx: [None, None, None], rx: [None, None, None] }).collect();
+    for a in 0..3 {
+        for b in 0..3 {
+            if a != b {
+                let (t, r) = channel();
+                nets[a].tx[b] = Some(t);
+                nets[b].rx[a] = Some(r);
+            }
+        }
+    }
+    nets
+}
+
+/// What operator `me` receives of a value the phone shared: its two shares.
+pub fn restrict(b: &Bits, me: usize) -> Bits {
+    let mut out = b.clone();
+    let other = (me + 2) % 3;
+    out.parts[other].iter_mut().for_each(|w| *w = 0);
+    out
+}
+
+fn restrict_int(x: &Int, me: usize) -> Int {
+    Int { planes: x.planes.iter().map(|p| restrict(p, me)).collect() }
+}
+
+/// Run `f` as each of the three operators, with the simulation's PRF keys.
+fn run<T: Send + 'static>(seed: [u8; 32], f: impl Fn(&mut Engine, usize) -> T + Send + Sync + 'static) -> Vec<T> {
+    let f = std::sync::Arc::new(f);
+    let handles: Vec<_> = mesh()
+        .into_iter()
+        .enumerate()
+        .map(|(me, net)| {
+            let f = f.clone();
+            thread::spawn(move || {
+                let (own, next) = Engine::keys_for(seed, me);
+                let mut e = Engine::party(me, own, next, Box::new(net));
+                f(&mut e, me)
+            })
+        })
+        .collect();
+    handles.into_iter().map(|h| h.join().unwrap()).collect()
+}
+
+fn share_int(values: &[u64], width: usize, rng: &mut impl rand::RngCore) -> Int {
+    Int { planes: (0..width).map(|t| Bits::share(&values.iter().map(|v| v >> t & 1 == 1).collect::<Vec<_>>(), rng)).collect() }
+}
+
+#[test]
+fn a_circuit_gives_the_same_result_on_three_operators() {
+    use rand::{Rng, SeedableRng};
+    let mut rng = rand::rngs::StdRng::seed_from_u64(50);
+    let v: Vec<[u64; 3]> = (0..200).map(|_| [rng.gen_range(0..1000), rng.gen_range(0..1000), rng.gen_range(0..2000)]).collect();
+    let col = |k: usize| v.iter().map(|x| x[k]).collect::<Vec<_>>();
+    let (a, b, c) = (share_int(&col(0), 12, &mut rng), share_int(&col(1), 12, &mut rng), share_int(&col(2), 12, &mut rng));
+    let want: Vec<bool> = v.iter().map(|x| x[0] + x[1] > x[2]).collect();
+    let sums: Vec<u64> = v.iter().map(|x| x[0] + x[1]).collect();
+
+    let (a2, b2, c2) = (a.clone(), b.clone(), c.clone());
+    let out = run([51; 32], move |e, me| {
+        let (a, b, c) = (restrict_int(&a2, me), restrict_int(&b2, me), restrict_int(&c2, me));
+        let s = add(e, &a, &b, 12, false, false);
+        let g = greater(e, &s, &c, 12);
+        (s.reveal(e), g.reveal(e), e.and_gates, e.rounds)
+    });
+    for (me, (s, g, gates, rounds)) in out.iter().enumerate() {
+        assert_eq!(s, &sums, "operator {me}: sums");
+        assert_eq!(g, &want, "operator {me}: comparison");
+        assert!(*gates > 0 && *rounds > 0);
+    }
+    // The simulation does the same work.
+    let mut sim = Engine::new([51; 32]);
+    let s = add(&mut sim, &a, &b, 12, false, false);
+    let _ = greater(&mut sim, &s, &c, 12);
+    assert_eq!(out[0].2, sim.and_gates);
+}
+
+#[test]
+fn verification_passes_honestly_and_catches_a_cheating_operator() {
+    use super::malicious::{verify_then_open, Abort};
+    use rand::{Rng, SeedableRng};
+    let mut rng = rand::rngs::StdRng::seed_from_u64(52);
+    let v: Vec<u64> = (0..150).map(|_| rng.gen_range(0..4000)).collect();
+    let w: Vec<u64> = (0..150).map(|_| rng.gen_range(0..4000)).collect();
+    let (a, b) = (share_int(&v, 13, &mut rng), share_int(&w, 13, &mut rng));
+    let want: Vec<bool> = v.iter().zip(&w).map(|(x, y)| x > y).collect();
+    for cheat in [None, Some(Tamper::FlipAnd { party: 2, call: 2, lane: 9 }), Some(Tamper::BadOpen { party: 0, open: 3, lane: 0 })] {
+        let (a2, b2) = (a.clone(), b.clone());
+        let out = run([53; 32], move |e, me| {
+            e.log = Some(Vec::new());
+            e.tamper = cheat;
+            let g = greater(e, &restrict_int(&a2, me), &restrict_int(&b2, me), 13);
+            verify_then_open(e, [54; 32], &g)
+        });
+        match cheat {
+            None => assert!(out.iter().all(|r| r.as_ref() == Ok(&want)), "honest: {:?}", out.iter().map(|r| r.is_ok()).collect::<Vec<_>>()),
+            Some(Tamper::FlipAnd { .. }) => assert!(out.iter().all(|r| *r == Err(Abort::Gate)), "flipped gate: {out:?}"),
+            Some(Tamper::BadOpen { .. }) => {
+                // The operators that received the bad share see different
+                // views; every operator aborts.
+                assert!(out.iter().all(|r| r.is_err()), "bad opening: {out:?}")
+            }
+        }
+    }
+}
+
+#[test]
+fn key_generation_and_a_record_on_three_operators() {
+    use super::cipher::{decrypt_into_shares as body_into_shares, lowmc_keystream};
+    use super::custody::{cipher_key, decrypt_into_shares, dkg};
+    use crate::cipher::lowmc::LowMc;
+    use crate::lattice::saber;
+    use rand::{Rng, SeedableRng};
+    use std::sync::mpsc;
+
+    // Phase 1: the committee generates its key; each operator publishes b.
+    let contributions = [[61u8; 32], [62u8; 32], [63u8; 32]];
+    let (pk_tx, pk_rx) = mpsc::channel();
+    let (rec_tx, rec_rx) = mpsc::channel::<(Vec<u8>, [u8; 12], Vec<u8>)>();
+    let rec_rx = std::sync::Arc::new(std::sync::Mutex::new(Some(rec_rx)));
+    let rec_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(rec_tx)));
+    let pk_tx = std::sync::Arc::new(std::sync::Mutex::new(pk_tx));
+    let cipher = LowMc::prototype(25);
+    let template: Vec<u8> = { let mut r = rand::rngs::StdRng::seed_from_u64(64); (0..200).map(|_| r.gen()).collect() };
+    let expected = template.clone();
+
+    // A "phone" thread waits for the public key and posts a record.
+    let phone = {
+        let rec_tx = rec_tx.lock().unwrap().take().unwrap();
+        let cipher = cipher.clone();
+        thread::spawn(move || {
+            let pk: saber::PublicKey = pk_rx.recv().unwrap();
+            let mut rng = rand::rngs::StdRng::seed_from_u64(65);
+            let key: [u8; 32] = rng.gen();
+            let nonce: [u8; 12] = rng.gen();
+            let capsule = saber::encrypt(&pk, &key, &rng.gen()).to_bytes();
+            let body = cipher.ctr(&key[..16].try_into().unwrap(), &nonce, &template);
+            // Every operator reads the same public record.
+            for _ in 0..3 {
+                rec_tx.send((capsule.clone(), nonce, body.clone())).unwrap();
+            }
+        })
+    };
+    let out = run([60; 32], move |e, me| {
+        let (pk, sk) = dkg(e, &[66; 32], &contributions);
+        if me == 0 {
+            pk_tx.lock().unwrap().send(pk.clone()).unwrap();
+        }
+        let (capsule, nonce, body) = {
+            let guard = rec_rx.lock().unwrap();
+            guard.as_ref().unwrap().recv().unwrap()
+        };
+        let ct = saber::Ciphertext::from_bytes(&capsule).unwrap();
+        let key_bits = decrypt_into_shares(e, &sk, &ct);
+        let ks = lowmc_keystream(e, &cipher, &cipher_key(&key_bits), &nonce, body.len().div_ceil(16));
+        let shared = body_into_shares(&ks, &body);
+        let bytes: Vec<u8> = shared.reveal(e).chunks(8).map(|c| c.iter().enumerate().map(|(j, &x)| (x as u8) << j).sum()).collect();
+        // No operator ever held all three shares of the secret.
+        let blind = sk.s.parts[(me + 2) % 3].iter().all(|&c| c == 0);
+        (pk, bytes, blind, e.sent_bits)
+    });
+    phone.join().unwrap();
+    for (me, (pk, bytes, blind, _)) in out.iter().enumerate() {
+        assert_eq!(pk, &out[0].0, "operator {me} agrees on the public key");
+        assert_eq!(bytes, &expected, "operator {me} opens the template");
+        assert!(blind, "operator {me} holds only two of the three secret parts");
+    }
+}

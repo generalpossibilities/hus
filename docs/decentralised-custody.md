@@ -356,8 +356,15 @@ Each step is a measurable prototype on the existing servers.
    flipped online gate is seen by one honest party only. The node registry
    handles the rest: an aborted committee is replaced, and repeated aborts
    cost reputation and stake.
-6. **The NotJustDex node binary.** Duty runner, chain client, committee
-   networking. A simulated committee on node1 and node2.
+6. **The NotJustDex node binary** (first version, `node/`): three operator
+   processes, each holding only its own shares, over SIGMA-authenticated
+   ChaCha20-Poly1305 links. The DKG, and matches of on-chain-format records
+   (stored vs returning: same; behind lenses: same; stranger: not), run with
+   every AND gate verified. Each match took about 43 s on one laptop:
+   23.5 M ANDs, 283 rounds, 9.5 MB per operator. Still to do: reading the
+   committee and records from the contracts, keeping stored shares between
+   jobs, the enrolment signature, and a run across node1 and node2 (needs a
+   WireGuard-only firewall rule on node2).
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

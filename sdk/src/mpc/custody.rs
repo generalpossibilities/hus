@@ -84,11 +84,25 @@ pub fn to_bits(e: &mut Engine, x: &ArithShares, bits: usize) -> super::rss::Int 
 }
 
 /// Distributed key generation. `contributions[i]` is operator `i`'s private
-/// randomness. Returns the public key and the shared secret; only `b` is
-/// opened.
+/// randomness (a networked operator uses only its own). Returns the public
+/// key and the shared secret; only `b` is opened.
 pub fn dkg(e: &mut Engine, seed_a: &[u8; 32], contributions: &[[u8; 32]; 3]) -> (PublicKey, SharedSecret) {
     let a = saber::gen_matrix(seed_a);
-    let parts: [PolyVec; 3] = core::array::from_fn(|i| saber::binomial(&contributions[i], b"dkg-part", 2));
+    let zero = [[0u16; N]; L];
+    let parts: [PolyVec; 3] = match e.me() {
+        None => core::array::from_fn(|i| saber::binomial(&contributions[i], b"dkg-part", 2)),
+        // Operator `me` draws part `me` and sends it to operator `me − 1`,
+        // which holds it too; it receives part `me + 1` from operator `me + 1`.
+        Some(me) => {
+            let own = saber::binomial(&contributions[me], b"dkg-part", 2);
+            let got = e.exchange(flatten(&own).iter().flat_map(|c| c.to_le_bytes()).collect());
+            let next: Vec<u16> = got.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let mut p = [zero, zero, zero];
+            p[me] = own;
+            p[(me + 1) % 3] = core::array::from_fn(|i| core::array::from_fn(|c| next[i * N + c]));
+            p
+        }
+    };
     // Aᵀ s + h = Σ Aᵀ xᵢ, plus h on one part: each operator computes the
     // terms of the parts it holds.
     let mut terms: [Vec<u16>; 3] = core::array::from_fn(|i| flatten(&saber::mat_vec(&a, &parts[i], true)));

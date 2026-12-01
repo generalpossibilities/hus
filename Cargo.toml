@@ -1,5 +1,5 @@
 [workspace]
-members = ["sdk", "onchain", "gateway", "attest"]
+members = ["sdk", "onchain", "gateway", "attest", "node"]
 resolver = "2"
 
 [profile.release]
@@ -12,3 +12,7 @@ panic = 'abort'
 # proofs: unoptimized they take minutes.
 [profile.test.package.hus-sdk]
 opt-level = 2
+
+# The node runs the MPC: always optimise the SDK under it.
+[profile.dev.package.hus-sdk]
+opt-level = 3

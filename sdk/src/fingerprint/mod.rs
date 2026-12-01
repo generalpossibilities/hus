@@ -22,8 +22,9 @@ mod image;
 mod matcher;
 pub mod mcc;
 mod minutiae;
-#[cfg(test)]
-pub(crate) mod synth;
+/// Synthetic biometrics, for tests and demos only (feature `synth`).
+#[cfg(any(test, feature = "synth"))]
+pub mod synth;
 
 use alloc::vec::Vec;
 use core::f32::consts::PI;

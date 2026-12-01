@@ -19,8 +19,9 @@ mod image;
 mod normalize;
 pub mod reflex;
 mod segment;
-#[cfg(test)]
-pub(crate) mod synth;
+/// Synthetic biometrics, for tests and demos only (feature `synth`).
+#[cfg(any(test, feature = "synth"))]
+pub mod synth;
 
 pub use code::{is_same_iris, IrisCode, IrisMatch, DEFAULT_MAX_SHIFT, IRIS_MATCH_THRESHOLD, MIN_COMPARED_BITS};
 pub use encode::{encode, IrisCodeParams};

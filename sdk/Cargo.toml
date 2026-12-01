@@ -83,6 +83,8 @@ harness = false
 default = ["std"]
 std = ["sha2/std", "serde", "serde_json", "ureq", "hex", "base64", "ark-std/std"]
 wasm-capture = []
+# Synthetic irises and fingerprints, for tests and demos only.
+synth = []
 ml = ["tract-onnx"]
 
 [dependencies.tract-onnx]

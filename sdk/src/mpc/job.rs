@@ -1,0 +1,276 @@
+//! A committee's matching job, end to end, on any engine (a simulation or
+//! one networked operator): two records as they sit on chain in, one opened
+//! bit out.
+//!
+//! ```text
+//! record = capsule (Saber, 1,472 B) ‖ nonce (12) ‖ body (LowMC-CTR of the matching template)
+//! matching template = both irises (code bits, mask bits) ‖ each finger's MCC cylinders
+//! ```
+//!
+//! [`match_records`]: decrypt both capsules into key shares, both bodies
+//! into template shares, split the templates by their fixed layout (a
+//! public rearrangement of shares), compute iris counts at every shift and
+//! MCC strong-cylinder counts for every finger pair, fuse them, **verify
+//! every AND gate**, and only then open the "same person" bit.
+
+use alloc::vec::Vec;
+
+use super::cipher::{decrypt_into_shares as body_into_shares, lowmc_keystream};
+use super::custody::{cipher_key, decrypt_into_shares, SharedSecret};
+use super::fusion::fuse;
+use super::iris::{iris_shift_counts, SharedIris};
+use super::malicious::{verify_then_open, Abort};
+use super::mcc::{mcc_match, SharedFinger};
+use super::rss::{Bits, Engine};
+use crate::cipher::lowmc::LowMc;
+use crate::fingerprint::mcc::{MccMatchParams, MccParams, MccTemplate};
+use crate::iris::{IrisCode, DEFAULT_MAX_SHIFT};
+use crate::lattice::saber::{self, Ciphertext, CIPHERTEXT_BYTES};
+
+/// Where things are in a matching template.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layout {
+    pub iris_rows: usize,
+    pub iris_row_bits: usize,
+    pub fingers: usize,
+    pub mcc: MccParams,
+}
+
+impl Default for Layout {
+    /// Default iris codes (8 × 256 bits) and four fingers.
+    fn default() -> Self {
+        Layout { iris_rows: 8, iris_row_bits: 256, fingers: 4, mcc: MccParams::default() }
+    }
+}
+
+impl Layout {
+    fn iris_bits(&self) -> usize {
+        self.iris_rows * self.iris_row_bits
+    }
+    fn finger_bits(&self) -> usize {
+        self.mcc.max_cylinders * self.mcc.bits()
+    }
+    /// Bits of a matching template.
+    pub fn bits(&self) -> usize {
+        4 * self.iris_bits() + self.fingers * self.finger_bits()
+    }
+    pub fn bytes(&self) -> usize {
+        self.bits().div_ceil(8)
+    }
+}
+
+/// The matching template, made on the phone.
+pub fn encode_template(layout: &Layout, irises: &[IrisCode; 2], fingers: &[MccTemplate]) -> Vec<u8> {
+    assert_eq!(fingers.len(), layout.fingers);
+    let mut bits: Vec<bool> = Vec::with_capacity(layout.bits());
+    for c in irises {
+        let b = c.bits();
+        assert_eq!((b.rows(), b.row_bits()), (layout.iris_rows, layout.iris_row_bits));
+        let all = |f: &dyn Fn(Option<bool>) -> bool| -> Vec<bool> {
+            (0..b.rows()).flat_map(|r| (0..b.row_bits()).map(move |p| (r, p))).map(|(r, p)| f(b.bit(r, p))).collect()
+        };
+        bits.extend(all(&|v| v == Some(true)));
+        bits.extend(all(&|v| v.is_some()));
+    }
+    for f in fingers {
+        for cyl in &f.cylinders {
+            bits.extend((0..layout.mcc.bits()).map(|t| cyl[t / 64] >> (t % 64) & 1 == 1));
+        }
+    }
+    let mut out = alloc::vec![0u8; layout.bytes()];
+    for (i, &b) in bits.iter().enumerate() {
+        out[i / 8] |= (b as u8) << (i % 8);
+    }
+    out
+}
+
+/// A record as stored on chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub capsule: Vec<u8>,
+    pub nonce: [u8; 12],
+    pub body: Vec<u8>,
+}
+
+impl Record {
+    /// Encrypt a matching template under the committee's public key.
+    pub fn seal(pk: &saber::PublicKey, cipher: &LowMc, template: &[u8], rng: &mut impl rand::RngCore) -> Self {
+        let mut key = [0u8; 32];
+        let mut nonce = [0u8; 12];
+        let mut coins = [0u8; 32];
+        rng.fill_bytes(&mut key);
+        rng.fill_bytes(&mut nonce);
+        rng.fill_bytes(&mut coins);
+        let capsule = saber::encrypt(pk, &key, &coins).to_bytes();
+        let body = cipher.ctr(&key[..16].try_into().unwrap(), &nonce, template);
+        Record { capsule, nonce, body }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = self.capsule.clone();
+        out.extend_from_slice(&self.nonce);
+        out.extend_from_slice(&self.body);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < CIPHERTEXT_BYTES + 12 {
+            return None;
+        }
+        Some(Record {
+            capsule: b[..CIPHERTEXT_BYTES].to_vec(),
+            nonce: b[CIPHERTEXT_BYTES..CIPHERTEXT_BYTES + 12].try_into().unwrap(),
+            body: b[CIPHERTEXT_BYTES + 12..].to_vec(),
+        })
+    }
+}
+
+/// Decrypt a record into template shares (lane `8·byte + bit`).
+pub fn open_record(e: &mut Engine, sk: &SharedSecret, cipher: &LowMc, r: &Record) -> Option<Bits> {
+    let ct = Ciphertext::from_bytes(&r.capsule)?;
+    let key = decrypt_into_shares(e, sk, &ct);
+    let ks = lowmc_keystream(e, cipher, &cipher_key(&key), &r.nonce, r.body.len().div_ceil(16));
+    Some(body_into_shares(&ks, &r.body))
+}
+
+/// Split shared template bits by the layout: a public rearrangement.
+pub fn split(layout: &Layout, bits: &Bits) -> ([SharedIris; 2], Vec<SharedFinger>) {
+    let ib = layout.iris_bits();
+    let iris = |k: usize| SharedIris {
+        rows: layout.iris_rows,
+        row_bits: layout.iris_row_bits,
+        code: bits.slice(2 * k * ib, ib),
+        mask: bits.slice((2 * k + 1) * ib, ib),
+    };
+    let (m, nb, base) = (layout.mcc.max_cylinders, layout.mcc.bits(), 4 * ib);
+    let fingers = (0..layout.fingers)
+        .map(|f| {
+            let at = base + f * layout.finger_bits();
+            SharedFinger { planes: (0..nb).map(|t| bits.gather(&(0..m).map(|c| at + c * nb + t).collect::<Vec<_>>())).collect() }
+        })
+        .collect();
+    ([iris(0), iris(1)], fingers)
+}
+
+/// What a job cost this engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobCost {
+    pub and_gates: u64,
+    pub rounds: u64,
+    pub sent_bits: u64,
+}
+
+/// Is `new` the person in `stored`? Everything on shares; every AND gate
+/// verified before the one bit is opened. `coin` is the committee's joint
+/// random value for verification.
+#[allow(clippy::too_many_arguments)]
+pub fn match_records(
+    e: &mut Engine,
+    sk: &SharedSecret,
+    cipher: &LowMc,
+    layout: &Layout,
+    stored: &Record,
+    new: &Record,
+    threshold: u32,
+    coin: [u8; 32],
+) -> Result<(bool, JobCost), Abort> {
+    let (g0, r0, s0) = (e.and_gates, e.rounds, e.sent_bits);
+    e.log = Some(Vec::new());
+    let st = open_record(e, sk, cipher, stored).ok_or(Abort::Gate)?;
+    let nw = open_record(e, sk, cipher, new).ok_or(Abort::Gate)?;
+    let (si, sf) = split(layout, &st);
+    let (ni, nf) = split(layout, &nw);
+    let mut iris_pairs = Vec::new();
+    for i in 0..2 {
+        for j in 0..2 {
+            iris_pairs.push((&ni[i], &si[j]));
+        }
+    }
+    let mut finger_pairs = Vec::new();
+    for a in &nf {
+        for b in &sf {
+            finger_pairs.push((a, b));
+        }
+    }
+    let mp = MccMatchParams::default();
+    let counts = iris_shift_counts(e, &iris_pairs, DEFAULT_MAX_SHIFT, 2);
+    let fingers = mcc_match(e, &finger_pairs, &mp);
+    let reference = 0.85 * layout.iris_bits() as f32;
+    let score = fuse(e, 1, &counts, reference, &fingers, nf.len(), sf.len(), threshold);
+    let opened = verify_then_open(e, coin, &score.duplicate)?;
+    e.log = None;
+    Ok((opened[0], JobCost { and_gates: e.and_gates - g0, rounds: e.rounds - r0, sent_bits: e.sent_bits - s0 }))
+}
+
+/// A synthetic person's matching template, for demos (feature `synth`):
+/// irises from texture seeds `1000 + 2·eyes` and `1001 + 2·eyes` (as the
+/// SDK's tests), the layout's fingers from masters `9700 + 4·id + k`;
+/// `visit` 0 is a clean capture, anything else a harder one (rotation,
+/// eyelid, noise; displaced, distorted, dry fingers).
+#[cfg(any(test, feature = "synth"))]
+pub fn demo_template(layout: &Layout, eyes: u64, id: u64, visit: u64) -> Vec<u8> {
+    use crate::fingerprint::mcc::mcc_template;
+    use crate::fingerprint::synth::{impression, master, Press, IMP_H, IMP_W};
+    use crate::fingerprint::{fingerprint_template, FingerImage};
+    use crate::iris::synth::{render, Scene, Texture};
+    use crate::iris::{iris_code, Circle, GrayImage, IrisCodeParams};
+    let scene = if visit == 0 {
+        Scene::standard()
+    } else {
+        Scene {
+            pupil: Circle { x: 300.0, y: 252.0, r: 50.0 },
+            iris: Circle { x: 303.0, y: 249.0, r: 112.0 },
+            rotation: 0.04,
+            noise: 6.0,
+            upper_lid: Some(249.0 - 0.65 * 112.0),
+            noise_seed: 7 + visit,
+            ..Scene::standard()
+        }
+    };
+    let iris = |t: u64| {
+        let px = render(&Texture::new(t), &scene);
+        iris_code(&GrayImage::new(scene.width, scene.height, &px).unwrap(), &IrisCodeParams::default()).unwrap().0
+    };
+    let irises = [iris(1000 + 2 * eyes), iris(1001 + 2 * eyes)];
+    let fingers: Vec<MccTemplate> = (0..layout.fingers as u64)
+        .map(|k| {
+            let seed = 9700 + 4 * id + k;
+            let press = if visit == 0 {
+                Press { seed, ..Press::clean() }
+            } else {
+                Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 60 + seed }
+            };
+            let px = impression(&master(seed), &press);
+            mcc_template(fingerprint_template(&FingerImage::new(IMP_W, IMP_H, &px).unwrap()).unwrap().minutiae(), &layout.mcc)
+        })
+        .collect();
+    encode_template(layout, &irises, &fingers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fusion::{threshold, DEFAULT_FALSE_REFUSAL_EXP};
+    use rand::SeedableRng;
+
+    use super::demo_template as template;
+
+    #[test]
+    fn a_simulated_committee_matches_records_from_the_chain() {
+        let layout = Layout { fingers: 2, ..Layout::default() };
+        let cipher = LowMc::prototype(25);
+        let mut e = Engine::new([70; 32]);
+        let (pk, sk) = super::super::custody::dkg(&mut e, &[71; 32], &[[72; 32], [73; 32], [74; 32]]);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(75);
+        let stored = Record::seal(&pk, &cipher, &template(&layout, 80, 80, 0), &mut rng);
+        let again = Record::seal(&pk, &cipher, &template(&layout, 80, 80, 1), &mut rng);
+        let stranger = Record::seal(&pk, &cipher, &template(&layout, 81, 81, 1), &mut rng);
+        assert_eq!(Record::from_bytes(&again.to_bytes()).unwrap(), again);
+        let t = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
+        let (dup, cost) = match_records(&mut e, &sk, &cipher, &layout, &stored, &again, t, [76; 32]).unwrap();
+        assert!(dup, "the same person");
+        assert!(cost.and_gates > 0);
+        let (dup, _) = match_records(&mut e, &sk, &cipher, &layout, &stored, &stranger, t, [77; 32]).unwrap();
+        assert!(!dup, "a stranger");
+    }
+}

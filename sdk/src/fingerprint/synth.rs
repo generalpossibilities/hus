@@ -12,18 +12,18 @@ use super::enhance::GaborBank;
 use super::image::Field;
 use crate::iris::synth::Rng;
 
-pub(crate) struct Master {
+pub struct Master {
     /// Ridge pattern in [−1, 1]; positive on ridges.
-    pub ridges: Field,
+    pub(crate) ridges: Field,
     /// Ridge period it was grown with, px.
     pub period: f32,
 }
 
-pub(crate) const MASTER_W: usize = 300;
-pub(crate) const MASTER_H: usize = 330;
+pub const MASTER_W: usize = 300;
+pub const MASTER_H: usize = 330;
 
 /// `seed % 3`: 0 loop, 1 whorl, 2 arch.
-pub(crate) fn master(seed: u64) -> Master {
+pub fn master(seed: u64) -> Master {
     let (w, h) = (MASTER_W, MASTER_H);
     let mut rng = Rng::new(seed ^ 0xF1A9);
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
@@ -87,7 +87,7 @@ pub(crate) fn master(seed: u64) -> Master {
 
 /// How one press on the scanner looks.
 #[derive(Debug, Clone)]
-pub(crate) struct Press {
+pub struct Press {
     /// Finger rotation, radians, clockwise on screen.
     pub rotation: f32,
     pub dx: f32,
@@ -106,10 +106,10 @@ impl Press {
     }
 }
 
-pub(crate) const IMP_W: usize = 256;
-pub(crate) const IMP_H: usize = 288;
+pub const IMP_W: usize = 256;
+pub const IMP_H: usize = 288;
 
-pub(crate) fn impression(m: &Master, p: &Press) -> Vec<u8> {
+pub fn impression(m: &Master, p: &Press) -> Vec<u8> {
     let mut rng = Rng::new(p.seed);
     let ph: [f32; 6] = core::array::from_fn(|_| rng.range(0.0, 2.0 * PI));
     let (ox, oy) = (IMP_W as f32 / 2.0, IMP_H as f32 / 2.0);

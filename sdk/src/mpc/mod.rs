@@ -36,6 +36,9 @@ pub mod cipher;
 pub mod custody;
 pub mod fusion;
 pub mod iris;
+pub mod job;
 pub mod malicious;
 pub mod mcc;
 pub mod rss;
+#[cfg(test)]
+mod net_tests;

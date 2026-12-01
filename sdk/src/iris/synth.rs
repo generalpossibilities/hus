@@ -9,7 +9,7 @@ use core::f32::consts::PI;
 
 use super::segment::Circle;
 
-pub(crate) struct Rng(u64);
+pub struct Rng(u64);
 
 impl Rng {
     pub fn new(seed: u64) -> Self {
@@ -45,7 +45,7 @@ impl Rng {
 /// coordinates, tabulated on a polar grid. Real irises carry about 250
 /// independent degrees of freedom (Daugman), so the pattern needs many
 /// waves across the frequencies the encoder looks at.
-pub(crate) struct Texture {
+pub struct Texture {
     grid: Vec<f32>,
 }
 
@@ -102,7 +102,7 @@ impl Texture {
 
 /// How one capture looks.
 #[derive(Debug, Clone)]
-pub(crate) struct Scene {
+pub struct Scene {
     pub width: usize,
     pub height: usize,
     pub pupil: Circle,
@@ -142,7 +142,7 @@ const SCLERA: f32 = 200.0;
 const SKIN: f32 = 165.0;
 const LASH: f32 = 45.0;
 
-pub(crate) fn render(tex: &Texture, sc: &Scene) -> Vec<u8> {
+pub fn render(tex: &Texture, sc: &Scene) -> Vec<u8> {
     let mut rng = Rng::new(sc.noise_seed);
     let (cp, ci) = (sc.pupil, sc.iris);
     let (dx, dy) = (ci.x - cp.x, ci.y - cp.y);
