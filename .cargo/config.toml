@@ -1,2 +1,8 @@
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "target-feature=+simd128"]
+
+# The NotJustDex servers and development machines all have carry-less
+# multiply; the zero-knowledge gate proofs (sdk/src/mpc/dzk.rs) multiply in
+# GF(2^64) with it, inlined. Builds for other x86-64 CPUs: drop this.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+pclmulqdq"]

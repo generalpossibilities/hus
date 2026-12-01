@@ -111,7 +111,12 @@ fn verification_passes_honestly_and_catches_a_cheating_operator() {
     let w: Vec<u64> = (0..150).map(|_| rng.gen_range(0..4000)).collect();
     let (a, b) = (share_int(&v, 13, &mut rng), share_int(&w, 13, &mut rng));
     let want: Vec<bool> = v.iter().zip(&w).map(|(x, y)| x > y).collect();
-    for cheat in [None, Some(Tamper::FlipAnd { party: 2, call: 2, lane: 9 }), Some(Tamper::BadOpen { party: 0, open: 3, lane: 0 })] {
+    for cheat in [
+        None,
+        Some(Tamper::FlipAnd { party: 2, call: 2, lane: 9 }),
+        Some(Tamper::BadOpen { party: 0, open: 3, lane: 0 }),
+        Some(Tamper::BadProof { party: 1, round: 2 }),
+    ] {
         let (a2, b2) = (a.clone(), b.clone());
         let out = run([53; 32], move |e, me| {
             e.log = Some(Vec::new());
@@ -127,6 +132,7 @@ fn verification_passes_honestly_and_catches_a_cheating_operator() {
                 // views; every operator aborts.
                 assert!(out.iter().all(|r| r.is_err()), "bad opening: {out:?}")
             }
+            Some(Tamper::BadProof { .. }) => assert!(out.iter().all(|r| *r == Err(Abort::Gate)), "bad proof: {out:?}"),
             Some(Tamper::RingAdd { .. }) => unreachable!("not used here"),
         }
     }

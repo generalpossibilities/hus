@@ -228,10 +228,11 @@ large rotating committees of NotJustDex nodes.
 - MCC cylinders in the template (version 3, about 15 KiB more per person for
   ten fingers).
 - Networking between operators, and the pairwise PRF keys agreed at setup.
-- Security against an operator who deviates is built for the bit layer
-  (`sdk/src/mpc/malicious.rs`): every AND gate is verified with checked
-  triples before any result is opened. It costs about 13× the traffic;
-  distributed zero-knowledge verification is the next optimisation.
+- Security against an operator who deviates is built for the bit layer.
+  Every AND gate is proved correct with distributed zero-knowledge proofs
+  (`sdk/src/mpc/dzk.rs`) before any result is opened, at about a kilobyte
+  per proof. The checked triples (`malicious::verify`) remain for
+  comparison.
 - Ring shares are kept between jobs (built: `screen` in
   `sdk/src/mpc/job.rs`, about 3.7 MB per enrolled person per operator). Still
   to build: handing them over and refreshing them with the key.

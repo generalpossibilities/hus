@@ -151,6 +151,43 @@ The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
 
+## AND gates verified by zero-knowledge proofs (2026-12-02)
+
+The AND gates are now checked with distributed zero-knowledge proofs
+(`sdk/src/mpc/dzk.rs`), after Boyle, Gilboa, Ishai and Nof (CCS 2019), in
+place of checked triples:
+
+- Each operator proves its own gates to the other two, in GF(2⁶⁴).
+- Each proof round halves the claim, and a masked final round keeps it
+  zero-knowledge.
+- A cheater gets through with probability about 2⁻⁵⁷.
+- A proof sends about a kilobyte, whatever the circuit size.
+- Results are opened with every share checked by two operators.
+
+The same node1 run (4 fingers, three-person registry, every drill) gave the
+same outcomes:
+
+| Job | Outcome | Time | Peak memory | Sent per operator | Before |
+|---|---|---|---|---|---|
+| stored | `new: signed` | 2.6 s | 120 MB | 3.3 MB | 4.0 MB |
+| returning (1 enrolled) | `refused` | 4.2 s | 123 MB | 4.2 MB | 7.5 MB |
+| stranger (1 enrolled) | `new: signed` | 3.5 s | 120 MB | 4.2 MB | 7.5 MB |
+| other (2 enrolled) | `new: signed` | 5.3 s | 190 MB | 5.2 MB | 11.2 MB |
+| returning (3 enrolled) | `refused` | 6.5 s | 204 MB | 6.1 MB | 14.9 MB |
+
+**Each enrolled person now costs about 0.95 MB per operator** (3.7 MB with
+triples): authenticating their kept shares, plus the comparison itself.
+Verification sends 2 KiB per job.
+
+The price is CPU. The proofs take about 1 s per candidate on node1, at
+nice 15 under the miners: about 27 GF(2⁶⁴) multiplications per gate, at
+2.4 ns each with carry-less multiply.
+
+**Build setting:** `.cargo/config.toml` enables `pclmulqdq` for x86-64.
+node1, node2 and the development laptop have it. The laptop's 2010 CPU
+multiplies about 3× slower than the servers' EPYCs, so timings come from
+the servers.
+
 ## Kept ring shares and one-pass screening (2026-12-01)
 
 Converting a record to ring shares costs 7 elements per bit, so each
@@ -262,11 +299,11 @@ gates of each phase.
   from the node registry rather than `committee.json`, and submission
   through a forwarder, since external calls on AVM must be signed by the
   account's owner. Today it's the local stand only.
-- **Matching that scales:** each enrolment still costs about 3.7 MB per
-  enrolled person per operator. Next:
-  - verify the AND gates with distributed zero-knowledge proofs (most of
-    that cost);
-  - move more of the fusion onto the ring;
+- **Matching that scales:** each enrolment costs about 0.95 MB and about
+  1 s of proof CPU per enrolled person per operator. Next:
+  - two stages: screen everyone cheaply (irises and a cheap finger check),
+    then run the full comparison for a few people, picked obliviously;
+  - faster proofs: the first round from the bit log, and threads;
   - hand kept shares over to a new committee, and refresh them, with the
     key.
 - **Uploads:** an upload endpoint on the agent station or gateway, a time

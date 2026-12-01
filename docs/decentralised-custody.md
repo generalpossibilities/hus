@@ -418,7 +418,8 @@ Each step is a measurable prototype on the existing servers.
    and the operators compare hashes of everything they open. Any flipped
    gate, bad triple or inconsistent opening aborts before a result is opened.
    It costs about 13× the semi-honest traffic (one MCC pair: 401 KiB to
-   5.2 MiB, +13 rounds). Next:
+   5.2 MiB, +13 rounds). Replaced in step 6 by distributed zero-knowledge
+   proofs, which send about a kilobyte per proof. Earlier notes:
    - verification by distributed zero-knowledge proofs (Boneh et al. 2019),
      whose overhead becomes negligible for large circuits;
    - Shamir sharing for committees larger than three.
@@ -479,10 +480,15 @@ Each step is a measurable prototype on the existing servers.
    - on node1, a job peaks at about 120 MB per operator and costs about
      3.7 MB per enrolled person per operator.
 
+   **AND gates verified by distributed zero-knowledge proofs**
+   (`sdk/src/mpc/dzk.rs`, after Boyle, Gilboa, Ishai and Nof 2019), in
+   place of checked triples: about a kilobyte per proof, whatever the
+   circuit size. On node1 each enrolled person now costs about 0.95 MB per
+   operator, down from 3.7 MB, plus about 1 s of proof CPU.
+
    Still to do: reads and submission on a network (RPC and a forwarder),
    the committee from the node registry, the upload endpoint, handing kept
-   shares over with the key, and verification by distributed
-   zero-knowledge proofs.
+   shares over with the key, and the two-stage screen.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

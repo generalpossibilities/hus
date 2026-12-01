@@ -219,9 +219,11 @@ pub struct Engine {
     pub and_gates: u64,
     pub rounds: u64,
     pub sent_bits: u64,
-    /// Every AND gate `(x, y, z)`, when recording for malicious-security
-    /// verification ([`super::malicious`]).
-    pub log: Option<Vec<(Bits, Bits, Bits)>>,
+    /// Every AND gate `(x, y, z, r)`, when recording for malicious-security
+    /// verification ([`super::malicious`], [`super::dzk`]); `r.parts[k]` is
+    /// `F(k_k)`, the PRF output behind the zero share, for the keys this
+    /// process holds.
+    pub log: Option<Vec<(Bits, Bits, Bits, Bits)>>,
     /// A cheating operator, for tests: see [`Tamper`].
     pub tamper: Option<Tamper>,
     /// `Some` when this process is one operator.
@@ -243,6 +245,9 @@ pub enum Tamper {
     /// In call number `call` that reshares ring values, `party` adds
     /// `delta` to lane `lane` of the value it sends.
     RingAdd { party: usize, call: u64, lane: usize, delta: u64 },
+    /// In round `round` of its gate proof ([`super::dzk`]), `party` sends a
+    /// wrong proof share.
+    BadProof { party: usize, round: usize },
 }
 
 impl Engine {
@@ -298,6 +303,47 @@ impl Engine {
         let (prev, next) = ((p.me + 2) % 3, (p.me + 1) % 3);
         p.net.send(prev, data);
         p.net.recv(next)
+    }
+
+    /// Send `data` to the next operator and receive the previous one's.
+    pub fn exchange_rev(&mut self, data: Vec<u8>) -> Vec<u8> {
+        let p = self.party.as_mut().expect("exchange needs a networked operator");
+        let (prev, next) = ((p.me + 2) % 3, (p.me + 1) % 3);
+        p.net.send(next, data);
+        p.net.recv(prev)
+    }
+
+    /// Send one message to the previous operator and another to the next;
+    /// their messages, previous then next.
+    pub fn swap(&mut self, to_prev: Vec<u8>, to_next: Vec<u8>) -> [Vec<u8>; 2] {
+        let p = self.party.as_mut().expect("swap needs a networked operator");
+        let (prev, next) = ((p.me + 2) % 3, (p.me + 1) % 3);
+        p.net.send(prev, to_prev);
+        p.net.send(next, to_next);
+        [p.net.recv(prev), p.net.recv(next)]
+    }
+
+    /// `n` words derived from PRF key `k` (which this process must hold)
+    /// and `label`, separate from the circuit's randomness: for the gate
+    /// proofs ([`super::dzk`]).
+    pub(crate) fn derive(&self, k: usize, label: &[u8], n: usize) -> Vec<u64> {
+        let mut out = Vec::with_capacity(n);
+        let mut block = 0u64;
+        while out.len() < n {
+            let mut h = Sha256::new();
+            h.update(b"HUS-MPC-DERIVE");
+            h.update(self.keys[k]);
+            h.update((label.len() as u64).to_le_bytes());
+            h.update(label);
+            h.update(block.to_le_bytes());
+            for c in h.finalize().chunks_exact(8) {
+                if out.len() < n {
+                    out.push(u64::from_le_bytes(c.try_into().unwrap()));
+                }
+            }
+            block += 1;
+        }
+        out
     }
 
     /// Send `data` to both other operators; their two messages, previous then next.
@@ -454,7 +500,7 @@ impl Engine {
         self.sent_bits += 3 * x.lanes as u64;
         let out = Bits { lanes: x.lanes, parts: z };
         if let Some(log) = self.log.as_mut() {
-            log.push((x.clone(), y.clone(), out.clone()));
+            log.push((x.clone(), y.clone(), out.clone(), Bits { lanes: x.lanes, parts: r }));
         }
         out
     }
@@ -485,7 +531,10 @@ impl Engine {
         self.sent_bits += 3 * x.lanes as u64;
         let out = Bits { lanes: x.lanes, parts };
         if let Some(log) = self.log.as_mut() {
-            log.push((x.clone(), y.clone(), out.clone()));
+            let mut r: [Vec<u64>; 3] = [alloc::vec![0; w], alloc::vec![0; w], alloc::vec![0; w]];
+            r[me] = ri;
+            r[j] = rj;
+            log.push((x.clone(), y.clone(), out.clone(), Bits { lanes: x.lanes, parts: r }));
         }
         out
     }

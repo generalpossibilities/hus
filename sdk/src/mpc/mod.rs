@@ -39,7 +39,9 @@
 pub mod arith;
 pub mod cipher;
 pub mod custody;
+pub mod dzk;
 pub mod fusion;
+pub mod gf64;
 pub mod iris;
 pub mod job;
 pub mod malicious;

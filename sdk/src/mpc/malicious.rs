@@ -278,11 +278,15 @@ pub fn verify_macs(e: &mut Engine, macs: &mut Macs, coin: [u8; 32]) -> Result<()
     Ok(())
 }
 
+/// Verify every AND gate with the distributed zero-knowledge proofs of
+/// [`super::dzk`] (the checked triples of [`verify`] remain for comparison),
+/// then open with every share checked.
+///
 /// Verify, then open: the only safe way to open a result computed with a
 /// recording engine. A tampered result is never opened.
 pub fn verify_then_open(e: &mut Engine, coin: [u8; 32], result: &Bits) -> Result<Vec<bool>, Abort> {
-    verify(e, coin)?;
-    Ok(result.reveal(e))
+    super::dzk::verify_gates(e, coin)?;
+    super::dzk::open_checked(e, result)
 }
 
 /// Check every AND gate recorded in `e.log` (and clear the log). The
