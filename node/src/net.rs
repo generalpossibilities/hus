@@ -60,7 +60,8 @@ fn read_frame(s: &mut TcpStream) -> std::io::Result<Vec<u8>> {
 }
 
 struct Link {
-    tx: Sender<Vec<u8>>,
+    tx: Option<Sender<Vec<u8>>>,
+    writer: Option<thread::JoinHandle<()>>,
     reader: TcpStream,
     open: ChaCha20Poly1305,
     received: u64,
@@ -75,7 +76,8 @@ pub struct TcpNet {
 impl Net for TcpNet {
     fn send(&mut self, to: usize, data: Vec<u8>) {
         self.sent.fetch_add(data.len() as u64 + 20, Ordering::Relaxed);
-        self.links[to].as_ref().expect("no link to that operator").tx.send(data).expect("link writer gone");
+        let l = self.links[to].as_ref().expect("no link to that operator");
+        l.tx.as_ref().expect("link closed").send(data).expect("link writer gone");
     }
 
     fn recv(&mut self, from: usize) -> Vec<u8> {
@@ -85,6 +87,19 @@ impl Net for TcpNet {
         let plain = l.open.decrypt(&nonce(l.received), frame.as_ref()).expect("a frame failed authentication: link tampered with");
         l.received += 1;
         plain
+    }
+}
+
+impl Drop for TcpNet {
+    /// Every queued message reaches its operator before this one goes away:
+    /// close each writer's queue and wait for it to drain.
+    fn drop(&mut self) {
+        for l in self.links.iter_mut().flatten() {
+            l.tx.take();
+            if let Some(h) = l.writer.take() {
+                h.join().ok();
+            }
+        }
     }
 }
 
@@ -113,7 +128,7 @@ fn link(stream: TcpStream, seal: ChaCha20Poly1305, open: ChaCha20Poly1305) -> Li
     stream.set_nodelay(true).ok();
     let mut writer = stream.try_clone().expect("clone stream");
     let (tx, rx) = channel::<Vec<u8>>();
-    thread::spawn(move || {
+    let handle = thread::spawn(move || {
         let mut sent = 0u64;
         for msg in rx {
             let frame = seal.encrypt(&nonce(sent), msg.as_ref()).expect("encrypt");
@@ -122,8 +137,9 @@ fn link(stream: TcpStream, seal: ChaCha20Poly1305, open: ChaCha20Poly1305) -> Li
                 return;
             }
         }
+        writer.flush().ok();
     });
-    Link { tx, reader: stream, open, received: 0 }
+    Link { tx: Some(tx), writer: Some(handle), reader: stream, open, received: 0 }
 }
 
 /// Connect to the other two members of `job` and authenticate them.

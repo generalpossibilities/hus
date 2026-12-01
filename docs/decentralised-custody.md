@@ -360,11 +360,15 @@ Each step is a measurable prototype on the existing servers.
    processes, each holding only its own shares, over SIGMA-authenticated
    ChaCha20-Poly1305 links. The DKG, and matches of on-chain-format records
    (stored vs returning: same; behind lenses: same; stranger: not), run with
-   every AND gate verified. Each match took about 43 s on one laptop:
-   23.5 M ANDs, 283 rounds, 9.5 MB per operator. Still to do: reading the
-   committee and records from the contracts, keeping stored shares between
-   jobs, the enrolment signature, and a run across node1 and node2 (needs a
-   WireGuard-only firewall rule on node2).
+   every AND gate verified. **Across node1 and node2** over WireGuard (each
+   key and share on its own server):
+   - the DKG took 2.4 s;
+   - with 2 fingers, returning / lenses / stranger came out same / same /
+     not in about 33 s, with 9.5 MB per operator;
+   - with 4 fingers, about 2 minutes, 77 M ANDs and 31 MB per operator.
+
+   Still to do: reading the committee and records from the contracts,
+   keeping stored shares between jobs, the enrolment signature, and speed.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

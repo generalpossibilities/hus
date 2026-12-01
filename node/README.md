@@ -61,6 +61,23 @@ one candidate, with verification included.
 The time is CPU on one laptop running all three operators. The network part
 is small at localhost latency.
 
+## Results: across node1 and node2 (2026-12-01)
+
+Operators 0 and 1 ran on node1 (nice 15, under the miners), operator 2 on
+node2. Links went over WireGuard (`10.88.0.1` to `10.88.0.2:9102`, the only
+port opened, for node1 only). Each operator generated its key on its own
+server; secret shares never left their server.
+
+| Run | Result, all three operators | Time | AND gates | Rounds | Sent per operator |
+|---|---|---|---|---|---|
+| `dkg` | same public key (`be30ffd4…`) | 2.4 s | 89 K | 7 | 15 KB |
+| 2 fingers: returning / lenses / stranger | same / same / not | 32–35 s | 23.5 M | 283 | 9.5 MB |
+| 4 fingers: returning / stranger | same / not | 115–121 s | 77.3 M | 286 | 31 MB |
+
+The first cross-server run found a bug: an operator that finished first
+exited before its writer thread sent the last message, and operator 2 then
+saw the link close. Links now drain their queues before the process exits.
+
 ## Not yet
 
 - **Reading the committee and records from the contracts** (node registry,
@@ -69,5 +86,6 @@ is small at localhost latency.
   candidates: today each job decrypts both records.
 - **Collecting the threshold signature on an enrolment** and submitting it
   through a forwarder.
-- **A run across node1 and node2**, which needs a firewall rule on node2 for
-  the WireGuard address (see below).
+- **Speed:** most of the time is CPU in this unoptimised prototype
+  (bit-by-bit gathers, bit-sliced work with no SIMD). Worldcoin's iris-mpc
+  runs a comparable workload on GPUs.
