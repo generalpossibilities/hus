@@ -6,20 +6,33 @@
 //! njd-node dkg       <committee.json> <me> <key.json> <out dir>      → pk.bin (all), share-<me>.bin (secret)
 //! njd-node seal-demo <pk.bin> <out dir> [fingers]                     → synthetic records, as a phone makes them
 //! njd-node match     <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
-//! njd-node seal-store <pk.bin> <out dir> [fingers]                    → record-store records: identity ‖ record
-//! njd-node enroll    <committee.json> <me> <key.json> <share.bin> <chain.json> <slot> [fingers]
+//! njd-node seal-store <pk.bin> <out dir> [fingers]                    → enrolment records: identity ‖ record
+//! njd-node put       <store dir> <chain.json> <record>                 → file a record (as a phone's upload does); its commitment
+//! njd-node audit     <store dir> <chain.json>                          → is every enrolled record here and intact?
+//! njd-node enroll    <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <commitment> [fingers]
 //! ```
 //!
-//! `enroll` is the committee's job for one record-store slot: read the slot
-//! and every enrolled record from the chain, match against each (verified),
-//! and if no one matches, sign the registry enrolment; operator 0 submits it
-//! with the signatures of operators 0 and 1.
+//! `enroll` is the committee's job for one new record, named by its
+//! commitment:
+//! 1. read the registry's enrolments (identity, record commitment) and next
+//!    index from the chain;
+//! 2. sync records: the operators swap bitmaps of what they lack, and the
+//!    lowest-indexed holder of each missing record sends it; every record
+//!    received is checked against its commitment. If any enrolled record
+//!    can't be found, the job stops: skipping it would let a duplicate in;
+//! 3. match the new record against every enrolled one (verified);
+//! 4. if no one matches, every operator signs the registry enrolment, and
+//!    operator 0 submits it with the signatures of operators 0 and 1.
+//!
+//! Records live in each node's store ([`store`]); the chain holds only the
+//! registry, whose commitments are the records' fingerprints.
 //!
 //! `committee.json`: `{"job": "...", "members": [{"index": 0, "addr": "host:port", "key": "<Ed25519 hex>"}, ...]}`
 //! (in a deployment, the node registry's current committee).
 
 mod chain;
 mod net;
+mod store;
 
 use std::fs;
 use std::path::Path;
@@ -259,72 +272,121 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(json!({"records": people.iter().map(|p| p.0).collect::<Vec<_>>(), "record_bytes": sizes, "fingers": lay.fingers}))
         }
+        Some("put") => {
+            let [dir, ch, file] = [1, 2, 3].map(|i| args.get(i).cloned().unwrap_or_default());
+            let ch = chain::Chain::open(&ch)?;
+            let st = store::Store::open(Path::new(&dir), chain::address_bytes(&ch.registry)?)?;
+            let c = st.put(&fs::read(&file).map_err(die)?)?;
+            Ok(json!({"commitment": hex::encode(c)}))
+        }
+        Some("audit") => {
+            let [dir, ch] = [1, 2].map(|i| args.get(i).cloned().unwrap_or_default());
+            let ch = chain::Chain::open(&ch)?;
+            let st = store::Store::open(Path::new(&dir), chain::address_bytes(&ch.registry)?)?;
+            let (_, enrolled) = ch.registry_enrolments()?;
+            let missing: Vec<String> = enrolled.iter().filter(|(_, c)| st.get(c).is_none()).map(|(_, c)| hex::encode(c)).collect();
+            Ok(json!({"enrolled": enrolled.len(), "held": enrolled.len() - missing.len(), "missing": missing}))
+        }
         Some("enroll") => {
-            if args.len() < 7 {
-                return Err("enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <slot> [fingers]".into());
+            if args.len() < 8 {
+                return Err("enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <commitment> [fingers]".into());
             }
             let (c, me) = (committee(&args[1])?, args[2].parse::<usize>().map_err(die)?);
             let key = signing_key(&args[3])?;
             let sk = share_from(me, &fs::read(&args[4]).map_err(die)?)?;
             let ch = chain::Chain::open(&args[5])?;
-            let slot = args[6].parse::<usize>().map_err(die)?;
-            let lay = layout(args.get(7))?;
+            let registry = chain::address_bytes(&ch.registry)?;
+            let st = store::Store::open(Path::new(&args[6]), registry)?;
+            let new_c = hex32(&json!(args[7]))?;
+            let lay = layout(args.get(8))?;
             let t = Instant::now();
 
-            // Read the chain: the new record, the enrolled ones, the next index.
-            let registry = chain::address_bytes(&ch.registry)?;
-            let slots = ch.store_slots()?;
-            let new = slots.get(slot).ok_or("no such record-store slot")?;
-            if chain::record_commitment(&registry, &new.record) != new.commitment {
-                return Err("the store's commitment doesn't match its record".into());
-            }
+            // 1. The chain: who is enrolled, and the next index.
             let (index, enrolled) = ch.registry_enrolments()?;
-            let identity: [u8; 32] = new.record[..32].try_into().unwrap();
-            if enrolled.iter().any(|(id, _)| *id == identity) {
-                return Ok(json!({"operator": me, "slot": slot, "outcome": "already enrolled"}));
+            if enrolled.iter().any(|(_, rc)| *rc == new_c) {
+                return Ok(json!({"operator": me, "outcome": "already enrolled"}));
             }
-            let parse = |s: &chain::StoreSlot| Record::from_bytes(&s.record[32..]).ok_or_else(|| "bad record".to_string());
-            let new_rec = parse(new)?;
-            let candidates: Vec<(usize, Record)> = slots
-                .iter()
-                .enumerate()
-                .filter(|(j, s)| *j != slot && !s.revoked && enrolled.iter().any(|(_, rc)| *rc == s.commitment))
-                .map(|(j, s)| parse(s).map(|r| (j, r)))
-                .collect::<Res<_>>()?;
+            // Record 0 is the new one, then the enrolled ones in order.
+            let needed: Vec<[u8; 32]> = std::iter::once(new_c).chain(enrolled.iter().map(|(_, rc)| *rc)).collect();
 
+            // 2. Sync records.
             let (mut e, sent) = join(&c, me, &key)?;
+            let mine: Vec<bool> = needed.iter().map(|rc| st.get(rc).is_none()).collect();
+            let [bp, bn] = e.broadcast(store::bitmap(&mine));
+            let (prev, next) = ((me + 2) % 3, (me + 1) % 3);
+            let mut lacks: [Vec<bool>; 3] = Default::default();
+            lacks[me] = mine.clone();
+            lacks[prev] = store::from_bitmap(&bp, needed.len())?;
+            lacks[next] = store::from_bitmap(&bn, needed.len())?;
+            let sends = match store::plan(&lacks) {
+                Ok(s) => s,
+                Err(0) => return Ok(json!({"operator": me, "outcome": "no operator holds the new record"})),
+                Err(k) => {
+                    return Ok(json!({"operator": me, "outcome": "stopped: an enrolled record is lost",
+                        "record": hex::encode(needed[k]), "registry_index": k - 1}))
+                }
+            };
+            let items: Vec<(usize, Vec<u8>)> = sends[me].iter().map(|&k| (k, st.get(&needed[k]).unwrap())).collect();
+            let [rp, rn] = e.broadcast(store::pack_records(&items));
+            let mut received = 0;
+            for (from, msg) in [(prev, rp), (next, rn)] {
+                for (k, r) in store::unpack_records(&msg)? {
+                    if !sends[from].contains(&k) {
+                        return Err(format!("operator {from} sent a record it wasn't due to send"));
+                    }
+                    if mine[k] {
+                        st.put_expected(&needed[k], &r).map_err(|e| format!("operator {from}: {e}"))?;
+                        received += 1;
+                    }
+                }
+            }
+            if let Some(k) = (0..needed.len()).find(|&k| st.get(&needed[k]).is_none()) {
+                return Ok(json!({"operator": me, "outcome": "stopped: a record wasn't delivered", "record": hex::encode(needed[k])}));
+            }
+
+            // 3. Match against everyone enrolled.
+            let load = |rc: &[u8; 32]| -> Res<(Vec<u8>, Record)> {
+                let r = st.get(rc).ok_or("record vanished")?;
+                let rec = Record::from_bytes(r.get(32..).ok_or("short record")?).ok_or("bad record")?;
+                Ok((r, rec))
+            };
+            let (new_raw, new_rec) = load(&new_c)?;
+            let identity: [u8; 32] = new_raw[..32].try_into().unwrap();
+            if enrolled.iter().any(|(id, _)| *id == identity) {
+                return Ok(json!({"operator": me, "outcome": "identity already enrolled"}));
+            }
             let base = coin(&mut e)?;
             let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
             let cipher = LowMc::prototype(25);
-            let mut compared = Vec::new();
-            for (k, (j, stored)) in candidates.iter().enumerate() {
+            for (k, (_, rc)) in enrolled.iter().enumerate() {
+                let (_, stored) = load(rc)?;
                 let coin_k: [u8; 32] = Sha256::digest([base.as_slice(), &(k as u64).to_le_bytes()].concat()).into();
-                match match_records(&mut e, &sk, &cipher, &lay, stored, &new_rec, th, coin_k) {
+                match match_records(&mut e, &sk, &cipher, &lay, &stored, &new_rec, th, coin_k) {
                     Ok((true, _)) => {
-                        return Ok(json!({"operator": me, "slot": slot, "outcome": "refused: already registered", "matched_slot": j,
-                            "compared": compared.len() + 1, "seconds": t.elapsed().as_secs_f64()}));
+                        return Ok(json!({"operator": me, "outcome": "refused: already registered", "matched_index": k,
+                            "compared": k + 1, "records_received": received, "seconds": t.elapsed().as_secs_f64()}));
                     }
-                    Ok((false, _)) => compared.push(*j),
-                    Err(abort) => return Ok(json!({"operator": me, "slot": slot, "outcome": format!("aborted: {abort:?}")})),
+                    Ok((false, _)) => {}
+                    Err(abort) => return Ok(json!({"operator": me, "outcome": format!("aborted: {abort:?}")})),
                 }
             }
 
-            // New to this registry: every operator signs; operator 0 submits.
-            let msg = chain::enroll_message(&registry, index, &identity, &new.commitment);
+            // 4. New to this registry: every operator signs; operator 0 submits.
+            let msg = chain::enroll_message(&registry, index, &identity, &new_c);
             let mine = ed25519_dalek::Signer::sign(&key, &msg).to_bytes();
-            let [prev, next] = e.broadcast(mine.to_vec());
-            let mut sigs: Vec<(usize, Vec<u8>)> = vec![(me, mine.to_vec()), ((me + 2) % 3, prev), ((me + 1) % 3, next)];
+            let [sp, sn] = e.broadcast(mine.to_vec());
+            let mut sigs: Vec<(usize, Vec<u8>)> = vec![(me, mine.to_vec()), (prev, sp), (next, sn)];
             sigs.sort();
             for (i, s) in &sigs {
                 let sig = ed25519_dalek::Signature::from_slice(s).map_err(die)?;
                 c.members[*i].key.verify_strict(&msg, &sig).map_err(|_| format!("operator {i} sent a bad signature"))?;
             }
-            let mut result = json!({"operator": me, "slot": slot, "outcome": "new: signed", "index": index,
-                "compared": compared.len(), "seconds": t.elapsed().as_secs_f64(),
+            let mut result = json!({"operator": me, "outcome": "new: signed", "index": index,
+                "compared": enrolled.len(), "records_received": received, "seconds": t.elapsed().as_secs_f64(),
                 "bytes_sent": sent.load(std::sync::atomic::Ordering::Relaxed)});
             if me == 0 {
                 let mut body = identity.to_vec();
-                body.extend_from_slice(&new.commitment);
+                body.extend_from_slice(&new_c);
                 body.push(2);
                 for (i, s) in sigs.iter().take(2) {
                     body.push(*i as u8);
@@ -332,13 +394,13 @@ fn run(args: &[String]) -> Res<Value> {
                 }
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
                 let r = ch.submit_enroll(&body, now)?;
-                result["submitted"] = json!(r.get("status").cloned().unwrap_or(r.get("error").cloned().unwrap_or_default()));
+                result["submitted"] = json!(r.get("status").cloned().unwrap_or_default());
                 let (after, _) = ch.registry_enrolments()?;
                 result["registry_count_after"] = json!(after);
             }
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | put | audit | enroll (see the source header)".into()),
     }
 }
 

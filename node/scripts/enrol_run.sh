@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Runs on node1 as ubuntu. Three operators on node1 (the stand is local), nice 15.
+# Runs on node1 as ubuntu: three operators on node1 (the stand is local),
+# nice 15, each with its own record store (store-0, store-1, store-2).
+#
+# Records go to operator 0's store only, as a phone's upload reaches one
+# node; the job's sync brings the others up to date. Then two drills:
+#   heal: operator 2 loses a record; the next job restores it.
+#   loss: every operator loses an enrolled record; enrolment stops.
 set -euo pipefail
 cd ~/njd-enrol-demo
 SDK=~/.local/share/avm-sdk/current
@@ -9,19 +15,34 @@ cp ~/njd-node-demo/key0.json ~/njd-node-demo/key1.json . 2>/dev/null || true
 python3 - <<'PY'
 import json
 keys=[json.load(open(f"key{i}.json"))["public"] for i in range(3)]
-json.dump({"job":"node1-enrol-demo-1","members":[{"index":i,"addr":f"127.0.0.1:{9200+i}","key":keys[i]} for i in range(3)]},open("committee.json","w"),indent=1)
+json.dump({"job":"node1-enrol-demo-2","members":[{"index":i,"addr":f"127.0.0.1:{9200+i}","key":keys[i]} for i in range(3)]},open("committee.json","w"),indent=1)
 PY
 for i in 0 1 2; do $N dkg committee.json $i key$i.json out > dkg$i.log 2>&1 & done; wait
 echo "dkg: $(cut -c1-140 dkg0.log)"
 $N seal-store out/pk.bin recs 4 | tee seal.log
-LEN=$(python3 -c "import json;print(json.load(open('seal.log'))['record_bytes'])")
-rm -rf chain
-python3 enrol_demo.py setup --sdk $SDK --registry ~/hus-066/registry/contract/target/avm \
-  --store ~/hus-store-066/record-store/contract/target/avm --committee committee.json --record-len $LEN --out chain
-slot=0
+rm -rf chain store-0 store-1 store-2
+python3 enrol_demo.py setup --sdk $SDK --registry ~/hus-066/registry/contract/target/avm --committee committee.json --out chain
+
+put() { ./njd-node put store-0 chain/chain.json recs/$1.store | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
+enroll() {  # enroll <label> <commitment>
+  for i in 0 1 2; do $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i $2 4 > enrol-$1-$i.log 2>&1 & done; wait
+  echo "== $1"; cat enrol-$1-0.log; cut -c1-200 enrol-$1-1.log enrol-$1-2.log
+}
+audit() { for i in 0 1 2; do echo "audit store-$i: $(./njd-node audit store-$i chain/chain.json)"; done; }
+
+declare -A C
 for name in stored returning lenses stranger; do
-  python3 enrol_demo.py append --chain chain/chain.json --file recs/$name.store
-  for i in 0 1 2; do $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json $slot 4 > enrol-$name-$i.log 2>&1 & done; wait
-  echo "== slot $slot ($name)"; cat enrol-$name-0.log; cut -c1-160 enrol-$name-1.log enrol-$name-2.log
-  slot=$((slot + 1))
+  C[$name]=$(put $name)
+  enroll $name ${C[$name]}
 done
+audit
+
+echo "-- heal: operator 2 loses the stored record"
+rm store-2/${C[stored]}.rec
+audit | tail -1
+enroll heal-returning ${C[returning]}
+audit | tail -1
+
+echo "-- loss: every operator loses the stored record"
+rm store-0/${C[stored]}.rec store-1/${C[stored]}.rec store-2/${C[stored]}.rec
+enroll loss-returning ${C[returning]}

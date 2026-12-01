@@ -19,8 +19,10 @@ njd-node keygen <key.json>                                   Ed25519 node key (f
 njd-node dkg <committee.json> <me> <key.json> <out>          the registry key, generated on shares
 njd-node seal-demo <pk.bin> <out> [fingers]                  synthetic records, as a phone makes them
 njd-node match <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
-njd-node seal-store <pk.bin> <out> [fingers]                 record-store records: identity ‖ record
-njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <slot> [fingers]
+njd-node seal-store <pk.bin> <out> [fingers]                 enrolment records: identity ‖ record
+njd-node put <store dir> <chain.json> <record>               file a record (an upload); prints its commitment
+njd-node audit <store dir> <chain.json>                      is every enrolled record held and intact?
+njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <commitment> [fingers]
 ```
 
 `committee.json` lists the three members:
@@ -47,20 +49,40 @@ In a deployment this list is the node registry's current committee.
      on shares;
    - every AND gate is verified;
    - only then is the "same person" bit opened.
-5. **`enroll`:** the committee's job for one record-store slot.
-   - Each operator reads the chain itself: the slot, every enrolled record
-     (the store's records whose commitment the registry holds) and the
-     registry's next index. It checks the slot's commitment,
-     `SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)`, against the record.
+5. **`enroll`:** the committee's job for one new record, named by its
+   commitment.
+   - Each operator reads the HUS registry itself: the enrolled
+     (identity, record commitment) pairs and the next index. The chain
+     holds nothing else for HUS; the records live in each node's store.
+   - **Sync:** the operators swap bitmaps of the records they lack, and the
+     lowest-indexed holder of each sends it. Every record received is
+     checked against its commitment
+     (`SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)`).
+   - **If an enrolled record is on no operator, the job stops.** Skipping
+     it would let that person enrol again.
    - The new record is matched against each enrolled one, as in `match`.
-     The coin for candidate `k` is `SHA-256(coin ‖ k)`.
-   - On any match, the job stops with `refused: already registered`. Nothing
-     is signed or written, and only the operators learn which slot matched.
+     The coin for candidate `k` is `SHA-256(coin ‖ k)`. On any match the
+     job stops with `refused: already registered`; nothing is signed or
+     written.
    - Otherwise every operator signs the registry's enrolment message
-     (`HUS-REGISTRY-v1/enroll ‖ registry ‖ index ‖ identity ‖ commitment`).
-     The operators exchange signatures and check all three. Operator 0
-     submits the identity, the commitment and two signatures, and the
-     registry checks them against its committee keys at threshold 2 of 3.
+     (`HUS-REGISTRY-v1/enroll ‖ registry ‖ index ‖ identity ‖ commitment`),
+     and the operators exchange and check all three signatures. Operator 0
+     submits two of them, and the registry checks them at 2 of 3. The
+     signature names the index, so of two concurrent enrolments only one
+     can land.
+
+## The record store
+
+`src/store.rs` holds the encrypted records in a directory, one file per
+record named by its commitment, written whole and renamed into place. A
+record that doesn't match its commitment reads as missing, and a received
+one is refused. The records are encrypted to a key no one holds, so the
+directory can be backed up anywhere. `audit` checks that every enrolled
+record is held and intact.
+
+Uploads come from agent stations or the forwarder, not straight from
+phones: a node would otherwise see the phone's IP address and timing. See
+section 3 of the custody design.
 
 ## Results: three processes on one machine (localhost)
 
@@ -94,30 +116,33 @@ The first cross-server run found a bug: an operator that finished first
 exited before its writer thread sent the last message, and operator 2 then
 saw the link close. Links now drain their queues before the process exits.
 
-## Results: enrolment on chain (node1, 2026-12-01)
+## Results: enrolment with records on the nodes (node1, 2026-12-01)
 
-All three operators ran on node1 (nice 15) against a local AVM stand on
-SDK 0.6.6. The stand held:
+All three operators ran on node1 (nice 15). Each had its own record store,
+and a local AVM stand on SDK 0.6.6 held only the HUS registry (scope 77,
+the three keys at threshold 2 of 3). `scripts/enrol_run.sh` runs it all.
+Each record was uploaded to operator 0's store only. Templates have both
+irises and 4 fingers; records are 8,684 bytes.
 
-- a HUS registry (scope 77);
-- a record store, both with the three operators' keys at threshold 2 of 3.
+| Job | Outcome, all three operators | Received by operators 1 and 2 | Registry count | Time |
+|---|---|---|---|---|
+| stored | `new: signed`, submitted | 1 record each | 1 | 3.0 s |
+| returning (same person) | `refused: already registered` (index 0) | 1 each | 1 | 5.1 s |
+| behind patterned lenses | `refused: already registered` (index 0) | 1 each | 1 | 6.4 s |
+| stranger | `new: signed`, submitted | 1 each | 2 | 7.9 s |
 
-`scripts/enrol_run.sh` runs the whole demo: the DKG, sealing, setup, and
-an append and an `enroll` job per record. `scripts/enrol_demo.py` deploys
-the two contracts, and `append` posts each record as a phone would.
-`cargo test -p njd-node` checks the node's reading of both contracts' state,
-and its enrolment message, against the contracts' own cores. Templates have both irises and 4 fingers; records
-are 8,684 bytes.
+`audit` then showed every store holding both enrolled records.
 
-| Slot | Record | Outcome, all three operators | Registry count | Time | Sent per operator |
-|---|---|---|---|---|---|
-| 0 | stored | `new: signed`, submitted | 1 | 4.2 s | 428 B |
-| 1 | returning (same person) | `refused: already registered` (slot 0) | 1 | 60 s | |
-| 2 | behind patterned lenses | `refused: already registered` (slot 0) | 1 | 59 s | |
-| 3 | stranger | `new: signed`, submitted | 2 | 59 s | 31 MB |
+**Drills:**
 
-Slot 0 had no enrolled record to compare with, so its job was only the
-signing.
+- **Heal:** operator 2's copy of the stored record was deleted, and
+  `audit` showed it missing. The next job refused "returning" as before,
+  with operator 2 receiving the record from operator 0. `audit` then showed
+  2 of 2 held.
+- **Loss:** the stored record was deleted from all three stores. The next
+  job stopped on every operator with
+  `stopped: an enrolled record is lost`, naming the record and its registry
+  index. Nothing was signed.
 
 The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
@@ -159,9 +184,15 @@ gates of each phase.
   from the node registry rather than `committee.json`, and submission
   through a forwarder, since external calls on AVM must be signed by the
   account's owner. Today it's the local stand only.
-- **Stored records' shares kept between jobs**, and screening many
-  candidates at once: today each comparison decrypts both records, so a
-  job's time grows with each enrolled record.
+- **Matching that scales:** each enrolment is compared with every enrolled
+  person, at about 31 MB per operator per comparison. Most of the matching
+  is dot products, which cost one ring element each with arithmetic
+  shares instead of one bit per AND gate. That's the next step.
+- **Uploads:** an upload endpoint on the agent station or gateway, a time
+  limit for records never enrolled, and deleting revoked records. Records
+  go straight into a store directory for now.
+- **Sync traffic:** a record goes to both peers even when only one lacks
+  it.
 - **Cheaper verification:** checking the gates with triples needs three
   triples per AND and about 13× the traffic. Distributed zero-knowledge
   proofs (Boneh et al. 2019) check them all with traffic that grows only

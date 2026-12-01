@@ -1,12 +1,13 @@
 # Decentralised custody, and the NotJustDex node
 
-**Status:** design, not built. **Date:** 2026-11-28.
+**Status:** steps 1–5 built, step 6 in progress (section 10). **Date:** 2026-11-28, updated 2026-12-01.
 
 HUS today has three fixed matching operators. Any two of them could rebuild
 a template, and each keeps its shares in its own database. This document
 replaces that with:
 
-- **Records stored on Acki Nacki**, encrypted.
+- **Records stored on the NotJustDex nodes**, encrypted, with their
+  fingerprints and every decision on Acki Nacki (section 3).
 - **A threshold key that no one holds.** Each registry gets a key generated
   jointly by many nodes; it exists only as shares.
 - **A large, rotating committee of staked nodes** that anyone can join. It
@@ -29,9 +30,9 @@ app's registry. Every choice below is tested against it.
 
 | Party | Holds | Does |
 |---|---|---|
-| Phone (attested HUS app) | the person's secret, their own template | scans, encrypts the record, posts it on chain, proves membership |
+| Phone (attested HUS app) | the person's secret, their own template | scans, encrypts the record, hands it to the agent station or forwarder for the nodes, proves membership |
 | Registry contract (AVM, one per app) | tree of identity commitments, nullifiers, policy | accepts enrolments signed by the committee, verifies sign-up proofs |
-| Record store contracts (AVM, per registry) | encrypted records, record commitments | append-only storage, sharded over accounts |
+| Node record stores (NotJustDex nodes) | encrypted records, filed by commitment | storage, sync between operators, backups (section 3) |
 | Node registry contract (AVM, one) | stakes, duties, epochs, committees | admission, committee selection, rewards, slashing |
 | HUS custody committee (NotJustDex nodes, per epoch) | key shares; working shares of records | matching in MPC, threshold signatures, key hand-over |
 | Apps | their registry's address and policy | pay fees; count accounts that can prove membership |
@@ -47,8 +48,7 @@ by a committee that serves both.
 
 - **Generation.** The first committee runs a distributed key generation
   (DKG). Each node ends up with a share; the full secret key is never
-  computed anywhere. Only the public key is published, in the registry's
-  record store.
+  computed anywhere. Only the public key is published, in the registry.
 - **Use.** Decrypting needs `t` of the `n` shares (for example 2/3). It
   always decrypts *into secret shares* for the MPC, never into plaintext
   (section 4).
@@ -60,8 +60,8 @@ by a committee that serves both.
   generated. Every record's small encapsulated key is re-encapsulated under
   it, inside the MPC. The bulk ciphertexts stay as they are.
 - **Retirement.** When an app shuts its registry down, the last committee
-  destroys its shares. The records on chain become permanently unreadable
-  (crypto-shredding).
+  destroys its shares. The records, on the nodes and in every backup,
+  become permanently unreadable (crypto-shredding).
 - **Post-quantum from the start: Saber** (module learning with rounding,
   FireSaber parameters; `sdk/src/lattice/saber.rs`, `sdk/src/mpc/custody.rs`).
   Threshold ElGamal was the first idea, but decrypting an ElGamal capsule
@@ -86,39 +86,107 @@ by a committee that serves both.
   shares). A thief then needs both the threshold and the hardware. Enclaves
   are never the only protection: attacks on them have a history.
 
-## 3. Records on chain
+## 3. Records on the nodes, fingerprints on chain
 
-The phone builds the record as today: the template, a fixed-length 9,216
-bytes plus about 15 KiB of MCC cylinders in template version 3. Then:
+The phone builds the record as before. The template is a fixed-length
+9,216 bytes, plus about 15 KiB of MCC cylinders in template version 3.
 
 ```text
 k            ← random 256-bit key
 body         = Enc_k(template)                      symmetric, MPC-friendly (section 4)
 capsule      = Saber.Enc(registry public key, k)               1,472 bytes
-record       = scheme ‖ capsule ‖ body
+record       = identity ‖ capsule ‖ nonce ‖ body
 commitment   = SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)
 ```
 
-- The phone posts `record` to the registry's record store and gets a slot
-  number. On AVM only an account's owner key may send it external messages,
-  so the phone posts through an internal message: from its own app account
-  (NotJustDex accounts can `send`), or through a forwarder that relays it
-  without changing it. The enrolment challenge binds the commitment as today, so a
-  committee can't match one record and enrol another.
-- **Nobody connects to a node.** The committee reads records from the chain.
-  The phone never opens a connection to a node, so no node sees its IP
-  address or timing. This matters once the same nodes also store NJD
-  content (section 9).
-- **Sharding.** An AVM account holds at most 4 MiB (SDK 0.6.6), about 160
-  records. A registry's store is a family of accounts at derived addresses,
-  filled in order.
-- **Cost.** About 25 KiB per person: 25 GB for a million people. The
-  storage price on Acki Nacki must be measured on the stand before deciding
-  between full on-chain bodies and on-chain capsules and commitments only,
-  with bodies on NJD storage (section 9).
-- **Revocation** marks a slot excluded; the ciphertext stays. Per-person
-  erasure isn't possible on chain. Only a whole registry can be shredded
-  (section 2).
+**What is on chain.** Only what everyone must agree on:
+
+- the HUS registry's entry for each enrolment: the identity commitment and
+  the record commitment, 65 bytes;
+- the next index, which the committee's signature covers;
+- the committee keys and the sign-up nullifiers;
+- the node registry: stakes, committees and slashing.
+
+The record commitment is the record's fingerprint. The full 8.7 KB record
+is not on chain: at a million people, records would be 8.7 GB of storage
+rent (about 5,900 record-store shards). Entries are 65 MB.
+
+**What is on the nodes.** The encrypted records (`node/src/store.rs`), each
+filed under its commitment and checked against it whenever it is read or
+received:
+
+- **No node can swap a record or make one up.** A record that doesn't
+  hash to a registry entry is refused.
+- **Holding a record reveals nothing.** It is encrypted to a key no one
+  holds, so a node storing it learns no more than a chain validator would.
+  Records must stay encrypted at rest: nodes never keep decrypted shares of
+  templates on disk, since two colluding nodes could combine them.
+
+**The enrolment job** (`njd-node enroll`, section 10 step 6):
+
+1. Each operator reads the registry's entries and next index from the chain
+   itself.
+2. **Sync.** The operators swap bitmaps of the records they lack. The
+   lowest-indexed holder of each missing record sends it, and the receiver
+   checks it against its commitment. The new record usually reaches one
+   node first and gets to the others this way, and a node that lost
+   records gets them back.
+3. **The rule: compared against everyone, or not at all.** If an enrolled
+   record can't be found on any operator, the job stops. Skipping it would
+   let that person enrol again. The committee signs the next index, which
+   fixes the set it compared against.
+4. Matching on shares, then signatures, as before. Two concurrent
+   enrolments can't both pass: each signature names the next index, and
+   the registry accepts only the current one. The loser is re-run against
+   the new set.
+
+**Uploads don't come straight from phones.** A node that received a phone's
+upload would see its IP address and timing next to an app and a commitment.
+So uploads come from the agent's enrolment station, which already holds the
+USB scanners, or through the forwarder and gateway. Nodes see only those.
+
+**Spam.** Free storage invites junk, but only enrolled records are ever
+compared, so junk costs disk, not matching. Nodes drop uploads that aren't
+enrolled within a time limit and can require an agent station's signature
+on uploads.
+
+**Keeping records safe.** The records are encrypted, so copies are safe
+anywhere:
+
+- each node backs up its store (`njd-node audit` checks every enrolled
+  record is held and intact);
+- every committee member holds every enrolled record;
+- an off-site or public copy (IPFS, Arweave) costs nothing in privacy;
+- step 7 replaces full copies with erasure coding and storage proofs
+  across all nodes.
+
+Losing a record isn't a privacy failure, but it blocks enrolment until it
+is restored. That is safer than letting a duplicate through.
+
+**Deletion becomes possible.** When the committee revokes an enrolment, its
+record can be deleted from the nodes. Chain storage couldn't do that.
+Copies in backups remain, but they are encrypted to the registry key.
+Shredding a registry's key (section 2) still erases a whole registry.
+
+**The on-chain record store** (`avm/contracts/record-store`, step 2) stays
+in the repository as the fallback. It was measured at 169 full records
+per 4 MiB shard on SDK 0.6.6.
+
+**Keeping the key alive.** Only the registry key's shares are long-lived.
+Templates exist as shares only in memory during a job. With three
+operators:
+
+- any two together hold all three shares, so when one leaves or goes quiet,
+  the other two hand the key over to a fresh committee (`handover`, step 3)
+  at once. The node registry should start that on the first missed
+  heartbeat;
+- each operator keeps an encrypted backup of its own share, under its own
+  control. That adds no party who could combine shares;
+- shares must not be copied to other operators. Two different shares
+  rebuild the key, so every copy adds a way to collude or break in;
+- regular hand-overs refresh the shares, so old stolen shares are useless;
+- step 8 moves to `t`-of-`n` with a distinct share per node, so both safety
+  and survival grow as nodes join.
 
 ## 4. Matching: decrypt into shares, never into plaintext
 
@@ -137,7 +205,7 @@ the chain (expensive, rare). For each new enrolment:
 4. If the person is new, sign the enrolment with a threshold signature and
    add the record's shares to the working set.
 
-**Rebuilding from the chain** (disaster recovery) decrypts every record in
+**Rebuilding from the stored records** (disaster recovery) decrypts every record in
 the MPC. With LowMC that is about 1.15 M AND gates per person: about 430 GB
 of committee traffic for a million people. Hours, as a rare event; too much
 for every epoch, which is why committees hand shares over instead.
@@ -176,7 +244,7 @@ per record: fine for enrolments, heavier for a full rebuild.
 
 **Alternative to measure:** encrypt the body itself with a lattice scheme
 whose threshold decryption outputs shares directly, with no cipher run in
-the MPC. That costs ciphertexts about 5–8× larger on chain. The prototype
+the MPC. That costs ciphertexts about 5–8× larger. The prototype
 decides between the two.
 
 ## 5. The committee
@@ -201,8 +269,9 @@ decides between the two.
   The MCC and fusion circuits carry over unchanged; only the gate layer
   changes.
 - **Liveness.** If fewer than `t` nodes respond, the epoch's enrolments wait
-  and the contract re-draws the missing members. Records are never lost: the
-  chain has them.
+  and the contract re-draws the missing members. Records stay with the nodes
+  and their backups. A new committee fetches them and checks each against
+  its commitment on chain.
 
 ## 6. Who runs nodes
 
@@ -246,12 +315,12 @@ shares that no one, NJD included, can reach the threshold.
 | | Today | With this design |
 |---|---|---|
 | To see templates | 2 of 3 fixed operators collude | `t` of `n` randomly drawn nodes of one epoch collude, and break their enclaves |
-| Data lives | operators' databases | Acki Nacki, encrypted, plus working shares in the current committee |
-| If operators vanish | records lost, registry stalls | next committee rebuilds from the chain |
+| Data lives | operators' databases | encrypted records on the nodes and their backups, fingerprints on Acki Nacki, working shares in the current committee |
+| If operators vanish | records lost, registry stalls | next committee fetches the records and checks them against the chain |
 | Who may operate | invited parties | anyone who stakes |
 | Quantum risk | X25519-era transport | lattice threshold KEM (after migration) |
-| Per-person deletion | operators can delete | no; whole registries can be shredded |
-| Network metadata | phone connects to operators | phone posts to the chain only |
+| Per-person deletion | operators can delete | yes, revoked records are deleted from the nodes; whole registries can be shredded |
+| Network metadata | phone connects to operators | uploads come from agent stations or the forwarder, never straight from phones |
 
 **Still true:** if `t` nodes of one epoch secretly kept their shares and later
 colluded, that registry's records from that epoch would be exposed. Large
@@ -368,7 +437,7 @@ Each step is a measurable prototype on the existing servers.
    - with 4 fingers, about 2 minutes, 77 M ANDs and 31 MB per operator.
 
    **Enrolment on chain** (node1, local stand, 4 fingers): each operator
-   reads the record store and the registry itself, matches the new record
+   reads the registry itself, matches the new record
    against every enrolled one, and only if none matches signs the
    registry's enrolment. The registry accepts it at 2 of 3 committee
    signatures:
@@ -381,9 +450,17 @@ Each step is a measurable prototype on the existing servers.
    openings, a cache-friendly shuffle and optimised crypto builds, a
    4-finger comparison on node1 went from 59–60 s to 10–12 s.
 
+   **Records on the nodes** (section 3): the chain holds only the
+   registry. Each operator has its own record store and syncs missing
+   records, checked against their commitments. Each record was uploaded to
+   one operator; the others received it in the job, and the outcomes were
+   the same as above. A node that lost a record got it back in the next
+   job. With a record lost from every node, enrolment stopped.
+
    Still to do: reads and submission on a network (RPC and a forwarder),
-   the committee from the node registry, keeping stored shares between
-   jobs, and verification by distributed zero-knowledge proofs.
+   the committee from the node registry, the upload endpoint, matching on
+   arithmetic shares (dot products for one ring element each), and
+   verification by distributed zero-knowledge proofs.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

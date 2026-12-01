@@ -1,0 +1,175 @@
+//! The node's record store: the encrypted enrolment records, kept on the
+//! node instead of on chain.
+//!
+//! A record is `identity ‖ capsule ‖ nonce ‖ LowMC body`, encrypted to the
+//! committee's key, so holding one reveals nothing. The chain keeps only
+//! what must be agreed: the HUS registry's entry (identity, record
+//! commitment) for each enrolment, where the commitment is
+//! `SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)`. Every record is filed
+//! under its commitment and checked against it whenever it is read or
+//! received, so a node can neither swap a record nor make one up.
+//!
+//! Records are written whole to a temporary file and renamed into place,
+//! so a crash never leaves a half record. Because they are encrypted,
+//! copies are safe anywhere: back the directory up as often as wanted.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::chain::record_commitment;
+
+type Res<T> = Result<T, String>;
+
+pub struct Store {
+    dir: PathBuf,
+    registry: [u8; 64],
+}
+
+impl Store {
+    pub fn open(dir: &Path, registry: [u8; 64]) -> Res<Self> {
+        fs::create_dir_all(dir).map_err(|e| format!("record store {}: {e}", dir.display()))?;
+        Ok(Store { dir: dir.to_path_buf(), registry })
+    }
+
+    fn path(&self, commitment: &[u8; 32]) -> PathBuf {
+        self.dir.join(format!("{}.rec", hex::encode(commitment)))
+    }
+
+    pub fn commitment(&self, record: &[u8]) -> [u8; 32] {
+        record_commitment(&self.registry, record)
+    }
+
+    /// File a record; returns its commitment.
+    pub fn put(&self, record: &[u8]) -> Res<[u8; 32]> {
+        let c = self.commitment(record);
+        let path = self.path(&c);
+        if !path.exists() {
+            let tmp = self.dir.join(format!(".{}.tmp", hex::encode(c)));
+            let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            f.write_all(record).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+            fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        }
+        Ok(c)
+    }
+
+    /// The record filed under `commitment`, if this node has it and it is
+    /// intact (a corrupted file counts as missing).
+    pub fn get(&self, commitment: &[u8; 32]) -> Option<Vec<u8>> {
+        let r = fs::read(self.path(commitment)).ok()?;
+        (self.commitment(&r) == *commitment).then_some(r)
+    }
+
+    /// Accept a record received for `commitment`; refuse anything else.
+    pub fn put_expected(&self, commitment: &[u8; 32], record: &[u8]) -> Res<()> {
+        if self.commitment(record) != *commitment {
+            return Err(format!("a record sent for {} doesn't match it", hex::encode(&commitment[..8])));
+        }
+        self.put(record).map(|_| ())
+    }
+}
+
+/// Who sends which record, given what each operator lacks: for every
+/// record someone lacks, the lowest-indexed operator that has it.
+/// `lacks[i][k]` is whether operator `i` lacks record `k`. Returns, per
+/// operator, the record indices it sends; `Err` names a record no operator
+/// has.
+pub fn plan(lacks: &[Vec<bool>; 3]) -> Result<[Vec<usize>; 3], usize> {
+    let n = lacks[0].len();
+    let mut sends: [Vec<usize>; 3] = Default::default();
+    for k in 0..n {
+        if (0..3).all(|i| !lacks[i][k]) {
+            continue;
+        }
+        match (0..3).find(|&i| !lacks[i][k]) {
+            Some(i) => sends[i].push(k),
+            None => return Err(k),
+        }
+    }
+    Ok(sends)
+}
+
+pub fn bitmap(bits: &[bool]) -> Vec<u8> {
+    let mut out = vec![0u8; bits.len().div_ceil(8)];
+    for (k, &b) in bits.iter().enumerate() {
+        if b {
+            out[k / 8] |= 1 << (k % 8);
+        }
+    }
+    out
+}
+
+pub fn from_bitmap(b: &[u8], n: usize) -> Res<Vec<bool>> {
+    if b.len() != n.div_ceil(8) {
+        return Err("bad bitmap".into());
+    }
+    Ok((0..n).map(|k| b[k / 8] >> (k % 8) & 1 == 1).collect())
+}
+
+/// Records as one message: `(u32 index ‖ u32 length ‖ bytes)*`.
+pub fn pack_records(items: &[(usize, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (k, r) in items {
+        out.extend_from_slice(&(*k as u32).to_le_bytes());
+        out.extend_from_slice(&(r.len() as u32).to_le_bytes());
+        out.extend_from_slice(r);
+    }
+    out
+}
+
+pub fn unpack_records(mut b: &[u8]) -> Res<Vec<(usize, Vec<u8>)>> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        if b.len() < 8 {
+            return Err("truncated records message".into());
+        }
+        let k = u32::from_le_bytes(b[..4].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+        if b.len() < 8 + len {
+            return Err("truncated records message".into());
+        }
+        out.push((k, b[8..8 + len].to_vec()));
+        b = &b[8 + len..];
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("njd-store-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn records_are_filed_and_checked_by_commitment() {
+        let d = tmp("filed");
+        let s = Store::open(&d, [3; 64]).unwrap();
+        let r = vec![9u8; 500];
+        let c = s.put(&r).unwrap();
+        assert_eq!(c, record_commitment(&[3; 64], &r));
+        assert_eq!(s.get(&c).unwrap(), r);
+        // A record for another registry has another commitment.
+        assert_ne!(Store::open(&d, [4; 64]).unwrap().commitment(&r), c);
+        // A swapped record is refused, and a corrupted file reads as missing.
+        assert!(s.put_expected(&c, &[8u8; 500]).is_err());
+        fs::write(d.join(format!("{}.rec", hex::encode(c))), [8u8; 500]).unwrap();
+        assert!(s.get(&c).is_none());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_lowest_holder_sends_and_a_lost_record_is_named() {
+        let lacks = [vec![false, true, false, true], vec![true, false, false, true], vec![true, true, false, false]];
+        let sends = plan(&lacks).unwrap();
+        assert_eq!(sends, [vec![0], vec![1], vec![3]]);
+        let lost = [vec![false, true], vec![false, true], vec![false, true]];
+        assert_eq!(plan(&lost), Err(1));
+        assert_eq!(from_bitmap(&bitmap(&lacks[2]), 4).unwrap(), lacks[2]);
+        let items = vec![(0, vec![1, 2, 3]), (5, vec![])];
+        assert_eq!(unpack_records(&pack_records(&items)).unwrap(), items);
+    }
+}

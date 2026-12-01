@@ -5,6 +5,13 @@ Encrypted enrolment records on Acki Nacki, step 2 of
 records live in a family of record store accounts (**shards**), each holding
 up to `capacity` fixed-size records.
 
+> **Status (2026-12-01): the fallback, not the default.** HUS records now
+> live encrypted on the NotJustDex nodes (`node/src/store.rs`), and the
+> chain keeps only each record's commitment, in the HUS registry's entries.
+> At a million people that's 65 MB of registry entries, against 8.7 GB of
+> records paying rent here. This contract stays as an on-chain fallback;
+> see section 3 of the custody design.
+
 - **`core/`** (`hus-record-store-core`): the state machine, independent of the
   AVM SDK, tested natively with real Ed25519 signatures (`cargo test --release`).
 - **`contract/`** (`hus-record-store`): the AVM contract, using the runtime's
