@@ -2,10 +2,13 @@
 # Runs on node1 as ubuntu: three operators on node1 (the stand is local),
 # nice 15, each with its own record store (store-0, store-1, store-2).
 #
-# Records go to operator 0's store only, as a phone's upload reaches one
-# node; the job's sync brings the others up to date. Then two drills:
-#   heal: operator 2 loses a record; the next job restores it.
-#   loss: every operator loses an enrolled record; enrolment stops.
+# Records go to operator 0's store only, as an upload reaches one node; the
+# job's sync brings the others up to date. Each operator keeps the ring
+# shares of enrolled templates in shares-<i> (secret), and later jobs
+# screen against those instead of converting the records again. Drills:
+#   heal:   operator 2 loses a record; the next job restores it.
+#   shares: operator 2 loses a share file; that record is converted again.
+#   loss:   every operator loses an enrolled record; enrolment stops.
 set -euo pipefail
 cd ~/njd-enrol-demo
 SDK=~/.local/share/avm-sdk/current
@@ -20,18 +23,18 @@ PY
 for i in 0 1 2; do $N dkg committee.json $i key$i.json out > dkg$i.log 2>&1 & done; wait
 echo "dkg: $(cut -c1-140 dkg0.log)"
 $N seal-store out/pk.bin recs 4 | tee seal.log
-rm -rf chain store-0 store-1 store-2
+rm -rf chain store-0 store-1 store-2 shares-0 shares-1 shares-2
 python3 enrol_demo.py setup --sdk $SDK --registry ~/hus-066/registry/contract/target/avm --committee committee.json --out chain
 
 put() { ./njd-node put store-0 chain/chain.json recs/$1.store | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
 enroll() {  # enroll <label> <commitment>
-  for i in 0 1 2; do $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i $2 4 > enrol-$1-$i.log 2>&1 & done; wait
-  echo "== $1"; cat enrol-$1-0.log; cut -c1-200 enrol-$1-1.log enrol-$1-2.log
+  for i in 0 1 2; do HUS_MPC_TRACE=1 /usr/bin/time -f "maxrss %M KB" $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i shares-$i $2 4 > enrol-$1-$i.log 2> trace-$1-$i.log & done; wait
+  echo "== $1"; cat enrol-$1-0.log; cut -c1-200 enrol-$1-1.log enrol-$1-2.log; grep -h "phase\|maxrss" trace-$1-0.log || true; grep -h "njd-node:" trace-$1-*.log || true
 }
 audit() { for i in 0 1 2; do echo "audit store-$i: $(./njd-node audit store-$i chain/chain.json)"; done; }
 
 declare -A C
-for name in stored returning lenses stranger; do
+for name in stored returning lenses stranger other; do
   C[$name]=$(put $name)
   enroll $name ${C[$name]}
 done
@@ -42,6 +45,11 @@ rm store-2/${C[stored]}.rec
 audit | tail -1
 enroll heal-returning ${C[returning]}
 audit | tail -1
+
+echo "-- shares: operator 2 loses its share file for the stored record"
+rm shares-2/${C[stored]}.sh
+enroll shares-returning ${C[returning]}
+enroll shares-again ${C[returning]}
 
 echo "-- loss: every operator loses the stored record"
 rm store-0/${C[stored]}.rec store-1/${C[stored]}.rec store-2/${C[stored]}.rec

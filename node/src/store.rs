@@ -69,6 +69,69 @@ impl Store {
     }
 }
 
+/// This operator's ring shares of enrolled templates
+/// (`hus_sdk::mpc::job::shares_to_bytes`), one file per record commitment:
+/// `"NJDS" ‖ version 1 ‖ operator ‖ tag (32) ‖ values (u32) ‖ shares`. The
+/// tag names the sharing (the job that made it); operators use a file only
+/// when all three tags agree. **These are secret**, like the key's share:
+/// mode 0600, and never copied off the node.
+pub struct Shares {
+    dir: PathBuf,
+}
+
+impl Shares {
+    pub fn open(dir: &Path) -> Res<Self> {
+        fs::create_dir_all(dir).map_err(|e| format!("share store {}: {e}", dir.display()))?;
+        Ok(Shares { dir: dir.to_path_buf() })
+    }
+
+    fn path(&self, commitment: &[u8; 32]) -> PathBuf {
+        self.dir.join(format!("{}.sh", hex::encode(commitment)))
+    }
+
+    fn read(&self, commitment: &[u8; 32], me: usize, lanes: usize) -> Option<([u8; 32], Vec<u8>)> {
+        let b = fs::read(self.path(commitment)).ok()?;
+        if b.len() != 42 + 4 * lanes || &b[..4] != b"NJDS" || b[4] != 1 || b[5] as usize != me {
+            return None;
+        }
+        if u32::from_le_bytes(b[38..42].try_into().unwrap()) as usize != lanes {
+            return None;
+        }
+        Some((b[6..38].try_into().unwrap(), b[42..].to_vec()))
+    }
+
+    /// The tag of the sharing held for `commitment`, or zeros if none (or
+    /// unreadable).
+    pub fn tag(&self, commitment: &[u8; 32], me: usize, lanes: usize) -> [u8; 32] {
+        self.read(commitment, me, lanes).map(|(t, _)| t).unwrap_or([0; 32])
+    }
+
+    pub fn load(&self, commitment: &[u8; 32], me: usize, lanes: usize) -> Option<hus_sdk::mpc::arith::Arith> {
+        let (_, b) = self.read(commitment, me, lanes)?;
+        hus_sdk::mpc::job::shares_from_bytes(me, &b, lanes)
+    }
+
+    pub fn save(&self, commitment: &[u8; 32], me: usize, tag: &[u8; 32], a: &hus_sdk::mpc::arith::Arith) -> Res<()> {
+        let mut b = b"NJDS".to_vec();
+        b.push(1);
+        b.push(me as u8);
+        b.extend_from_slice(tag);
+        b.extend_from_slice(&(a.lanes as u32).to_le_bytes());
+        b.extend(hus_sdk::mpc::job::shares_to_bytes(me, a));
+        let tmp = self.dir.join(format!(".{}.tmp", hex::encode(commitment)));
+        {
+            let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+            }
+            f.write_all(&b).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+        }
+        fs::rename(&tmp, self.path(commitment)).map_err(|e| e.to_string())
+    }
+}
+
 /// Who sends which record, given what each operator lacks: for every
 /// record someone lacks, the lowest-indexed operator that has it.
 /// `lacks[i][k]` is whether operator `i` lacks record `k`. Returns, per
@@ -158,6 +221,23 @@ mod tests {
         assert!(s.put_expected(&c, &[8u8; 500]).is_err());
         fs::write(d.join(format!("{}.rec", hex::encode(c))), [8u8; 500]).unwrap();
         assert!(s.get(&c).is_none());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn share_files_round_trip_and_reject_another_operator() {
+        let d = tmp("shares");
+        let sh = Shares::open(&d).unwrap();
+        let mut a = hus_sdk::mpc::arith::Arith::zero(5);
+        a.parts = [vec![1, 2, 3, 4, 0x1_0005], vec![6, 7, 8, 9, 10], vec![0; 5]];
+        sh.save(&[1; 32], 0, &[9; 32], &a).unwrap();
+        assert_eq!(sh.tag(&[1; 32], 0, 5), [9; 32]);
+        let back = sh.load(&[1; 32], 0, 5).unwrap();
+        assert_eq!(back.parts[0], vec![1, 2, 3, 4, 5], "kept to 16 bits");
+        assert_eq!(back.parts[1], a.parts[1]);
+        assert_eq!(sh.tag(&[1; 32], 1, 5), [0; 32], "another operator's file is not ours");
+        assert_eq!(sh.tag(&[1; 32], 0, 6), [0; 32], "another layout");
+        assert_eq!(sh.tag(&[2; 32], 0, 5), [0; 32]);
         fs::remove_dir_all(&d).unwrap();
     }
 

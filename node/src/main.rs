@@ -9,7 +9,7 @@
 //! njd-node seal-store <pk.bin> <out dir> [fingers]                    → enrolment records: identity ‖ record
 //! njd-node put       <store dir> <chain.json> <record>                 → file a record (as a phone's upload does); its commitment
 //! njd-node audit     <store dir> <chain.json>                          → is every enrolled record here and intact?
-//! njd-node enroll    <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <commitment> [fingers]
+//! njd-node enroll    <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers]
 //! ```
 //!
 //! `enroll` is the committee's job for one new record, named by its
@@ -20,9 +20,15 @@
 //!    lowest-indexed holder of each missing record sends it; every record
 //!    received is checked against its commitment. If any enrolled record
 //!    can't be found, the job stops: skipping it would let a duplicate in;
-//! 3. match the new record against every enrolled one (verified);
+//! 3. screen the new record against everyone enrolled at once
+//!    (`hus_sdk::mpc::job::screen`): enrolled people come from the ring
+//!    shares kept in `<share dir>` where all three operators hold the same
+//!    sharing, otherwise from their records, converted again; both layers
+//!    are checked and only one bit is opened, so no one learns which
+//!    enrolled person matched;
 //! 4. if no one matches, every operator signs the registry enrolment, and
-//!    operator 0 submits it with the signatures of operators 0 and 1.
+//!    operator 0 submits it with the signatures of operators 0 and 1. The
+//!    new record's ring shares are kept for later jobs.
 //!
 //! Records live in each node's store ([`store`]); the chain holds only the
 //! registry, whose commitments are the records' fingerprints.
@@ -43,7 +49,7 @@ use hus_sdk::cipher::lowmc::LowMc;
 use hus_sdk::fusion::{threshold, DEFAULT_FALSE_REFUSAL_EXP};
 use hus_sdk::lattice::saber::{PublicKey, L, N};
 use hus_sdk::mpc::custody::{dkg, ArithShares, SharedSecret};
-use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, Layout, Record};
+use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, ring_values, screen, Candidate, Layout, Record};
 use hus_sdk::mpc::rss::{Engine, Net};
 use rand::RngCore;
 use serde_json::{json, Value};
@@ -258,7 +264,7 @@ fn run(args: &[String]) -> Res<Value> {
             let lay = layout(args.get(3))?;
             let cipher = LowMc::prototype(25);
             fs::create_dir_all(out).map_err(die)?;
-            let people = [("stored", 80, 80, 0), ("returning", 80, 80, 1), ("lenses", 95, 80, 1), ("stranger", 81, 81, 1)];
+            let people = [("stored", 80, 80, 0), ("returning", 80, 80, 1), ("lenses", 95, 80, 1), ("stranger", 81, 81, 1), ("other", 82, 82, 1)];
             let mut sizes = 0;
             for (name, eyes, id, visit) in people {
                 // The identity commitment, a canonical nonzero field element.
@@ -288,8 +294,8 @@ fn run(args: &[String]) -> Res<Value> {
             Ok(json!({"enrolled": enrolled.len(), "held": enrolled.len() - missing.len(), "missing": missing}))
         }
         Some("enroll") => {
-            if args.len() < 8 {
-                return Err("enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <commitment> [fingers]".into());
+            if args.len() < 9 {
+                return Err("enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers]".into());
             }
             let (c, me) = (committee(&args[1])?, args[2].parse::<usize>().map_err(die)?);
             let key = signing_key(&args[3])?;
@@ -297,8 +303,9 @@ fn run(args: &[String]) -> Res<Value> {
             let ch = chain::Chain::open(&args[5])?;
             let registry = chain::address_bytes(&ch.registry)?;
             let st = store::Store::open(Path::new(&args[6]), registry)?;
-            let new_c = hex32(&json!(args[7]))?;
-            let lay = layout(args.get(8))?;
+            let shares = store::Shares::open(Path::new(&args[7]))?;
+            let new_c = hex32(&json!(args[8]))?;
+            let lay = layout(args.get(9))?;
             let t = Instant::now();
 
             // 1. The chain: who is enrolled, and the next index.
@@ -355,21 +362,49 @@ fn run(args: &[String]) -> Res<Value> {
             if enrolled.iter().any(|(id, _)| *id == identity) {
                 return Ok(json!({"operator": me, "outcome": "identity already enrolled"}));
             }
-            let base = coin(&mut e)?;
-            let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
-            let cipher = LowMc::prototype(25);
+            // Ring shares kept from earlier jobs: usable only where all three
+            // operators hold the same sharing (same tag); the rest are
+            // converted again from their records, by everyone.
+            let lanes = ring_values(&lay);
+            let tags: Vec<[u8; 32]> = enrolled.iter().map(|(_, rc)| shares.tag(rc, me, lanes)).collect();
+            let [tp, tn] = e.broadcast(tags.concat());
+            if tp.len() != 32 * tags.len() || tn.len() != 32 * tags.len() {
+                return Err("bad share tags message".into());
+            }
+            let usable: Vec<bool> =
+                (0..tags.len()).map(|k| tags[k] != [0; 32] && tp[32 * k..32 * k + 32] == tags[k] && tn[32 * k..32 * k + 32] == tags[k]).collect();
+            let mut kept = Vec::new();
+            let mut recs = Vec::new();
             for (k, (_, rc)) in enrolled.iter().enumerate() {
-                let (_, stored) = load(rc)?;
-                let coin_k: [u8; 32] = Sha256::digest([base.as_slice(), &(k as u64).to_le_bytes()].concat()).into();
-                match match_records(&mut e, &sk, &cipher, &lay, &stored, &new_rec, th, coin_k) {
-                    Ok((true, _)) => {
-                        return Ok(json!({"operator": me, "outcome": "refused: already registered", "matched_index": k,
-                            "compared": k + 1, "records_received": received, "seconds": t.elapsed().as_secs_f64()}));
-                    }
-                    Ok((false, _)) => {}
-                    Err(abort) => return Ok(json!({"operator": me, "outcome": format!("aborted: {abort:?}")})),
+                if usable[k] {
+                    kept.push(shares.load(rc, me, lanes).ok_or("share file vanished")?);
+                } else {
+                    recs.push(load(rc)?.1);
                 }
             }
+            let (mut ki, mut ri) = (kept.iter(), recs.iter());
+            let candidates: Vec<Candidate> =
+                usable.iter().map(|&u| if u { Candidate::Shares(ki.next().unwrap()) } else { Candidate::Record(ri.next().unwrap()) }).collect();
+
+            let base = coin(&mut e)?;
+            let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
+            let s = match screen(&mut e, &sk, &LowMc::prototype(25), &lay, &new_rec, &candidates, th, base) {
+                Ok(s) => s,
+                Err(abort) => return Ok(json!({"operator": me, "outcome": format!("aborted: {abort:?}")})),
+            };
+            // Keep what was converted, tagged by this job's coin.
+            let tag = |rc: &[u8; 32]| -> [u8; 32] { Sha256::digest([b"NJD-HUS-SHARES-v1".as_slice(), &base, rc].concat()).into() };
+            let reconverted: Vec<&[u8; 32]> = enrolled.iter().zip(&usable).filter(|(_, u)| !**u).map(|((_, rc), _)| rc).collect();
+            for (rc, a) in reconverted.iter().zip(&s.converted) {
+                shares.save(rc, me, &tag(rc), a)?;
+            }
+            let summary = json!({"compared": enrolled.len(), "from_kept_shares": kept.len(), "converted": recs.len() + 1,
+                "records_received": received, "and_gates": s.cost.and_gates});
+            if s.duplicate {
+                return Ok(json!({"operator": me, "outcome": "refused: already registered", "job": summary,
+                    "seconds": t.elapsed().as_secs_f64(), "bytes_sent": sent.load(std::sync::atomic::Ordering::Relaxed)}));
+            }
+            shares.save(&new_c, me, &tag(&new_c), &s.new_shares)?;
 
             // 4. New to this registry: every operator signs; operator 0 submits.
             let msg = chain::enroll_message(&registry, index, &identity, &new_c);
@@ -382,7 +417,7 @@ fn run(args: &[String]) -> Res<Value> {
                 c.members[*i].key.verify_strict(&msg, &sig).map_err(|_| format!("operator {i} sent a bad signature"))?;
             }
             let mut result = json!({"operator": me, "outcome": "new: signed", "index": index,
-                "compared": enrolled.len(), "records_received": received, "seconds": t.elapsed().as_secs_f64(),
+                "job": summary, "seconds": t.elapsed().as_secs_f64(),
                 "bytes_sent": sent.load(std::sync::atomic::Ordering::Relaxed)});
             if me == 0 {
                 let mut body = identity.to_vec();

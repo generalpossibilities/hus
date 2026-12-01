@@ -296,6 +296,38 @@ pub fn auth_dot(e: &mut Engine, macs: &mut Macs, x: &[Auth], y: &[Auth]) -> Auth
     out
 }
 
+/// Authenticated dot products whose terms a circuit computes in place
+/// (without gathering operands): `local(i, mac)` returns party `i`'s sums
+/// of cross terms `xᵢ(yᵢ + yⱼ) + xⱼyᵢ` for every lane, with `x` taken
+/// from the values (`mac = false`) or their MACs (`mac = true`) and `y`
+/// always from the values. One round, two elements per lane, recorded for
+/// the check.
+pub fn auth_dot_local(e: &mut Engine, macs: &mut Macs, lanes: usize, local: &(dyn Fn(usize, bool) -> Vec<u64> + Sync)) -> Auth {
+    let both = Arith {
+        lanes: 2 * lanes,
+        parts: e.reshare_ring(2 * lanes, &|i: usize| {
+            let mut z = local(i, false);
+            z.extend(local(i, true));
+            z
+        }),
+    };
+    let out = Auth { v: both.slice(0, lanes), m: both.slice(lanes, lanes) };
+    macs.record(&out);
+    out
+}
+
+/// MACs for ring shares kept from an earlier job (stored without MACs, so
+/// each job's `α` stays fresh): `α·x` in one round, one element per value.
+/// A stored share is held by two operators, at least one honest, so a
+/// cheater's altered copy shows up as an inconsistency or a wrong product,
+/// both caught by the checks.
+pub fn authenticate(e: &mut Engine, macs: &mut Macs, x: &Arith) -> Auth {
+    let m = mul(e, &macs.alpha_lanes(x.lanes), x);
+    let out = Auth { v: x.clone(), m };
+    macs.record(&out);
+    out
+}
+
 /// Shared bits as authenticated ring values 0 or 1. The three bit shares
 /// `x₀, x₁, x₂` are already ring sharings, each held by the two operators
 /// that hold it as a bit share. Then, for every bit at once:

@@ -22,7 +22,7 @@ njd-node match <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec
 njd-node seal-store <pk.bin> <out> [fingers]                 enrolment records: identity ‖ record
 njd-node put <store dir> <chain.json> <record>               file a record (an upload); prints its commitment
 njd-node audit <store dir> <chain.json>                      is every enrolled record held and intact?
-njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <commitment> [fingers]
+njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers]
 ```
 
 `committee.json` lists the three members:
@@ -60,10 +60,13 @@ In a deployment this list is the node registry's current committee.
      (`SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)`).
    - **If an enrolled record is on no operator, the job stops.** Skipping
      it would let that person enrol again.
-   - The new record is matched against each enrolled one, as in `match`.
-     The coin for candidate `k` is `SHA-256(coin ‖ k)`. On any match the
-     job stops with `refused: already registered`; nothing is signed or
-     written.
+   - **Screening** (`hus_sdk::mpc::job::screen`) compares the new record
+     with everyone enrolled in one job, in chunks of 8 sharing their
+     rounds. Enrolled people come from ring shares kept in `<share dir>`
+     where all three operators hold the same sharing, and from their
+     records otherwise (converted again by everyone, then kept). Both
+     layers are checked, then **one bit** is opened: already registered or
+     not. No one learns which enrolled person matched.
    - Otherwise every operator signs the registry's enrolment message
      (`HUS-REGISTRY-v1/enroll ‖ registry ‖ index ‖ identity ‖ commitment`),
      and the operators exchange and check all three signatures. Operator 0
@@ -148,6 +151,52 @@ The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
 
+## Kept ring shares and one-pass screening (2026-12-01)
+
+Converting a record to ring shares costs 7 elements per bit, so each
+operator keeps the shares of every enrolled template
+(`<share dir>/<commitment>.sh`, mode 0600, never copied off the node):
+
+- **Kept without MACs.** Each job draws a fresh MAC key and authenticates
+  the kept values (1 element per value). A key reused across jobs could be
+  probed one bit per aborted job.
+- **Low 16 bits only.** Every value that matters lives there, and truncated
+  shares still sum to the right low bits. That's 229 KB per record per
+  operator with 4 fingers.
+- **Tagged.** The tag `SHA-256("NJD-HUS-SHARES-v1" ‖ job coin ‖ commitment)`
+  names the sharing. A record is screened from kept shares only if all
+  three operators hold the same tag; otherwise it is converted again from
+  its record, and everyone keeps the new sharing.
+- **A changed copy is caught.** Each kept share is held by two operators,
+  so one operator changing its copy makes the job abort (tested over the
+  network).
+
+**Dot products in place.** The first run on node1 was killed for memory:
+gathering the operands of every cylinder pair took about 1.2 GB per
+candidate per process. The circuits now sum each operator's cross terms
+straight from the cylinder and iris arrays, and candidates go in chunks of
+8.
+
+Results on node1 (4 fingers, operator 0's figures; a fifth demo person,
+"other", gives a three-person registry):
+
+| Job | Outcome | From kept shares | Converted | Time | Peak memory | Sent per operator |
+|---|---|---|---|---|---|---|
+| stored | `new: signed` | 0 | 1 | 1.9 s | 112 MB | 4.0 MB |
+| returning | `refused: already registered` | 1 | 1 | 2.5 s | 115 MB | 7.5 MB |
+| behind patterned lenses | `refused` | 1 | 1 | 2.1 s | 119 MB | 7.5 MB |
+| stranger | `new: signed` | 1 | 1 | 2.3 s | 123 MB | 7.5 MB |
+| other | `new: signed` | 2 | 1 | 2.4 s | 114 MB | 11.2 MB |
+| returning, after the heal drill | `refused` | 3 | 1 | 2.4 s | 124 MB | 14.9 MB |
+| returning, after operator 2 lost a share file | `refused` | 2 | 2 | 2.8 s | 123 MB | 18.2 MB |
+| returning, next job | `refused` | 3 | 1 | 2.4 s | 124 MB | 14.9 MB |
+
+The registry ends with 3 people. A job costs about 3.8 MB per operator for
+the new record, plus **about 3.7 MB per enrolled person** (31 MB on bits
+before). About three quarters of each candidate's cost is verifying its
+AND gates (MCC signs and fusion). The next step, verification by
+distributed zero-knowledge proofs, goes at that.
+
 ## The ring layer with MACs (2026-12-01)
 
 `match` and `enroll` now use `match_records_ring`. The iris counts and the
@@ -213,11 +262,13 @@ gates of each phase.
   from the node registry rather than `committee.json`, and submission
   through a forwarder, since external calls on AVM must be signed by the
   account's owner. Today it's the local stand only.
-- **Matching that scales:** each enrolment is compared with every enrolled
-  person. Next:
-  - keep the ring shares of enrolled records between jobs;
+- **Matching that scales:** each enrolment still costs about 3.7 MB per
+  enrolled person per operator. Next:
+  - verify the AND gates with distributed zero-knowledge proofs (most of
+    that cost);
   - move more of the fusion onto the ring;
-  - verify the AND gates with distributed zero-knowledge proofs.
+  - hand kept shares over to a new committee, and refresh them, with the
+    key.
 - **Uploads:** an upload endpoint on the agent station or gateway, a time
   limit for records never enrolled, and deleting revoked records. Records
   go straight into a store directory for now.

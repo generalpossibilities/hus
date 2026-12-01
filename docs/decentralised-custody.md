@@ -470,10 +470,19 @@ Each step is a measurable prototype on the existing servers.
    The AND-gate check's coin is now tossed after its triples exist; tossed
    before, it would have let a cheater flip a gate unseen.
 
+   **Kept ring shares, one-pass screening:**
+   - each operator keeps its ring shares of every enrolled template (low
+     16 bits, 229 KB per record), tagged by the job that made them;
+   - each job authenticates them under a fresh MAC key;
+   - a new record is screened against everyone in chunks of 8, and one bit
+     is opened, so operators no longer learn which person matched;
+   - on node1, a job peaks at about 120 MB per operator and costs about
+     3.7 MB per enrolled person per operator.
+
    Still to do: reads and submission on a network (RPC and a forwarder),
-   the committee from the node registry, the upload endpoint, ring shares
-   kept between jobs, and verification by distributed zero-knowledge
-   proofs.
+   the committee from the node registry, the upload endpoint, handing kept
+   shares over with the key, and verification by distributed
+   zero-knowledge proofs.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

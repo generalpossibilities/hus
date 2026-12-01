@@ -18,7 +18,7 @@
 
 use alloc::vec::Vec;
 
-use super::arith::{auth_dot, auth_from_bits, to_int, Auth, Macs};
+use super::arith::{auth_dot_local, auth_from_bits, to_int, Auth, Macs};
 use super::rss::{add, and_all, at_least, bits_for, greater, mul_const_lanes, popcount, Bits, Engine, Int};
 use crate::fingerprint::mcc::{MccMatchParams, MccParams, MccTemplate};
 
@@ -179,16 +179,63 @@ pub fn mcc_match_ring(e: &mut Engine, macs: &mut Macs, pairs: &[(&RingFinger, &R
     let m = pairs[0].0.planes[0].lanes();
     let nbits = pairs[0].0.planes.len();
     let lanes = n_pairs * m * m;
+    // Cylinder-major copies (cylinder c, bit t at c·nbits + t), so each
+    // cylinder pair's dot product is one contiguous sum, computed in place.
+    let cyl = |f: &RingFinger, mac: bool, part: usize| -> Vec<u64> {
+        let mut out = alloc::vec![0u64; m * nbits];
+        for (t, plane) in f.planes.iter().enumerate() {
+            let src = if mac { &plane.m.parts[part] } else { &plane.v.parts[part] };
+            for c in 0..m {
+                out[c * nbits + t] = src[c];
+            }
+        }
+        out
+    };
+    let parties: Vec<usize> = match e.me() {
+        None => alloc::vec![0, 1, 2],
+        Some(me) => alloc::vec![me, (me + 1) % 3],
+    };
+    // [pair][part] for a's values, a's MACs and b's values.
+    let mut av = alloc::vec![[Vec::new(), Vec::new(), Vec::new()]; n_pairs];
+    let mut am = alloc::vec![[Vec::new(), Vec::new(), Vec::new()]; n_pairs];
+    let mut bv = alloc::vec![[Vec::new(), Vec::new(), Vec::new()]; n_pairs];
+    for (k, (a, b)) in pairs.iter().enumerate() {
+        for &q in &parties {
+            av[k][q] = cyl(a, false, q);
+            am[k][q] = cyl(a, true, q);
+            bv[k][q] = cyl(b, false, q);
+        }
+    }
+    let local = |i: usize, mac: bool| -> Vec<u64> {
+        let j = (i + 1) % 3;
+        let x = if mac { &am } else { &av };
+        let mut z = alloc::vec![0u64; lanes];
+        for k in 0..n_pairs {
+            let (xi, xj, yi, yj) = (&x[k][i], &x[k][j], &bv[k][i], &bv[k][j]);
+            let ysum: Vec<u64> = yi.iter().zip(yj).map(|(a, b)| a.wrapping_add(*b)).collect();
+            for ci in 0..m {
+                let (xa, xb) = (&xi[ci * nbits..(ci + 1) * nbits], &xj[ci * nbits..(ci + 1) * nbits]);
+                for cj in 0..m {
+                    let (ys, y1) = (&ysum[cj * nbits..(cj + 1) * nbits], &yi[cj * nbits..(cj + 1) * nbits]);
+                    let mut acc = 0u64;
+                    for t in 0..nbits {
+                        acc = acc.wrapping_add(xa[t].wrapping_mul(ys[t])).wrapping_add(xb[t].wrapping_mul(y1[t]));
+                    }
+                    z[k * m * m + ci * m + cj] = acc;
+                }
+            }
+        }
+        z
+    };
+    let dots = auth_dot_local(e, macs, lanes, &local);
+    drop((av, am, bv));
+    // Cylinder sizes: local sums over the planes.
+    let size = |f: &RingFinger| f.planes.iter().skip(1).fold(f.planes[0].clone(), |s, p| s.add(p));
+    let sizes_a = Auth::concat(&pairs.iter().map(|(a, _)| size(a)).collect::<Vec<_>>().iter().collect::<Vec<_>>());
+    let sizes_b = Auth::concat(&pairs.iter().map(|(_, b)| size(b)).collect::<Vec<_>>().iter().collect::<Vec<_>>());
     let idx_a: Vec<usize> = (0..lanes).map(|l| (l / (m * m)) * m + (l % (m * m)) / m).collect();
     let idx_b: Vec<usize> = (0..lanes).map(|l| (l / (m * m)) * m + l % m).collect();
-    let plane_a = |t: usize| Auth::concat(&pairs.iter().map(|(a, _)| &a.planes[t]).collect::<Vec<_>>());
-    let plane_b = |t: usize| Auth::concat(&pairs.iter().map(|(_, b)| &b.planes[t]).collect::<Vec<_>>());
-    let (pa, pb): (Vec<Auth>, Vec<Auth>) = (0..nbits).map(|t| (plane_a(t), plane_b(t))).unzip();
-    let xs: Vec<Auth> = pa.iter().map(|p| p.gather(&idx_a)).collect();
-    let ys: Vec<Auth> = pb.iter().map(|p| p.gather(&idx_b)).collect();
-    let dots = auth_dot(e, macs, &xs, &ys);
-    let size = |planes: &[Auth]| planes.iter().skip(1).fold(planes[0].clone(), |s, p| s.add(p));
-    let (sa, sb) = (size(&pa).gather(&idx_a), size(&pb).gather(&idx_b));
+    let (sa, sb) = (sizes_a.gather(&idx_a), sizes_b.gather(&idx_b));
 
     // strong = 200·dot > τ·(|a| + |b|)  ⇔  kd·dot − ks·(|a| + |b|) − 1 ≥ 0.
     let g = gcd(200, mp.tau as u64);

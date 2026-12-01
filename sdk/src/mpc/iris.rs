@@ -8,7 +8,7 @@
 
 use alloc::vec::Vec;
 
-use super::arith::{auth_dot, auth_from_bits, to_int, Auth, Macs};
+use super::arith::{auth_dot_local, auth_from_bits, to_int, Auth, Macs};
 use super::rss::{and_all, bits_for, popcount, Bits, Engine, Int};
 use crate::iris::IrisCode;
 
@@ -124,32 +124,40 @@ pub fn iris_shift_counts_ring(
     let ms = max_shift.min(row_bits / step / 2);
     let shifts = 2 * ms + 1;
     let lanes = pairs.len() * shifts;
-    let cat = |f: &dyn Fn(&(&RingIris, &RingIris)) -> Auth| Auth::concat(&pairs.iter().map(f).collect::<Vec<_>>().iter().collect::<Vec<_>>());
-    let (a, ma) = (cat(&|p| p.0.masked.clone()), cat(&|p| p.0.mask.clone()));
-    let (b, mb) = (cat(&|p| p.1.masked.clone()), cat(&|p| p.1.mask.clone()));
-    // Output lanes: diff for every (pair, shift), then count.
-    let zero = Auth::zero(lanes);
-    let (mut xs, mut ys) = (Vec::with_capacity(3 * n), Vec::with_capacity(3 * n));
-    for t in 0..n {
-        let (r, p) = (t / row_bits, t % row_bits);
-        let ia: Vec<usize> = (0..lanes).map(|l| (l / shifts) * n + t).collect();
-        let ib: Vec<usize> = (0..lanes)
-            .map(|l| {
-                let s = (l % shifts) as i64 - ms as i64;
-                let rot = (s * step as i64).rem_euclid(row_bits as i64) as usize;
-                (l / shifts) * n + r * row_bits + (p + row_bits - rot) % row_bits
-            })
-            .collect();
-        let (at, mt, bt, nt) = (a.gather(&ia), ma.gather(&ia), b.gather(&ib), mb.gather(&ib));
-        // A·N (diff) with M·N (count); M·B with nothing; −2·A·B with nothing.
-        xs.push(Auth::concat(&[&at, &mt]));
-        ys.push(Auth::concat(&[&nt, &nt]));
-        xs.push(Auth::concat(&[&mt, &zero]));
-        ys.push(Auth::concat(&[&bt, &zero]));
-        xs.push(Auth::concat(&[&at.scale(2u64.wrapping_neg()), &zero]));
-        ys.push(Auth::concat(&[&bt, &zero]));
-    }
-    let both = auth_dot(e, macs, &xs, &ys);
+    // In place, lane (pair, shift): diff lanes first, then count lanes.
+    let rot_of = |sft: usize| ((sft as i64 - ms as i64) * step as i64).rem_euclid(row_bits as i64) as usize;
+    let local = |i: usize, mac: bool| -> Vec<u64> {
+        let j = (i + 1) % 3;
+        let mut z = alloc::vec![0u64; 2 * lanes];
+        for (k, (nw, st)) in pairs.iter().enumerate() {
+            let (a, mm) = if mac { (&nw.masked.m, &nw.mask.m) } else { (&nw.masked.v, &nw.mask.v) };
+            let (b, nn) = (&st.masked.v, &st.mask.v);
+            let (ai, aj, mi, mj) = (&a.parts[i], &a.parts[j], &mm.parts[i], &mm.parts[j]);
+            let (bi, bj, ni, nj) = (&b.parts[i], &b.parts[j], &nn.parts[i], &nn.parts[j]);
+            for sft in 0..shifts {
+                let rot = rot_of(sft);
+                let (mut diff, mut count) = (0u64, 0u64);
+                for r in 0..rows {
+                    for p in 0..row_bits {
+                        let t = r * row_bits + p;
+                        let u = r * row_bits + (p + row_bits - rot) % row_bits;
+                        let (bs, ns) = (bi[u].wrapping_add(bj[u]), ni[u].wrapping_add(nj[u]));
+                        // cross terms of x·y: xᵢ(yᵢ + yⱼ) + xⱼyᵢ
+                        let an = ai[t].wrapping_mul(ns).wrapping_add(aj[t].wrapping_mul(ni[u]));
+                        let mb = mi[t].wrapping_mul(bs).wrapping_add(mj[t].wrapping_mul(bi[u]));
+                        let ab = ai[t].wrapping_mul(bs).wrapping_add(aj[t].wrapping_mul(bi[u]));
+                        let mn = mi[t].wrapping_mul(ns).wrapping_add(mj[t].wrapping_mul(ni[u]));
+                        diff = diff.wrapping_add(an).wrapping_add(mb).wrapping_sub(ab.wrapping_mul(2));
+                        count = count.wrapping_add(mn);
+                    }
+                }
+                z[k * shifts + sft] = diff;
+                z[lanes + k * shifts + sft] = count;
+            }
+        }
+        z
+    };
+    let both = auth_dot_local(e, macs, 2 * lanes, &local);
     let int = to_int(e, &both.v, bits_for(n as u64) + 1);
     IrisCounts { shifts, diff: int.slice(0, lanes), count: int.slice(lanes, lanes) }
 }
