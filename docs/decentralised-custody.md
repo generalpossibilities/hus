@@ -367,8 +367,19 @@ Each step is a measurable prototype on the existing servers.
      not in about 33 s, with 9.5 MB per operator;
    - with 4 fingers, about 2 minutes, 77 M ANDs and 31 MB per operator.
 
-   Still to do: reading the committee and records from the contracts,
-   keeping stored shares between jobs, the enrolment signature, and speed.
+   **Enrolment on chain** (node1, local stand, 4 fingers): each operator
+   reads the record store and the registry itself, matches the new record
+   against every enrolled one, and only if none matches signs the
+   registry's enrolment. The registry accepts it at 2 of 3 committee
+   signatures:
+   - stored: enrolled;
+   - returning: refused;
+   - behind lenses: refused;
+   - stranger: enrolled, with 2 in the registry.
+
+   Still to do: reads and submission on a network (RPC and a forwarder),
+   the committee from the node registry, keeping stored shares between
+   jobs, and speed.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

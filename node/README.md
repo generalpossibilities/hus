@@ -19,6 +19,8 @@ njd-node keygen <key.json>                                   Ed25519 node key (f
 njd-node dkg <committee.json> <me> <key.json> <out>          the registry key, generated on shares
 njd-node seal-demo <pk.bin> <out> [fingers]                  synthetic records, as a phone makes them
 njd-node match <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
+njd-node seal-store <pk.bin> <out> [fingers]                 record-store records: identity ‖ record
+njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <slot> [fingers]
 ```
 
 `committee.json` lists the three members:
@@ -45,6 +47,20 @@ In a deployment this list is the node registry's current committee.
      on shares;
    - every AND gate is verified;
    - only then is the "same person" bit opened.
+5. **`enroll`:** the committee's job for one record-store slot.
+   - Each operator reads the chain itself: the slot, every enrolled record
+     (the store's records whose commitment the registry holds) and the
+     registry's next index. It checks the slot's commitment,
+     `SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)`, against the record.
+   - The new record is matched against each enrolled one, as in `match`.
+     The coin for candidate `k` is `SHA-256(coin ‖ k)`.
+   - On any match, the job stops with `refused: already registered`. Nothing
+     is signed or written, and only the operators learn which slot matched.
+   - Otherwise every operator signs the registry's enrolment message
+     (`HUS-REGISTRY-v1/enroll ‖ registry ‖ index ‖ identity ‖ commitment`).
+     The operators exchange signatures and check all three. Operator 0
+     submits the identity, the commitment and two signatures, and the
+     registry checks them against its committee keys at threshold 2 of 3.
 
 ## Results: three processes on one machine (localhost)
 
@@ -78,14 +94,44 @@ The first cross-server run found a bug: an operator that finished first
 exited before its writer thread sent the last message, and operator 2 then
 saw the link close. Links now drain their queues before the process exits.
 
+## Results: enrolment on chain (node1, 2026-12-01)
+
+All three operators ran on node1 (nice 15) against a local AVM stand on
+SDK 0.6.6. The stand held:
+
+- a HUS registry (scope 77);
+- a record store, both with the three operators' keys at threshold 2 of 3.
+
+`scripts/enrol_run.sh` runs the whole demo: the DKG, sealing, setup, and
+an append and an `enroll` job per record. `scripts/enrol_demo.py` deploys
+the two contracts, and `append` posts each record as a phone would.
+`cargo test -p njd-node` checks the node's reading of both contracts' state,
+and its enrolment message, against the contracts' own cores. Templates have both irises and 4 fingers; records
+are 8,684 bytes.
+
+| Slot | Record | Outcome, all three operators | Registry count | Time | Sent per operator |
+|---|---|---|---|---|---|
+| 0 | stored | `new: signed`, submitted | 1 | 4.2 s | 428 B |
+| 1 | returning (same person) | `refused: already registered` (slot 0) | 1 | 60 s | |
+| 2 | behind patterned lenses | `refused: already registered` (slot 0) | 1 | 59 s | |
+| 3 | stranger | `new: signed`, submitted | 2 | 59 s | 31 MB |
+
+Slot 0 had no enrolled record to compare with, so its job was only the
+signing.
+
+The stand lets one process at a time hold its state, so operators that
+share one wait their turn. On a network each operator reads through its own
+RPC endpoint.
+
 ## Not yet
 
-- **Reading the committee and records from the contracts** (node registry,
-  record store). They come from files for now.
+- **Reading from a network:** an RPC backend for `chain.rs`, the committee
+  from the node registry rather than `committee.json`, and submission
+  through a forwarder, since external calls on AVM must be signed by the
+  account's owner. Today it's the local stand only.
 - **Stored records' shares kept between jobs**, and screening many
-  candidates: today each job decrypts both records.
-- **Collecting the threshold signature on an enrolment** and submitting it
-  through a forwarder.
+  candidates at once: today each comparison decrypts both records, so a
+  job's time grows with each enrolled record.
 - **Speed:** most of the time is CPU in this unoptimised prototype
   (bit-by-bit gathers, bit-sliced work with no SIMD). Worldcoin's iris-mpc
   runs a comparable workload on GPUs.

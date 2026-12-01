@@ -6,11 +6,19 @@
 //! njd-node dkg       <committee.json> <me> <key.json> <out dir>      → pk.bin (all), share-<me>.bin (secret)
 //! njd-node seal-demo <pk.bin> <out dir> [fingers]                     → synthetic records, as a phone makes them
 //! njd-node match     <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
+//! njd-node seal-store <pk.bin> <out dir> [fingers]                    → record-store records: identity ‖ record
+//! njd-node enroll    <committee.json> <me> <key.json> <share.bin> <chain.json> <slot> [fingers]
 //! ```
+//!
+//! `enroll` is the committee's job for one record-store slot: read the slot
+//! and every enrolled record from the chain, match against each (verified),
+//! and if no one matches, sign the registry enrolment; operator 0 submits it
+//! with the signatures of operators 0 and 1.
 //!
 //! `committee.json`: `{"job": "...", "members": [{"index": 0, "addr": "host:port", "key": "<Ed25519 hex>"}, ...]}`
 //! (in a deployment, the node registry's current committee).
 
+mod chain;
 mod net;
 
 use std::fs;
@@ -231,7 +239,106 @@ fn run(args: &[String]) -> Res<Value> {
                 Err(abort) => Ok(json!({"operator": me, "aborted": format!("{abort:?}"), "seconds": t.elapsed().as_secs_f64()})),
             }
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match (see the source header)".into()),
+        Some("seal-store") => {
+            let pk = pk_from(&fs::read(args.get(1).ok_or("seal-store <pk.bin> <out dir>")?).map_err(die)?)?;
+            let out = Path::new(args.get(2).ok_or("seal-store <pk.bin> <out dir>")?);
+            let lay = layout(args.get(3))?;
+            let cipher = LowMc::prototype(25);
+            fs::create_dir_all(out).map_err(die)?;
+            let people = [("stored", 80, 80, 0), ("returning", 80, 80, 1), ("lenses", 95, 80, 1), ("stranger", 81, 81, 1)];
+            let mut sizes = 0;
+            for (name, eyes, id, visit) in people {
+                // The identity commitment, a canonical nonzero field element.
+                let mut identity: [u8; 32] = Sha256::digest(format!("demo identity {name}")).into();
+                identity[31] = 0;
+                let rec = Record::seal(&pk, &cipher, &demo_template(&lay, eyes, id, visit), &mut rand::rngs::OsRng);
+                let mut bytes = identity.to_vec();
+                bytes.extend(rec.to_bytes());
+                sizes = bytes.len();
+                fs::write(out.join(format!("{name}.store")), &bytes).map_err(die)?;
+            }
+            Ok(json!({"records": people.iter().map(|p| p.0).collect::<Vec<_>>(), "record_bytes": sizes, "fingers": lay.fingers}))
+        }
+        Some("enroll") => {
+            if args.len() < 7 {
+                return Err("enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <slot> [fingers]".into());
+            }
+            let (c, me) = (committee(&args[1])?, args[2].parse::<usize>().map_err(die)?);
+            let key = signing_key(&args[3])?;
+            let sk = share_from(me, &fs::read(&args[4]).map_err(die)?)?;
+            let ch = chain::Chain::open(&args[5])?;
+            let slot = args[6].parse::<usize>().map_err(die)?;
+            let lay = layout(args.get(7))?;
+            let t = Instant::now();
+
+            // Read the chain: the new record, the enrolled ones, the next index.
+            let registry = chain::address_bytes(&ch.registry)?;
+            let slots = ch.store_slots()?;
+            let new = slots.get(slot).ok_or("no such record-store slot")?;
+            if chain::record_commitment(&registry, &new.record) != new.commitment {
+                return Err("the store's commitment doesn't match its record".into());
+            }
+            let (index, enrolled) = ch.registry_enrolments()?;
+            let identity: [u8; 32] = new.record[..32].try_into().unwrap();
+            if enrolled.iter().any(|(id, _)| *id == identity) {
+                return Ok(json!({"operator": me, "slot": slot, "outcome": "already enrolled"}));
+            }
+            let parse = |s: &chain::StoreSlot| Record::from_bytes(&s.record[32..]).ok_or_else(|| "bad record".to_string());
+            let new_rec = parse(new)?;
+            let candidates: Vec<(usize, Record)> = slots
+                .iter()
+                .enumerate()
+                .filter(|(j, s)| *j != slot && !s.revoked && enrolled.iter().any(|(_, rc)| *rc == s.commitment))
+                .map(|(j, s)| parse(s).map(|r| (j, r)))
+                .collect::<Res<_>>()?;
+
+            let (mut e, sent) = join(&c, me, &key)?;
+            let base = coin(&mut e)?;
+            let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
+            let cipher = LowMc::prototype(25);
+            let mut compared = Vec::new();
+            for (k, (j, stored)) in candidates.iter().enumerate() {
+                let coin_k: [u8; 32] = Sha256::digest([base.as_slice(), &(k as u64).to_le_bytes()].concat()).into();
+                match match_records(&mut e, &sk, &cipher, &lay, stored, &new_rec, th, coin_k) {
+                    Ok((true, _)) => {
+                        return Ok(json!({"operator": me, "slot": slot, "outcome": "refused: already registered", "matched_slot": j,
+                            "compared": compared.len() + 1, "seconds": t.elapsed().as_secs_f64()}));
+                    }
+                    Ok((false, _)) => compared.push(*j),
+                    Err(abort) => return Ok(json!({"operator": me, "slot": slot, "outcome": format!("aborted: {abort:?}")})),
+                }
+            }
+
+            // New to this registry: every operator signs; operator 0 submits.
+            let msg = chain::enroll_message(&registry, index, &identity, &new.commitment);
+            let mine = ed25519_dalek::Signer::sign(&key, &msg).to_bytes();
+            let [prev, next] = e.broadcast(mine.to_vec());
+            let mut sigs: Vec<(usize, Vec<u8>)> = vec![(me, mine.to_vec()), ((me + 2) % 3, prev), ((me + 1) % 3, next)];
+            sigs.sort();
+            for (i, s) in &sigs {
+                let sig = ed25519_dalek::Signature::from_slice(s).map_err(die)?;
+                c.members[*i].key.verify_strict(&msg, &sig).map_err(|_| format!("operator {i} sent a bad signature"))?;
+            }
+            let mut result = json!({"operator": me, "slot": slot, "outcome": "new: signed", "index": index,
+                "compared": compared.len(), "seconds": t.elapsed().as_secs_f64(),
+                "bytes_sent": sent.load(std::sync::atomic::Ordering::Relaxed)});
+            if me == 0 {
+                let mut body = identity.to_vec();
+                body.extend_from_slice(&new.commitment);
+                body.push(2);
+                for (i, s) in sigs.iter().take(2) {
+                    body.push(*i as u8);
+                    body.extend_from_slice(s);
+                }
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                let r = ch.submit_enroll(&body, now)?;
+                result["submitted"] = json!(r.get("status").cloned().unwrap_or(r.get("error").cloned().unwrap_or_default()));
+                let (after, _) = ch.registry_enrolments()?;
+                result["registry_count_after"] = json!(after);
+            }
+            Ok(result)
+        }
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | enroll (see the source header)".into()),
     }
 }
 
