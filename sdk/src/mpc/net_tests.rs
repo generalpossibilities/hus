@@ -192,3 +192,38 @@ fn key_generation_and_a_record_on_three_operators() {
         assert!(blind, "operator {me} holds only two of the three secret parts");
     }
 }
+
+#[test]
+fn the_ring_layer_on_three_operators() {
+    use super::arith::{dot, from_bits, to_int, Arith};
+    use rand::{Rng, SeedableRng};
+    let mut rng = rand::rngs::StdRng::seed_from_u64(31);
+    let (n, terms) = (40usize, 25usize);
+    let xv: Vec<Vec<u64>> = (0..terms).map(|_| (0..n).map(|_| rng.gen_range(0..500)).collect()).collect();
+    let yv: Vec<Vec<u64>> = (0..terms).map(|_| (0..n).map(|_| rng.gen_range(0..500)).collect()).collect();
+    let x: Vec<Arith> = xv.iter().map(|v| Arith::share(v, &mut rng)).collect();
+    let y: Vec<Arith> = yv.iter().map(|v| Arith::share(v, &mut rng)).collect();
+    let bv: Vec<bool> = (0..130).map(|_| rng.gen()).collect();
+    let b = Bits::share(&bv, &mut rng);
+    let mine = |a: &Arith, me: usize| {
+        let mut out = a.clone();
+        out.parts[(me + 2) % 3].iter_mut().for_each(|v| *v = 0);
+        out
+    };
+    let want_dot: Vec<u64> = (0..n).map(|l| (0..terms).map(|t| xv[t][l] * yv[t][l]).sum()).collect();
+    // dot − 300000 can be negative: its low 21 bits and sign come back as bits.
+    let results = run([32; 32], move |e, me| {
+        let (xm, ym): (Vec<Arith>, Vec<Arith>) = x.iter().zip(&y).map(|(a, c)| (mine(a, me), mine(c, me))).unzip();
+        let d = dot(e, &xm, &ym);
+        let opened = d.reveal(e);
+        let ring_bits = from_bits(e, &[&restrict(&b, me)]).pop().unwrap().reveal(e);
+        let low = to_int(e, &d.add_const(300_000u64.wrapping_neg()), 21).reveal(e);
+        (opened, ring_bits, low)
+    });
+    for (opened, ring_bits, low) in results {
+        assert_eq!(opened, want_dot);
+        assert_eq!(ring_bits, bv.iter().map(|&v| v as u64).collect::<Vec<_>>());
+        let want_low: Vec<u64> = want_dot.iter().map(|v| v.wrapping_sub(300_000) & ((1 << 21) - 1)).collect();
+        assert_eq!(low, want_low);
+    }
+}

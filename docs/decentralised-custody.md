@@ -119,8 +119,11 @@ received:
   hash to a registry entry is refused.
 - **Holding a record reveals nothing.** It is encrypted to a key no one
   holds, so a node storing it learns no more than a chain validator would.
-  Records must stay encrypted at rest: nodes never keep decrypted shares of
-  templates on disk, since two colluding nodes could combine them.
+- **Shares of templates at rest** (for matching on the ring, converted once
+  per record) don't lower the bar. Two colluding operators could rebuild a
+  template from them, but two operators can already rebuild the key and
+  decrypt every record. The template shares get the key's care: refreshed
+  at every hand-over and deleted by the outgoing committee.
 
 **The enrolment job** (`njd-node enroll`, section 10 step 6):
 

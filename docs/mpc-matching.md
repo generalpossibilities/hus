@@ -148,10 +148,56 @@ seconds across continents at 50 ms per round.
 Traffic fell slightly as well, because carry-save trees need fewer AND gates
 than chains of additions.
 
+## Sums of products on the ring (built, semi-honest)
+
+Most of the comparison is dot products. The iris Hamming distance with
+masks is `count = M·N` and `diff = A·N + M·B − 2·A·B` (with `A = a ∧ mₐ`,
+`M = mₐ`, and `B`, `N` for the rotated stored code). The MCC cylinder score
+is `4·dot − |a| − |b|`. On bit shares, every bit of every dot product is
+an AND gate, followed by a bit-count tree.
+
+`sdk/src/mpc/arith.rs` adds replicated sharing over Z/2⁶⁴. There a whole
+dot product costs each operator one ring element: it sums its local cross
+terms over all positions first, and only the total is reshared.
+
+- **Conversions:**
+  - bits to ring: operator 0 inputs `x₀ ⊕ x₁`, and `x₂` is already a ring
+    sharing; two elements per bit, two rounds in all;
+  - ring to bits: the three ring shares are three bit-shared integers for
+    free, so one carry-save layer and one adder give the low bits.
+- **What goes back to bits:** for MCC only the sign of
+  `4·dot − |a| − |b| − 1`, 12 bits. For the iris, the counts, which go to
+  the fusion circuit.
+- **Equal results:** the ring circuits give the same counts as the bit
+  circuits, at every shift and for every cylinder pair, and the same
+  decisions (`mpc::iris`, `mpc::mcc` and `mpc::job` tests).
+
+One comparison, 2 fingers, both records decrypted, totals for all three
+operators:
+
+| Phase | Bit layer | Ring layer |
+|---|---|---|
+| Iris counts | 564 K ANDs | 12 K ANDs, 7 KiB |
+| MCC | 4.4 M ANDs | 328 K ANDs, 216 KiB |
+| Fusion | 502 K ANDs | the same (bits) |
+| Conversion to the ring (both records) | none | 8 K ANDs, 3.0 MiB |
+| Verification of the AND gates | 17.6 M ANDs | 3.8 M ANDs, 5.4 MiB |
+| **Whole job** | **23.5 M ANDs, 27.9 MiB** | **5.1 M ANDs, 9.2 MiB** |
+
+The conversion is per record, so it belongs at enrolment, with the ring
+shares kept between jobs. Without it, a comparison is about 6 MiB, and most
+of that is verifying the fusion and MCC gates.
+
+**Not yet secure against a cheating operator:** the AND gates are verified,
+but a reshared ring product is not. SPDZ2k-style MACs come next: 16 data
+bits and 40 security bits in the 64-bit ring, with each value carrying
+`α·x`. A dot product then costs 2 elements. `njd-node` uses only the bit
+layer until then.
+
 ## Beyond three operators
 
 [decentralised-custody.md](decentralised-custody.md) designs the move to records stored
-encrypted on Acki Nacki, per-registry threshold keys that no one holds, and
+encrypted on the NotJustDex nodes (with their commitments on Acki Nacki), per-registry threshold keys that no one holds, and
 large rotating committees of NotJustDex nodes.
 
 ## Still to build
@@ -163,7 +209,11 @@ large rotating committees of NotJustDex nodes.
 - MCC cylinders in the template (version 3, about 15 KiB more per person for
   ten fingers).
 - Networking between operators, and the pairwise PRF keys agreed at setup.
-- Security against an operator who deviates is built
+- Security against an operator who deviates is built for the bit layer
   (`sdk/src/mpc/malicious.rs`): every AND gate is verified with checked
   triples before any result is opened. It costs about 13× the traffic;
   distributed zero-knowledge verification is the next optimisation.
+- MACs for the ring layer, then ring shares kept between jobs, converted
+  once at enrolment.
+- More of the fusion on the ring: `(n − 2d)²`, the band products and the
+  weighted sums are ring products and linear combinations.

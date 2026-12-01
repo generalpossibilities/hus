@@ -18,9 +18,9 @@ use alloc::vec::Vec;
 use super::cipher::{decrypt_into_shares as body_into_shares, lowmc_keystream};
 use super::custody::{cipher_key, decrypt_into_shares, SharedSecret};
 use super::fusion::fuse;
-use super::iris::{iris_shift_counts, SharedIris};
+use super::iris::{iris_shift_counts, iris_shift_counts_ring, to_ring_irises, SharedIris};
 use super::malicious::{verify_then_open, Abort};
-use super::mcc::{mcc_match, SharedFinger};
+use super::mcc::{mcc_match, mcc_match_ring, to_ring_fingers, RingFinger, SharedFinger};
 use super::rss::{Bits, Engine};
 use crate::cipher::lowmc::LowMc;
 use crate::fingerprint::mcc::{MccMatchParams, MccParams, MccTemplate};
@@ -216,6 +216,68 @@ pub fn match_records(
     Ok((opened[0], JobCost { and_gates: e.and_gates - g0, rounds: e.rounds - r0, sent_bits: e.sent_bits - s0 }))
 }
 
+/// [`match_records`] with the sums of products on the ring
+/// ([`super::arith`]): both records are decrypted into bit shares as
+/// before, converted to ring shares, compared with
+/// [`iris_shift_counts_ring`] and [`mcc_match_ring`], and fused and opened
+/// as before. The boolean gates are verified; **the ring layer is
+/// semi-honest until its MACs land**, so nothing deployed calls this yet.
+#[allow(clippy::too_many_arguments)]
+pub fn match_records_ring(
+    e: &mut Engine,
+    sk: &SharedSecret,
+    cipher: &LowMc,
+    layout: &Layout,
+    stored: &Record,
+    new: &Record,
+    threshold: u32,
+    coin: [u8; 32],
+) -> Result<(bool, JobCost), Abort> {
+    let (g0, r0, s0) = (e.and_gates, e.rounds, e.sent_bits);
+    let trace = std::env::var_os("HUS_MPC_TRACE").is_some();
+    let mut mark = (std::time::Instant::now(), e.and_gates, e.sent_bits);
+    let mut phase = |e: &Engine, name: &str| {
+        if trace {
+            eprintln!(
+                "phase {name:<10} {:>7.2} s {:>11} ANDs {:>9} KiB",
+                mark.0.elapsed().as_secs_f64(),
+                e.and_gates - mark.1,
+                (e.sent_bits - mark.2) / 8 / 1024
+            );
+        }
+        mark = (std::time::Instant::now(), e.and_gates, e.sent_bits);
+    };
+    e.log = Some(Vec::new());
+    let st = open_record(e, sk, cipher, stored).ok_or(Abort::Gate)?;
+    let nw = open_record(e, sk, cipher, new).ok_or(Abort::Gate)?;
+    phase(e, "decrypt");
+    let (si, sf) = split(layout, &st);
+    let (ni, nf) = split(layout, &nw);
+    let irises = to_ring_irises(e, &[&ni[0], &ni[1], &si[0], &si[1]]);
+    let fingers: Vec<&SharedFinger> = nf.iter().chain(sf.iter()).collect();
+    let rf = to_ring_fingers(e, &fingers);
+    phase(e, "to ring");
+    let (rnf, rsf) = rf.split_at(nf.len());
+    let mut iris_pairs = Vec::new();
+    for i in 0..2 {
+        for j in 0..2 {
+            iris_pairs.push((&irises[i], &irises[2 + j]));
+        }
+    }
+    let finger_pairs: Vec<(&RingFinger, &RingFinger)> = rnf.iter().flat_map(|a| rsf.iter().map(move |b| (a, b))).collect();
+    let counts = iris_shift_counts_ring(e, &iris_pairs, DEFAULT_MAX_SHIFT, 2);
+    phase(e, "iris");
+    let fingers = mcc_match_ring(e, &finger_pairs, &MccMatchParams::default());
+    phase(e, "mcc");
+    let reference = 0.85 * layout.iris_bits() as f32;
+    let score = fuse(e, 1, &counts, reference, &fingers, nf.len(), sf.len(), threshold);
+    phase(e, "fuse");
+    let opened = verify_then_open(e, coin, &score.duplicate)?;
+    phase(e, "verify");
+    e.log = None;
+    Ok((opened[0], JobCost { and_gates: e.and_gates - g0, rounds: e.rounds - r0, sent_bits: e.sent_bits - s0 }))
+}
+
 /// A synthetic person's matching template, for demos (feature `synth`):
 /// irises from texture seeds `1000 + 2·eyes` and `1001 + 2·eyes` (as the
 /// SDK's tests), the layout's fingers from masters `9700 + 4·id + k`;
@@ -286,5 +348,18 @@ mod tests {
         assert!(cost.and_gates > 0);
         let (dup, _) = match_records(&mut e, &sk, &cipher, &layout, &stored, &stranger, t, [77; 32]).unwrap();
         assert!(!dup, "a stranger");
+
+        // The same decisions with the sums of products on the ring.
+        let (dup, ring) = match_records_ring(&mut e, &sk, &cipher, &layout, &stored, &again, t, [78; 32]).unwrap();
+        assert!(dup, "the same person, on the ring");
+        let (dup, _) = match_records_ring(&mut e, &sk, &cipher, &layout, &stored, &stranger, t, [79; 32]).unwrap();
+        assert!(!dup, "a stranger, on the ring");
+        std::println!(
+            "2 fingers, both records decrypted and verified: bits {} ANDs, {} KiB; ring {} ANDs, {} KiB",
+            cost.and_gates,
+            cost.sent_bits / 8 / 1024,
+            ring.and_gates,
+            ring.sent_bits / 8 / 1024
+        );
     }
 }

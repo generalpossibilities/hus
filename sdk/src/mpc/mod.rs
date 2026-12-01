@@ -22,7 +22,10 @@
 //! - [`custody`]: the registry's threshold key: generated on shares,
 //!   decrypting capsules into shares, handed over between committees;
 //! - [`malicious`]: verification of every AND gate, so a cheating operator
-//!   makes the computation abort instead of changing its result.
+//!   makes the computation abort instead of changing its result;
+//! - [`arith`]: replicated sharing over Z/2⁶⁴, where a whole dot product
+//!   costs one ring element, for the sums of products in matching (semi-
+//!   honest for now).
 //!
 //! Nothing is opened along the way; the operators learn only the bits they
 //! choose to open at the end.
@@ -32,6 +35,7 @@
 //! (see [`rss::Engine::and`]), and the engine counts the AND gates, rounds
 //! and bits a networked deployment would send.
 
+pub mod arith;
 pub mod cipher;
 pub mod custody;
 pub mod fusion;

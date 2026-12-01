@@ -487,6 +487,57 @@ impl Engine {
         out
     }
 
+    /// Products over the ring Z/2⁶⁴ ([`super::arith`]): `local(i)` is party
+    /// `i`'s summand of a three-way additive sharing, computed from its own
+    /// two shares. Each party adds its share of zero
+    /// (`F(kᵢ) − F(kᵢ₊₁)`, which sum to zero) and sends the result to party
+    /// `i − 1`, as an AND does. Returns the replicated shares (only this
+    /// operator's two are filled in operator mode). Not recorded for
+    /// [`super::malicious`]: the ring layer has its own checks.
+    pub fn reshare_ring(&mut self, lanes: usize, local: &dyn Fn(usize) -> Vec<u64>) -> [Vec<u64>; 3] {
+        self.counter += 1;
+        self.rounds += 1;
+        self.sent_bits += 3 * 64 * lanes as u64;
+        let mask = |z: Vec<u64>, r: &[u64], r1: &[u64]| -> Vec<u64> {
+            z.iter().zip(r).zip(r1).map(|((v, a), b)| v.wrapping_add(*a).wrapping_sub(*b)).collect()
+        };
+        match self.me() {
+            None => {
+                let r = [self.prf(0, lanes), self.prf(1, lanes), self.prf(2, lanes)];
+                core::array::from_fn(|i| mask(local(i), &r[i], &r[(i + 1) % 3]))
+            }
+            Some(me) => {
+                let j = (me + 1) % 3;
+                let (ri, rj) = (self.prf(me, lanes), self.prf(j, lanes));
+                let zi = mask(local(me), &ri, &rj);
+                let got = self.exchange(to_bytes(&zi));
+                let mut parts: [Vec<u64>; 3] = [alloc::vec![0; lanes], alloc::vec![0; lanes], alloc::vec![0; lanes]];
+                parts[j] = from_bytes(&got, lanes);
+                parts[me] = zi;
+                parts
+            }
+        }
+    }
+
+    /// Open ring values: operator `i` sends share `i + 1` to operator
+    /// `i − 1` and receives share `i + 2`, as [`Engine::open`].
+    pub fn open_ring(&mut self, parts: &[Vec<u64>; 3]) -> Vec<u64> {
+        let lanes = parts[0].len();
+        self.rounds += 1;
+        self.sent_bits += 3 * 64 * lanes as u64;
+        let sum = |a: &[u64], b: &[u64], c: &[u64]| -> Vec<u64> {
+            a.iter().zip(b).zip(c).map(|((x, y), z)| x.wrapping_add(*y).wrapping_add(*z)).collect()
+        };
+        match self.me() {
+            None => sum(&parts[0], &parts[1], &parts[2]),
+            Some(me) => {
+                let j = (me + 1) % 3;
+                let got = self.exchange(to_bytes(&parts[j]));
+                sum(&parts[me], &parts[j], &from_bytes(&got, lanes))
+            }
+        }
+    }
+
     /// OR of every lane: `¬(¬x ∧ ¬y)`.
     pub fn or(&mut self, x: &Bits, y: &Bits) -> Bits {
         self.and(&x.not(), &y.not()).not()

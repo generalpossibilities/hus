@@ -8,7 +8,8 @@
 
 use alloc::vec::Vec;
 
-use super::rss::{and_all, popcount, Bits, Engine, Int};
+use super::arith::{dot, from_bits, to_int, Arith};
+use super::rss::{and_all, bits_for, popcount, Bits, Engine, Int};
 use crate::iris::IrisCode;
 
 /// An iris code and its mask, shared; lane `r · row_bits + p` is bit `p`
@@ -78,6 +79,74 @@ pub fn iris_shift_counts(e: &mut Engine, pairs: &[(&SharedIris, &SharedIris)], m
     IrisCounts { shifts, diff: popcount(e, &differ), count: popcount(e, &both) }
 }
 
+/// An iris code on the ring: `masked = code ∧ mask` and `mask`, as 0/1.
+#[derive(Debug, Clone)]
+pub struct RingIris {
+    pub rows: usize,
+    pub row_bits: usize,
+    pub masked: Arith,
+    pub mask: Arith,
+}
+
+/// Convert shared irises to the ring: one AND round for the masked codes,
+/// then the conversion rounds, for all of them at once.
+pub fn to_ring_irises(e: &mut Engine, irises: &[&SharedIris]) -> Vec<RingIris> {
+    let code = Bits::concat(&irises.iter().map(|i| &i.code).collect::<Vec<_>>());
+    let mask = Bits::concat(&irises.iter().map(|i| &i.mask).collect::<Vec<_>>());
+    let masked = e.and(&code, &mask);
+    let ring = from_bits(e, &[&masked, &mask]);
+    let mut at = 0;
+    irises
+        .iter()
+        .map(|i| {
+            let n = i.code.lanes;
+            let r = RingIris { rows: i.rows, row_bits: i.row_bits, masked: ring[0].slice(at, n), mask: ring[1].slice(at, n) };
+            at += n;
+            r
+        })
+        .collect()
+}
+
+/// [`iris_shift_counts`] with dot products on the ring. With `A = a ∧ mₐ`,
+/// `M = mₐ` (new) and `B = b′ ∧ m_b′`, `N = m_b′` (stored, rotated):
+/// `count = M·N` and `diff = A·N + M·B − 2·A·B`, one ring element per pair
+/// and shift each, then back to bits for the fusion.
+pub fn iris_shift_counts_ring(e: &mut Engine, pairs: &[(&RingIris, &RingIris)], max_shift: usize, step: usize) -> IrisCounts {
+    let (rows, row_bits) = (pairs[0].0.rows, pairs[0].0.row_bits);
+    let n = rows * row_bits;
+    let ms = max_shift.min(row_bits / step / 2);
+    let shifts = 2 * ms + 1;
+    let lanes = pairs.len() * shifts;
+    let cat = |f: &dyn Fn(&(&RingIris, &RingIris)) -> Arith| Arith::concat(&pairs.iter().map(f).collect::<Vec<_>>().iter().collect::<Vec<_>>());
+    let (a, ma) = (cat(&|p| p.0.masked.clone()), cat(&|p| p.0.mask.clone()));
+    let (b, mb) = (cat(&|p| p.1.masked.clone()), cat(&|p| p.1.mask.clone()));
+    // Output lanes: diff for every (pair, shift), then count.
+    let zero = Arith::zero(lanes);
+    let (mut xs, mut ys) = (Vec::with_capacity(3 * n), Vec::with_capacity(3 * n));
+    for t in 0..n {
+        let (r, p) = (t / row_bits, t % row_bits);
+        let ia: Vec<usize> = (0..lanes).map(|l| (l / shifts) * n + t).collect();
+        let ib: Vec<usize> = (0..lanes)
+            .map(|l| {
+                let s = (l % shifts) as i64 - ms as i64;
+                let rot = (s * step as i64).rem_euclid(row_bits as i64) as usize;
+                (l / shifts) * n + r * row_bits + (p + row_bits - rot) % row_bits
+            })
+            .collect();
+        let (at, mt, bt, nt) = (a.gather(&ia), ma.gather(&ia), b.gather(&ib), mb.gather(&ib));
+        // A·N (diff) with M·N (count); M·B with nothing; −2·A·B with nothing.
+        xs.push(Arith::concat(&[&at, &mt]));
+        ys.push(Arith::concat(&[&nt, &nt]));
+        xs.push(Arith::concat(&[&mt, &zero]));
+        ys.push(Arith::concat(&[&bt, &zero]));
+        xs.push(Arith::concat(&[&at.scale(2u64.wrapping_neg()), &zero]));
+        ys.push(Arith::concat(&[&bt, &zero]));
+    }
+    let both = dot(e, &xs, &ys);
+    let int = to_int(e, &both, bits_for(n as u64) + 1);
+    IrisCounts { shifts, diff: int.slice(0, lanes), count: int.slice(lanes, lanes) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +174,11 @@ mod tests {
                 assert_eq!((diff[l] as u32, count[l] as u32), (d, n), "pair {k} shift {s}");
             }
         }
+
+        // The ring version gives the same counts.
+        let ring = to_ring_irises(&mut e, &[&sa, &se, &so]);
+        let out = iris_shift_counts_ring(&mut e, &[(&ring[0], &ring[1]), (&ring[0], &ring[2])], DEFAULT_MAX_SHIFT, 2);
+        assert_eq!(out.diff.reveal(&mut e), diff);
+        assert_eq!(out.count.reveal(&mut e), count);
     }
 }
