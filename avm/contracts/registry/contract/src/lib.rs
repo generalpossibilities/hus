@@ -117,6 +117,16 @@ fn write(input: &MessageInput<'_>, u: core::Update) -> MessageOutput {
     }
 }
 
+/// The owner key slot's value: all zero, no owner.
+const NO_OWNER: [u8; 32] = [0; 32];
+
+fn unchanged(input: &MessageInput<'_>) -> MessageOutput {
+    match input.required_state_output_mode {
+        StateOutputMode::FullReplace => MessageOutput::success(StateUpdate::FullReplace(input.state.to_vec())),
+        StateOutputMode::DataPatchList => MessageOutput::success(StateUpdate::DataPatchList(Vec::new())),
+    }
+}
+
 struct Registry;
 
 impl Contract for Registry {
@@ -127,13 +137,24 @@ impl Contract for Registry {
         let Some(data) = bytes_argument(deploy.init_data()) else {
             return MessageOutput::failure(generated::errors::INVALID_INPUT);
         };
-        match core::init(&deploy.owner_id(), data) {
+        // No owner, ever: the key slot is zero, so the network refuses every
+        // external call (`AccountKeyNotAllowed`) and the registry is reached
+        // only by internal messages, from operators' and users' own
+        // wallets. Every change is authorised inside: committee signatures
+        // (enroll, revoke, rotate) or a membership proof (signup). Nothing
+        // writes the slot afterwards, and no method upgrades the code.
+        match core::init(&NO_OWNER, data) {
             Ok(state) => MessageOutput::success(StateUpdate::FullReplace(state)),
             Err(e) => MessageOutput::failure(status(e)),
         }
     }
 
     fn process_message(input: MessageInput<'_>) -> MessageOutput {
+        // Funds for the registry's rent, from anyone (a wallet's or the
+        // faucet's `wallet.receive`): accepted, nothing else changes.
+        if input.message.method_id() == generated::methods::WALLET_RECEIVE {
+            return unchanged(&input);
+        }
         let Some(body) = bytes_argument(input.message.body()) else {
             return MessageOutput::failure(generated::errors::INVALID_INPUT);
         };

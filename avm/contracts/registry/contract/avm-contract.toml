@@ -22,22 +22,28 @@ name = "bytes"
 [[abi.methods]]
 name = "registry.enroll"
 input_type_id = 2
-caller = "external"
+caller = "internal"
 
 [[abi.methods]]
 name = "registry.revoke"
 input_type_id = 2
-caller = "external"
+caller = "internal"
 
 [[abi.methods]]
 name = "registry.rotate"
 input_type_id = 2
-caller = "external"
+caller = "internal"
 
 [[abi.methods]]
 name = "registry.signup"
 input_type_id = 2
-caller = "external"
+caller = "internal"
+
+# Funds for rent, from anyone; the same id as the wallet example's receive.
+[[abi.methods]]
+name = "wallet.receive"
+input_type_id = 2
+caller = "internal"
 
 [[abi.errors]]
 status_code = 3100

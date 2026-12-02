@@ -12,6 +12,25 @@ hasn't signed up here before?" without ever holding biometric data.
 - **`core/examples/fixtures.rs`**: test committee (fixed seeds, **never for real
   use**), init data and signed call bodies.
 
+## No owner
+
+The registry has **no owner**. `init` writes an all-zero owner key whatever
+the deploy names, and nothing writes the slot afterwards, so the network
+refuses every external call to it (`AccountKeyNotAllowed`, before any
+charge). It is reached only by internal messages, from the operators' and
+users' own wallets, which pay their own fees.
+
+- **Every change is authorised inside:** the committee's signatures
+  (`enroll`, `revoke`, `rotate`) or a membership proof (`signup`). Who
+  sends the message doesn't matter.
+- **The code can't be replaced:** an AVM upgrade needs the contract to
+  answer the upgrade method, and the registry refuses it like any unknown
+  method.
+- **`wallet.receive`:** value-only messages (rent) are accepted from anyone
+  and change nothing; the faucet's and wallets' standard method id.
+
+Anyone can check the first 32 bytes of the registry's state: all zero.
+
 ## How it works
 
 The matching committee (t-of-n Ed25519 keys) compares a new person's iris and
@@ -32,6 +51,9 @@ what may enter. On chain the registry keeps:
 | `registry.revoke` | index ‖ 20 siblings ‖ sigs | t-of-n over (address, operation counter, index) | checks the path against the root, zeroes the leaf, **forgets older roots** |
 | `registry.rotate` | t ‖ n ‖ keys ‖ sigs | t-of-n of the current committee, over the counter | replaces the committee |
 | `registry.signup` | root ‖ scope ‖ nullifier ‖ signal ‖ proof | a Halo2 membership proof, verified on chain | root must be current or recent, scope this registry's, nullifier unused; records it |
+| `wallet.receive` | none | anyone (value only) | nothing: funds the registry's rent |
+
+Every method is called by internal message (`caller = "internal"`).
 
 Signatures name the registry's address and a value that moves after every use
 (the next index, or the counter), so they can't be replayed here or used on
@@ -40,7 +62,7 @@ member.
 
 `init` data: scope (32 bytes, the app's nullifier scope) ‖ t ‖ n ‖ n × Ed25519 key.
 
-State: a 2,296-byte header (owner, configuration, committee, root, root
+State: a 2,296-byte header (owner key slot, always zero; configuration, committee, root, root
 history, tree frontier) and 65-byte log entries. Capacity: about 16,000 people
 per registry under SDK 0.6.5's 1 MiB account data limit (4× under 0.6.6);
 splitting a registry across accounts comes later.

@@ -15,7 +15,7 @@ case $cmd in
   chain)
     rm -rf chain store-0 store-1 shares-0 shares-1 epoch-0 epoch-1
     python3 ~/njd-enrol-demo/enrol_demo.py setup --sdk ~/.local/share/avm-sdk/current \
-      --registry ~/hus-066/registry/contract/target/avm --committee committee.json --out chain > chain.log
+      --registry ~/hus-066/registry/contract/target/avm --wallet ~/hus-066/examples/njd-demo-wallet/target/avm --committee committee.json --out chain > chain.log
     python3 -c "import json;print(json.load(open('chain/chain.json'))['registry'])" ;;
   servers)
     (setsid nohup ./njd-node chain-serve chain/chain.json 127.0.0.1:9300 > chain-serve.log 2>&1 < /dev/null &)

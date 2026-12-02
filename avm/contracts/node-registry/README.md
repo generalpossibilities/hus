@@ -15,9 +15,10 @@ duty of NotJustDex nodes. This is step 4 of
 
 ## Methods
 
-Nodes and apps call through their own AVM accounts, because on AVM only an
-account's owner key may send it external messages, and only internal
-messages carry value.
+Nodes and apps call through their own AVM accounts (wallets). The node
+registry has **no owner**: `init` writes an all-zero owner key, so the
+network refuses every external call to it, and `advance` and `slash` are
+open to any wallet. The stand test checks both.
 
 | Method | Caller | Body / value | Effect |
 |---|---|---|---|

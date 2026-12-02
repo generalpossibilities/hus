@@ -10,7 +10,6 @@
 //! njd-node seal-station <pk.bin> <chain.json> <out dir> [fingers]   → records from the station pipeline (synthetic sessions)
 //! njd-node handover  <old committee> <new committee> <key> <old share|-> <chain> <store> <shares> <epoch> <new share> [fingers]
 //! njd-node committee-from <chain.json> <addresses.json> <job> <out> → committee.json from the node registry's committee
-//! njd-node forwarder <chain.json with the owner key> [addr]         → relays committee-signed registry calls
 //! njd-node chain-serve <stand chain.json> [addr]                    → the chain RPC other machines' operators use
 //! njd-node serve     <store dir> <chain.json> <policy.json> [addr]   → the stations' upload endpoint (vouched records only)
 //! njd-node fetch-revocations <out file>                             → Google's Android attestation revocation list
@@ -50,7 +49,6 @@
 
 mod admission;
 mod chain;
-mod forwarder;
 mod net;
 mod secret;
 mod store;
@@ -351,6 +349,36 @@ fn shared_admission(e: &mut Engine, st: &store::Store, policy: &admission::Polic
     }
 }
 
+/// How long each operator waits for the one before it to land a signed
+/// call before submitting it itself.
+const TURN: Duration = Duration::from_secs(60);
+
+/// Submit a committee-signed call in turn: operator 0 at once, each next one
+/// only if the registry still hasn't changed after its turn. No single
+/// operator can withhold a call the committee signed. Every operator holds
+/// the same signatures, so any of them can build the same body.
+fn submit_in_turn(ch: &chain::Chain, turn: usize, method: &str, body: &[u8], before: &[u8]) -> Res<Value> {
+    // Drill: NJD_DRILL_WITHHOLD=<turn> makes that operator sign but never
+    // submit, as a withholding operator would.
+    if std::env::var("NJD_DRILL_WITHHOLD").ok().and_then(|v| v.parse::<usize>().ok()) == Some(turn) {
+        return Ok(json!({"status": "withheld (drill)", "by": "nobody: this operator withheld"}));
+    }
+    let start = Instant::now();
+    while start.elapsed() < TURN * turn as u32 {
+        if ch.raw_state(&ch.registry)? != before {
+            return Ok(json!({"status": "ok", "by": "an earlier operator"}));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    if ch.raw_state(&ch.registry)? != before {
+        return Ok(json!({"status": "ok", "by": "an earlier operator"}));
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let mut r = ch.call(&ch.registry, method, body, now)?;
+    r["by"] = json!("this operator");
+    Ok(r)
+}
+
 /// Whether all three operators reached `ok`.
 fn all_agree(e: &mut Engine, ok: bool) -> bool {
     let [p, n] = e.broadcast(vec![ok as u8]);
@@ -474,6 +502,7 @@ fn run(args: &[String]) -> Res<Value> {
                 ("other-scan", 82, 82, 1, 0),  // person 82's fresh scan, to remove their own slot
                 ("newcomer", 84, 84, 0, 0),
                 ("newcomer-2", 85, 85, 0, 0),
+                ("withheld", 86, 86, 0, 0),  // enrolled although operator 0 withholds its submission
             ];
             let mut sizes = 0;
             for (name, eyes, id, visit, reasons) in people {
@@ -735,18 +764,16 @@ fn run(args: &[String]) -> Res<Value> {
                     }
                 }
                 sigs.sort();
-                if i == 0 {
-                    let mut body = vec![t_new, keys.len() as u8];
-                    keys.iter().for_each(|k| body.extend(k));
-                    body.push(2);
-                    for (k, s) in sigs.iter().take(2) {
-                        body.push(*k as u8);
-                        body.extend(s);
-                    }
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-                    let r = ch.call(&ch.registry, "registry.rotate", &body, now)?;
-                    result["rotated"] = json!(r.get("status").cloned().unwrap_or_default());
+                let mut body = vec![t_new, keys.len() as u8];
+                keys.iter().for_each(|k| body.extend(k));
+                body.push(2);
+                for (k, s) in sigs.iter().take(2) {
+                    body.push(*k as u8);
+                    body.extend(s);
                 }
+                let r = submit_in_turn(&ch, i, "registry.rotate", &body, &view.raw)?;
+                result["rotated"] = json!(r.get("status").cloned().unwrap_or_default());
+                result["rotated_by"] = r["by"].clone();
                 result["records_handed"] = json!(handed.len());
                 // Every old operator deletes its old key share: continuing ones
                 // hold the new one (written above), and old shares must not
@@ -783,21 +810,11 @@ fn run(args: &[String]) -> Res<Value> {
             fs::write(args.get(4).ok_or(usage)?, v.to_string()).map_err(die)?;
             Ok(json!({"epoch": epoch, "threshold": t, "members": keys.len()}))
         }
-        Some("forwarder") => {
-            // The only holder of the registry's owner key: relays a registry
-            // call only if the registry would accept it now (src/forwarder.rs).
-            let ch = chain::Chain::open(args.get(1).ok_or("forwarder <chain.json with the owner key> [listen addr]")?)?;
-            if ch.forwarder.is_some() {
-                return Err("the forwarder's own chain.json must sign, not forward".into());
-            }
-            forwarder::serve(&ch, args.get(2).map(String::as_str).unwrap_or("127.0.0.1:9320"))?;
-            Ok(json!({"stopped": true}))
-        }
         Some("chain-serve") => {
             // node1's stand behind the chain RPC, for operators on other
             // machines (through SSH tunnels: it binds to loopback). Only the
             // registry's enrol and revoke calls are relayed; on the AVM
-            // network this is the network's API and the forwarder.
+            // network this is the network's API (calls go from each operator's wallet).
             let ch = chain::Chain::open(args.get(1).ok_or("chain-serve <chain.json> [listen addr]")?)?;
             if !ch.is_stand() {
                 return Err("chain-serve needs a stand chain.json".into());
@@ -1066,8 +1083,8 @@ fn run(args: &[String]) -> Res<Value> {
             }
 
             // Every operator signs the same message (the registry's nonce
-            // makes each revocation's signatures single-use); operator 0
-            // submits two with the leaf's path.
+            // makes each revocation's signatures single-use); they submit two
+            // with the leaf's path, in turn.
             let msg = chain::revoke_message(&registry, view.nonce, index);
             let mine = ed25519_dalek::Signer::sign(&key, &msg).to_bytes();
             let [sp, sn] = e.broadcast(mine.to_vec());
@@ -1081,18 +1098,16 @@ fn run(args: &[String]) -> Res<Value> {
             // The request is kept beside the record, for audit.
             st.put_removal(&rc, &request)?;
             let mut result = json!({"operator": me, "outcome": "removed: signed", "index": index, "kind": kind, "detail": detail, "record": hex::encode(rc)});
-            if me == 0 {
-                let mut body = index.to_le_bytes().to_vec();
-                body.extend(chain::revoke_path(&view.raw, index)?);
-                body.push(2);
-                for (i, s) in sigs.iter().take(2) {
-                    body.push(*i as u8);
-                    body.extend_from_slice(s);
-                }
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-                let r = ch.submit_revoke(&body, now)?;
-                result["submitted"] = json!(r.get("status").cloned().unwrap_or_default());
+            let mut body = index.to_le_bytes().to_vec();
+            body.extend(chain::revoke_path(&view.raw, index)?);
+            body.push(2);
+            for (i, s) in sigs.iter().take(2) {
+                body.push(*i as u8);
+                body.extend_from_slice(s);
             }
+            let r = submit_in_turn(&ch, me, "registry.revoke", &body, &view.raw)?;
+            result["submitted"] = json!(r.get("status").cloned().unwrap_or_default());
+            result["submitted_by"] = r["by"].clone();
             let after = ch.registry_view()?;
             result["active_after"] = json!(after.active.len());
             result["removed_after"] = json!(after.revoked.len());
@@ -1331,7 +1346,8 @@ fn run(args: &[String]) -> Res<Value> {
             }
             shares.save(&new_c, me, &tag(&new_c), &s.new_shares)?;
 
-            // 4. New to this registry: every operator signs; operator 0 submits.
+            // 4. New to this registry: every operator signs, and they submit in
+            // turn from their own wallets.
             let msg = chain::enroll_message(&registry, index, &identity, &new_c);
             let mine = ed25519_dalek::Signer::sign(&key, &msg).to_bytes();
             let [sp, sn] = e.broadcast(mine.to_vec());
@@ -1344,24 +1360,22 @@ fn run(args: &[String]) -> Res<Value> {
             let mut result = json!({"operator": me, "outcome": "new: signed", "index": index,
                 "job": summary, "seconds": t.elapsed().as_secs_f64(),
                 "bytes_sent": sent.load(std::sync::atomic::Ordering::Relaxed)});
-            if me == 0 {
-                let mut body = identity.to_vec();
-                body.extend_from_slice(&new_c);
-                body.push(2);
-                for (i, s) in sigs.iter().take(2) {
-                    body.push(*i as u8);
-                    body.extend_from_slice(s);
-                }
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-                let r = ch.submit_enroll(&body, now)?;
-                result["submitted"] = json!(r.get("status").cloned().unwrap_or_default());
-                let (after, _) = ch.registry_enrolments()?;
-                result["registry_count_after"] = json!(after);
+            let mut body = identity.to_vec();
+            body.extend_from_slice(&new_c);
+            body.push(2);
+            for (i, s) in sigs.iter().take(2) {
+                body.push(*i as u8);
+                body.extend_from_slice(s);
             }
+            let r = submit_in_turn(&ch, me, "registry.enroll", &body, &view.raw)?;
+            result["submitted"] = json!(r.get("status").cloned().unwrap_or_default());
+            result["submitted_by"] = r["by"].clone();
+            let (after, _) = ch.registry_enrolments()?;
+            result["registry_count_after"] = json!(after);
             st.end_attempt(&new_c);
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | vouch | committee-from | handover | forwarder | chain-serve | serve | fetch-revocations | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | vouch | committee-from | handover | chain-serve | serve | fetch-revocations | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
     }
 }
 

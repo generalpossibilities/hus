@@ -57,7 +57,8 @@ _, init = run('init', '--dapp-id', '13' * 32)
 ids = init['identities']
 times = lambda: ['--block-time', t, '--created-at', t, '--expire-at', t + 3600]
 
-# The node registry, owned by the package owner.
+# The node registry. Its init writes a zero owner key whatever the deploy
+# names, so no one owns it.
 art = contract / 'target/avm'
 init_hex = subprocess.check_output([fixtures, 'init'], text=True).strip()
 dep = ['--wasm', art / 'contract.wasm', '--acab', art / 'contract.acab', '--descriptor', art / 'contract.descriptor',
@@ -144,7 +145,8 @@ for i, stake in enumerate([4000, 1000, 1000, 1000, 1000]):
 _, out = send(0, 'node.join', bodies['joins'][0], value=1000)
 expect('the same account joins twice', out, 3304)
 code, out = external('node.join', bodies['joins'][0])
-check('join from an external message is refused', code != 0 and out.get('status_code') == 3302, got=out.get('status_code'))
+check('no owner: the network refuses any external call', code != 0 and 'AccountKeyNotAllowed' in json.dumps(out), got=str(out)[:160])
+check('the owner key slot is zero', reg_state()[:32] == bytes(32))
 s = reg_state()
 check('stakes recorded', [node(s, i)['stake'] for i in range(5)] == [4000, 1000, 1000, 1000, 1000])
 
@@ -161,11 +163,12 @@ expect('a reveal that does not match', out, 3309)
 for i in range(4):
     _, out = send(i, 'node.reveal', bodies['reveals'][0][i])
     expect(f'node {i} reveals', out, 0)
-code, out = external('node.advance', '')
-check('advance before the epoch ends', out.get('status_code') == 3310, got=out.get('status_code'))
+# `advance` and `slash` are open to anyone: here the app's wallet.
+_, out = send(5, 'node.advance')
+expect('advance before the epoch ends', out, 3310)
 t = T0 + 101
-code, out = external('node.advance', '')
-check('advance (epoch 0 -> 1)', code == 0, receipt=out.get('receipt', {}).get('charged_shells'))
+_, out = send(5, 'node.advance')
+expect('advance (epoch 0 -> 1), from a wallet', out, 0)
 s = reg_state()
 epoch, members = committee(s)
 check('committee of 3 distinct nodes', epoch == 1 and len(set(members)) == 3, members=members)
@@ -182,8 +185,8 @@ t = start + 45
 for i in range(5):
     send(i, 'node.reveal', bodies['reveals'][1][i])
 t = start + 101
-code, out = external('node.advance', '')
-check('advance (epoch 1 -> 2)', code == 0)
+_, out = send(5, 'node.advance')
+expect('advance (epoch 1 -> 2)', out, 0)
 s = reg_state()
 rewards = [node(s, i)['rewards'] for i in range(5)]
 paid = sorted(r for r in rewards if r)
@@ -201,10 +204,10 @@ _, out = send(w, 'node.withdraw', le(RECEIVE, 8))
 expect('withdrawing again', out, 3311)
 
 # Slashing.
-code, out = external('node.slash', bodies['slash_wrong_node'])
-check('evidence blamed on the wrong node is refused', out.get('status_code') == 3312, got=out.get('status_code'))
-code, out = external('node.slash', bodies['slash_node_1'])
-check('double-signing node 1 is slashed', code == 0)
+_, out = send(5, 'node.slash', bodies['slash_wrong_node'])
+expect('evidence blamed on the wrong node is refused', out, 3312)
+_, out = send(5, 'node.slash', bodies['slash_node_1'])
+expect('double-signing node 1 is slashed', out, 0)
 s = reg_state()
 check('node 1: status slashed, stake 0', node(s, 1)['status'] == 3 and node(s, 1)['stake'] == 0)
 check('node 1 is out of the committee', 1 not in committee(s)[1], committee=committee(s)[1])

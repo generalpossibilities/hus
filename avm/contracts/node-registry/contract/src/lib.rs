@@ -96,7 +96,10 @@ impl Contract for Registry {
         let Some(data) = bytes_argument(deploy.init_data()) else {
             return MessageOutput::failure(generated::errors::INVALID_INPUT);
         };
-        match core::init(&deploy.owner_id(), data, input.context.block_time) {
+        // No owner, ever: a zero key slot, so the network refuses every
+        // external call and nodes act through their own wallets (`advance`
+        // and `slash` are open to any wallet).
+        match core::init(&[0; 32], data, input.context.block_time) {
             Ok(state) => MessageOutput::success(StateUpdate::FullReplace(state)),
             Err(e) => MessageOutput::failure(status(e)),
         }

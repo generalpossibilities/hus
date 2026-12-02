@@ -235,7 +235,7 @@ Keys (on node1, in `~/njd-shellnet-demo`, mode 0600):
 The Block Manager shows a draw once its block is final, a few seconds
 after `advance`; the script waits for it.
 
-## The forwarder (2026-12-02)
+## The forwarder (2026-12-02; removed 2026-12-03, see "No one holds a key")
 
 On AVM only an account's owner key may send it external messages, so some
 process must sign the registry's calls. `njd-node forwarder`
@@ -526,6 +526,43 @@ For all three, the station's commitment equals the one the nodes compute
 when filing the record. Sealing took about 27 s per record, almost all of
 it rendering the synthetic frames, which a real scanner supplies.
 
+## No one holds a key over the registries (2026-12-03)
+
+HUS registries and the node registry are now deployed with **no owner**.
+Their `init` writes an all-zero owner key, which AVM treats as no owner: the
+network refuses every external call to them before any charge
+(`AccountKeyNotAllowed`). They are reached only by internal messages from
+participants' own wallets. Nothing writes the key afterwards, and neither
+contract answers AVM's upgrade method, so their code can't be replaced.
+
+- **Operators submit from their own wallets.** `chain.json` names the
+  operator's wallet (`"wallet": {"address", "key", "acab"}`; on the stand
+  only the address). A committee-signed call goes out as `wallet.send` to
+  the registry, and the operator's wallet pays its fee.
+- **No single operator can withhold a call.** Every operator holds the
+  same signatures, so any of them can build the same body. Operator 0
+  submits at once; each next one submits only if the registry still hasn't
+  changed after its 60-second turn (`submit_in_turn`). This applies to
+  enrolments, removals and the hand-over's rotation.
+- **The forwarder is gone.** It held the registry's owner key and was the
+  one process every call went through. `njd-node forwarder` and its
+  service file are removed.
+- **Rent:** anyone can fund a registry with a value-only message on the
+  standard `wallet.receive` id.
+
+On node1's stand:
+- The node registry's own test passed every check, including that an
+  owner-signed call is refused, that the owner slot reads zero, and that
+  `advance` and `slash` work from an ordinary wallet.
+- The enrolment demo's setup confirmed that the HUS registry's owner slot
+  is zero, that an owner-signed call is refused, and that funding from a
+  wallet is accepted. Every enrolment and removal was then submitted from
+  the wallet, with all outcomes unchanged.
+
+**Shellnet still runs the earlier deployment,** whose registries have owner
+keys and whose forwarder service holds one. Moving it means new
+deployments and retiring that service.
+
 ## Secrets sealed at rest, wiped in memory (2026-12-03)
 
 Set `NJD_PASSPHRASE_FILE` to a file holding the node's passphrase (at
@@ -553,9 +590,8 @@ the signing key and the registry key's share are wiped when dropped
 (`zeroize`). Values computed during a job aren't wiped one by one; they
 live only for the job.
 
-**Not covered:** the forwarder's owner key belongs to the AVM stand
-profile. Moving it into an HSM or a cloud KMS needs hardware or a provider
-choice.
+The forwarder's owner key, which this section left open, no longer exists
+(next section above).
 
 On node1 the whole enrolment demo ran with a passphrase, with the same
 outcomes. Afterwards the key shares and all kept and epoch share files

@@ -97,8 +97,8 @@ def join(c, key_path):
 
 def advance(c):
     time.sleep(max(0, c['epoch_started'] + EPOCH_SECONDS + 1 - time.time()))
-    code, r = stand(c, 'call', '--address', c['node_registry'], '--method', 'node.advance', '--args-json', json.dumps('0x'),
-                    '--identity', 'package-owner', '--extra-currencies', '', *times(), '--fuel-fee-shells', 1100)
+    # No owner: anyone advances, here through the first wallet.
+    code, r = send(c, 0, 'node.advance', '', 0)
     assert code == 0, r
     c['epoch_started'] = time.time()
 
@@ -125,6 +125,8 @@ elif a.cmd == 'hus':
     committee = '02' + le(len(members), 1) + ''.join(m['key'] for m in members)
     scope = (77).to_bytes(32, 'little').hex()
     c['registry'] = deploy(c, a.registry, '687573', scope + committee, c['package_owner'])
+    # The operators submit through a wallet (no one owns the registry).
+    c['wallet'] = {'address': c['wallets'][0]}
     a.chain.write_text(json.dumps(c, indent=1))
     print(json.dumps({'registry': c['registry']}))
 else:

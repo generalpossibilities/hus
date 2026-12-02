@@ -24,7 +24,7 @@ for i in 0 1 2; do $N dkg committee.json $i key$i.json out > dkg$i.log 2>&1 & do
 echo "dkg: $(cut -c1-140 dkg0.log)"
 $N seal-store out/pk.bin recs 4 | tee seal.log
 rm -rf chain store-0 store-1 store-2 shares-0 shares-1 shares-2 epoch-0 epoch-1 epoch-2
-python3 enrol_demo.py setup --sdk $SDK --registry ~/hus-066/registry/contract/target/avm --committee committee.json --out chain
+python3 enrol_demo.py setup --sdk $SDK --registry ~/hus-066/registry/contract/target/avm --wallet ~/hus-066/examples/njd-demo-wallet/target/avm --committee committee.json --out chain | tee setup.log
 
 for k in agent remover rogue; do [ -f $k.json ] || ./njd-node keygen $k.json > /dev/null; done
 python3 -c "import json;pub=lambda k: json.load(open(k+'.json'))['public'];print(json.dumps({'agents': [pub('agent')], 'require_agent': True, 'removers': [pub('remover')]}))" > admission.json
@@ -41,7 +41,7 @@ reshuffle() {
 audit() { for i in 0 1 2; do echo "audit store-$i: $(./njd-node audit store-$i chain/chain.json)"; done; }
 
 declare -A C
-for name in stored returning poor lenses lenses-audited lenses-missed lenses-retry stranger other late late-again other-again other-scan; do C[$name]=$(put $name); done
+for name in stored returning poor lenses lenses-audited lenses-missed lenses-retry stranger other late late-again other-again other-scan withheld; do C[$name]=$(put $name); done
 
 echo "-- before any epoch: everyone compared in full"
 for name in stored returning stranger other; do enroll $name ${C[$name]}; done
@@ -92,6 +92,10 @@ remove rogue $(index_of late) req-rogue.json
 ./njd-node removal chain/chain.json remover.json $(index_of late) fake evidence.txt req-cause.json > /dev/null
 remove cause $(index_of late) req-cause.json
 audit
+
+echo "-- operator 0 signs but withholds the submission: operator 1 submits from its own wallet after its turn (60 s)"
+NJD_DRILL_WITHHOLD=0 enroll withheld ${C[withheld]}
+for i in 0 1 2; do echo "   op$i: $(python3 -c "import json;d=json.load(open('enrol-withheld-$i.log'));print(d.get('submitted'), '|', d.get('submitted_by'), '| count after', d.get('registry_count_after'))")"; done
 
 echo "-- records sealed by the station pipeline: reflex, iris codes, lens check, report, encryption"
 ./njd-node seal-station out/pk.bin chain/chain.json recs 4 | tee station.log

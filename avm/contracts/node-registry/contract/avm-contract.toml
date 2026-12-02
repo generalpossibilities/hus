@@ -57,10 +57,12 @@ caller = "internal"
 [[abi.methods]]
 name = "node.advance"
 input_type_id = 2
+caller = "internal"
 
 [[abi.methods]]
 name = "node.slash"
 input_type_id = 2
+caller = "internal"
 
 [[abi.errors]]
 status_code = 3300

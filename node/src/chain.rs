@@ -9,9 +9,14 @@
 //!   `{"stand_bin", "state", "profile", "registry"}`;
 //! - **an RPC endpoint**: `{"rpc": "http://host:port", "registry"}`. Today
 //!   that is `njd-node chain-serve` in front of node1's stand, so operators
-//!   on other machines share one chain; on the AVM network it becomes the
-//!   network's API for reads and the forwarder for submissions (external
-//!   calls are owner-signed on AVM). The layouts below stay the same.
+//!   on other machines share one chain;
+//! - **Shellnet**, Acki Nacki's public AVM test network.
+//!
+//! **No one holds a key over the registries.** Their owner key slot is zero,
+//! so the network refuses every external call to them. An operator submits
+//! a committee-signed call from **its own wallet** (`"wallet"` in
+//! `chain.json`), which sends it to the registry as an internal message
+//! and pays the fee; the registry checks the committee's signatures itself.
 //!
 //! RPC: `GET /state?address=…` → `{"raw_state": hex}`;
 //! `POST /call` `{"address", "method", "body": hex, "block_time"}` → the
@@ -28,8 +33,42 @@ enum Backend {
     Stand { bin: String, state: String, profile: String },
     Rpc { url: String },
     /// Acki Nacki's public AVM test network: reads from the Block Manager,
-    /// sends to the node, signed with the registry's owner key.
-    Shellnet { node: String, reader: String, stand_bin: String, profile: String, owner_key: String, acab: String },
+    /// sends to the node.
+    Shellnet { node: String, reader: String, stand_bin: String, profile: String },
+}
+
+/// This operator's own wallet (the SDK's example wallet): its address and,
+/// on a network, the file of its owner key and the wallet's ABI. On the
+/// stand the stand's `user` identity signs.
+pub struct Wallet {
+    pub address: String,
+    key: String,
+    acab: String,
+}
+
+/// Registry method ids (from the contract's ABI; the names' hashes).
+fn method_id(method: &str) -> Res<u64> {
+    Ok(match method {
+        "registry.enroll" => 0x408531d241c4df13,
+        "registry.revoke" => 0x1d03c17636abaac4,
+        "registry.rotate" => 0x9bfbad8c5d162604,
+        "registry.signup" => 0xdb5c5cf4420b7e5a,
+        _ => return Err(format!("no method id for {method}")),
+    })
+}
+
+/// `wallet.send`'s argument: destination ‖ method id ‖ the internal
+/// message's FUEL reserve ‖ callback ‖ no extra currencies ‖ the call's ABI
+/// bytes (length-prefixed body).
+fn wallet_send_args(dest: &str, method: &str, body: &[u8]) -> Res<String> {
+    let mut a = address_bytes(dest)?.to_vec();
+    a.extend_from_slice(&method_id(method)?.to_le_bytes());
+    a.extend_from_slice(&100_000u128.to_le_bytes());
+    a.push(1);
+    a.push(0);
+    a.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    a.extend_from_slice(body);
+    Ok(serde_json::to_string(&format!("0x{}", hex::encode(a))).unwrap())
 }
 
 /// `chain.json`: the stand's files, or an RPC URL; the HUS registry; and
@@ -38,9 +77,7 @@ pub struct Chain {
     backend: Backend,
     pub registry: String,
     pub node_registry: Option<String>,
-    /// Registry calls go to this forwarder (`njd-node forwarder`), which
-    /// holds the owner key, instead of being signed here.
-    pub forwarder: Option<String>,
+    pub wallet: Option<Wallet>,
 }
 // Registry layout (avm/contracts/registry/core).
 const REG_COUNT: usize = 80;
@@ -226,15 +263,11 @@ impl Chain {
         let s = |k: &str| v[k].as_str().map(str::to_string).ok_or(format!("chain.json: {k}"));
         let backend = if let Some(sn) = v.get("shellnet") {
             let f = |k: &str| sn[k].as_str().map(str::to_string).ok_or(format!("chain.json: shellnet.{k}"));
-            // Signing fields only where calls are signed here (the forwarder).
-            let o = |k: &str| sn[k].as_str().unwrap_or_default().to_string();
             Backend::Shellnet {
                 node: f("node")?,
                 reader: f("reader")?.trim_end_matches('/').to_string(),
-                stand_bin: o("stand_bin"),
-                profile: o("profile"),
-                owner_key: o("owner_key"),
-                acab: o("acab"),
+                stand_bin: sn["stand_bin"].as_str().unwrap_or_default().to_string(),
+                profile: sn["profile"].as_str().unwrap_or_default().to_string(),
             }
         } else {
             match v["rpc"].as_str() {
@@ -246,7 +279,11 @@ impl Chain {
             backend,
             registry: v["registry"].as_str().unwrap_or_default().to_string(),
             node_registry: v["node_registry"].as_str().map(str::to_string),
-            forwarder: v["forwarder"].as_str().map(|u| u.trim_end_matches('/').to_string()),
+            wallet: v["wallet"]["address"].as_str().map(|a| Wallet {
+                address: a.to_string(),
+                key: v["wallet"]["key"].as_str().unwrap_or_default().to_string(),
+                acab: v["wallet"]["acab"].as_str().unwrap_or_default().to_string(),
+            }),
         })
     }
 
@@ -309,66 +346,57 @@ impl Chain {
         hex::decode(v["raw_state"].as_str().ok_or("no raw_state")?).map_err(|e| e.to_string())
     }
 
-    /// A call to `method` of `address` with a byte body: through the stand
-    /// (as the owner identity) or the RPC endpoint.
+    /// A call to `method` of `address` with a byte body, sent by this
+    /// operator's wallet as an internal message (on the stand or a network),
+    /// or through the RPC endpoint, which sends it with its own. Waits until
+    /// the registry's state shows it, since callers read it right after.
     pub fn call(&self, address: &str, method: &str, body: &[u8], block_time: u64) -> Res<Value> {
-        if let (Some(url), Some(m)) = (&self.forwarder, method.strip_prefix("registry.")) {
-            if address != self.registry {
-                return Err("the forwarder relays only this registry's calls".into());
-            }
-            return match ureq::post(&format!("{url}/registry/{m}")).send_string(&hex::encode(body)) {
-                Ok(r) => r.into_json().map_err(|e| format!("forwarder: {e}")),
-                Err(ureq::Error::Status(_, r)) => Ok(r.into_json().unwrap_or_else(|e| serde_json::json!({"status": "refused", "error": e.to_string()}))),
-                Err(e) => Err(format!("forwarder: {e}")),
-            };
-        }
-        match &self.backend {
-            Backend::Stand { .. } => {
-                let t = block_time.to_string();
-                let (c, x) = ((block_time - 1).to_string(), (block_time + 3600).to_string());
-                let args = serde_json::to_string(&format!("0x{}", hex::encode(body))).unwrap();
-                self.stand(&[
-                    "call", "--address", address, "--method", method, "--args-json", &args, "--identity", "package-owner",
-                    "--extra-currencies", "", "--block-time", &t, "--created-at", &c, "--expire-at", &x, "--fuel-fee-shells", "1100",
-                ])
-            }
-            Backend::Shellnet { node, stand_bin, profile, owner_key, acab, .. } => {
-                if owner_key.is_empty() {
-                    return Err("no owner key here: name a forwarder in chain.json".into());
-                }
-                // Owner-signed external call; then wait until the finalized
-                // state shows it, since callers read the registry right after.
-                let before = self.raw_state(address).ok();
-                let args = serde_json::to_string(&format!("0x{}", hex::encode(body))).unwrap();
-                let out = Command::new(stand_bin)
-                    .args(["network-call", "--endpoint", node, "--wasmtime-profile", profile, "--key", owner_key, "--address", address])
-                    .args(["--acab", acab, "--method", method, "--args-json", &args, "--fuel-fee-shells", "100000"])
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                let mut v: Value = serde_json::from_slice(&out.stdout)
-                    .map_err(|_| format!("network-call: {}", String::from_utf8_lossy(&out.stderr)))?;
-                let consumed = v["outcome"]["status"] == "consumed";
-                let mut applied = false;
-                for _ in 0..60 {
-                    if !consumed {
-                        break;
-                    }
-                    if self.raw_state(address).ok() != before {
-                        applied = true;
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                }
-                v["applied"] = Value::Bool(applied);
-                v["status"] = Value::String(if applied { "ok" } else { "not applied" }.into());
-                Ok(v)
-            }
-            Backend::Rpc { url } => ureq::post(&format!("{url}/call"))
+        if let Backend::Rpc { url } = &self.backend {
+            return ureq::post(&format!("{url}/call"))
                 .send_json(serde_json::json!({"address": address, "method": method, "body": hex::encode(body), "block_time": block_time}))
                 .map_err(|e| format!("chain rpc: {e}"))?
                 .into_json()
-                .map_err(|e| format!("chain rpc: {e}")),
+                .map_err(|e| format!("chain rpc: {e}"));
         }
+        let w = self.wallet.as_ref().ok_or("no wallet in chain.json: an operator submits from its own wallet")?;
+        let args = wallet_send_args(address, method, body)?;
+        let before = self.raw_state(address).ok();
+        let mut v = match &self.backend {
+            Backend::Stand { .. } => {
+                let t = block_time.to_string();
+                let (c, x) = ((block_time - 1).to_string(), (block_time + 3600).to_string());
+                self.stand(&[
+                    "call", "--address", &w.address, "--method", "wallet.send", "--args-json", &args, "--identity", "user",
+                    "--extra-currencies", "", "--block-time", &t, "--created-at", &c, "--expire-at", &x, "--fuel-fee-shells", "100000",
+                ])?
+            }
+            Backend::Shellnet { node, stand_bin, profile, .. } => {
+                if w.key.is_empty() || w.acab.is_empty() {
+                    return Err("chain.json: wallet.key and wallet.acab are needed on a network".into());
+                }
+                let out = Command::new(stand_bin)
+                    .args(["network-call", "--endpoint", node, "--wasmtime-profile", profile, "--key", &w.key, "--address", &w.address])
+                    .args(["--acab", &w.acab, "--method", "wallet.send", "--args-json", &args, "--fuel-fee-shells", "100000"])
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                serde_json::from_slice(&out.stdout).map_err(|_| format!("network-call: {}", String::from_utf8_lossy(&out.stderr)))?
+            }
+            Backend::Rpc { .. } => unreachable!(),
+        };
+        let polls = if matches!(self.backend, Backend::Shellnet { .. }) { 60 } else { 1 };
+        let mut applied = false;
+        for _ in 0..polls {
+            if self.raw_state(address).ok() != before {
+                applied = true;
+                break;
+            }
+            if polls > 1 {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        }
+        v["applied"] = Value::Bool(applied);
+        v["status"] = Value::String(if applied { "ok" } else { "not applied" }.into());
+        Ok(v)
     }
 
     /// The registry's next index and the (identity, record commitment)
@@ -379,17 +407,6 @@ impl Chain {
 
     pub fn registry_view(&self) -> Res<RegistryView> {
         parse_registry_view(&self.raw_state(&self.registry)?)
-    }
-
-    /// Submit a revocation: `index ‖ 20 siblings ‖ signatures`.
-    pub fn submit_revoke(&self, body: &[u8], block_time: u64) -> Res<Value> {
-        self.call(&self.registry, "registry.revoke", body, block_time)
-    }
-
-    /// Submit an enrolment (on the stand, signed by the registry's owner
-    /// identity; on a network, through a forwarder).
-    pub fn submit_enroll(&self, body: &[u8], block_time: u64) -> Res<Value> {
-        self.call(&self.registry, "registry.enroll", body, block_time)
     }
 }
 
