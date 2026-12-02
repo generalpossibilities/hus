@@ -39,7 +39,7 @@ reshuffle() {
 audit() { for i in 0 1 2; do echo "audit store-$i: $(./njd-node audit store-$i chain/chain.json)"; done; }
 
 declare -A C
-for name in stored returning poor lenses lenses-audited lenses-missed stranger other late late-again; do C[$name]=$(put $name); done
+for name in stored returning poor lenses lenses-audited lenses-missed stranger other late late-again other-again; do C[$name]=$(put $name); done
 
 echo "-- before any epoch: everyone compared in full"
 for name in stored returning stranger other; do enroll $name ${C[$name]}; done
@@ -57,6 +57,15 @@ enroll late-again ${C[late-again]}
 echo "-- lenses the station missed and no audit drawn: the accepted residual (it enrols)"
 enroll lenses-missed ${C[lenses-missed]}
 audit
+
+echo "-- revoke 'other' (person 82): the committee signs, the registry drops it, the nodes delete its record and shares"
+idx=$(python3 -c "import json;print(json.load(open('enrol-other-0.log'))['index'])")
+for i in 0 1 2; do $N revoke committee.json $i key$i.json chain/chain.json store-$i shares-$i $idx > revoke-$i.log 2>&1 & done; wait
+echo "== revoke index $idx"; cat revoke-0.log; cut -c1-200 revoke-1.log revoke-2.log
+ls store-0/${C[other]}.rec shares-0/${C[other]}.sh 2>&1 | sed 's/^/   /' || true
+audit
+echo "-- person 82 again: their epoch position is masked, so they may enrol again"
+enroll other-again ${C[other-again]}
 
 echo "-- heal: operator 2 loses the stored record"
 rm store-2/${C[stored]}.rec

@@ -40,6 +40,11 @@ impl Store {
         record_commitment(&self.registry, record)
     }
 
+    /// Delete the record filed under `commitment` (a revoked enrolment).
+    pub fn remove(&self, commitment: &[u8; 32]) -> bool {
+        fs::remove_file(self.path(commitment)).is_ok()
+    }
+
     /// File a record; returns its commitment.
     pub fn put(&self, record: &[u8]) -> Res<[u8; 32]> {
         let c = self.commitment(record);
@@ -98,6 +103,11 @@ impl Shares {
             return None;
         }
         Some((b[6..38].try_into().unwrap(), b[42..].to_vec()))
+    }
+
+    /// Delete this operator's shares for `commitment` (a revoked enrolment).
+    pub fn remove(&self, commitment: &[u8; 32]) -> bool {
+        fs::remove_file(self.path(commitment)).is_ok()
     }
 
     /// The tag of the sharing held for `commitment`, or zeros if none (or
@@ -175,10 +185,10 @@ impl hus_sdk::mpc::job::PositionSource for EpochSource {
     fn len(&self) -> usize {
         self.count
     }
-    fn iris(&self, k: usize, _: &hus_sdk::mpc::job::Layout) -> hus_sdk::mpc::arith::Arith {
+    fn position(&self, k: usize, _: &hus_sdk::mpc::job::Layout) -> hus_sdk::mpc::arith::Arith {
         let key = iris_key(k);
-        assert_eq!(self.shares.tag(&key, self.me, self.iris_lanes), self.tag, "epoch irises of position {k} are missing or from another epoch");
-        self.shares.load(&key, self.me, self.iris_lanes).unwrap_or_else(|| panic!("epoch irises of position {k} are unreadable"))
+        assert_eq!(self.shares.tag(&key, self.me, self.iris_lanes), self.tag, "epoch position {k} is missing or from another epoch");
+        self.shares.load(&key, self.me, self.iris_lanes).unwrap_or_else(|| panic!("epoch position {k} is unreadable"))
     }
 }
 

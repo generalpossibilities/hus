@@ -405,3 +405,31 @@ fn forked_groups_run_concurrently_on_their_own_channels() {
         }
     }
 }
+
+#[test]
+fn an_altered_copy_of_an_authenticated_stored_value_is_caught_keeping_the_key() {
+    use super::arith::{authenticate, Arith, Macs};
+    use super::malicious::check_macs;
+    use rand::{Rng, SeedableRng};
+    let mut rng = rand::rngs::StdRng::seed_from_u64(131);
+    let tags = Arith::share(&(0..96).map(|_| rng.gen_range(0..2)).collect::<Vec<u64>>(), &mut rng);
+    for alter in [None, Some(1usize), Some(2)] {
+        let tags = tags.clone();
+        let out = run([132; 32], move |e, me| {
+            let mut macs = Macs::new(e);
+            let mut mine = tags.clone();
+            mine.parts[(me + 2) % 3].iter_mut().for_each(|v| *v = 0);
+            if let (Some(slot), 1) = (alter, me) {
+                mine.parts[slot][40] ^= 1;
+            }
+            let _ = authenticate(e, &mut macs, &mine);
+            check_macs(e, &mut macs, [133; 32])
+        });
+        for r in out {
+            match alter {
+                None => assert_eq!(r, Ok(())),
+                Some(slot) => assert!(matches!(r, Err(Abort::Mac) | Err(Abort::Views)), "slot {slot}: {r:?}"),
+            }
+        }
+    }
+}

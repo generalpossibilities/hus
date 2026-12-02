@@ -167,7 +167,9 @@ Losing a record isn't a privacy failure, but it blocks enrolment until it
 is restored. That is safer than letting a duplicate through.
 
 **Deletion becomes possible.** When the committee revokes an enrolment, its
-record can be deleted from the nodes. Chain storage couldn't do that.
+record and kept shares are deleted from the nodes at their next job
+(`njd-node revoke`); its shuffled iris shares stay, masked, until the next
+reshuffle. Chain storage couldn't do that.
 Copies in backups remain, but they are encrypted to the registry key.
 Shredding a registry's key (section 2) still erases a whole registry.
 

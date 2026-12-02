@@ -382,24 +382,53 @@ fn sub_coin(coin: &[u8; 32], what: &[u8]) -> [u8; 32] {
 
 /// Where an epoch's shuffled positions come from: memory, or files read on
 /// demand (a node's epoch store), so stage 1 never holds more than a batch
-/// of irises per group. The shuffled store holds **irises only**: fingers
-/// are compared only on the full path, against kept shares in registry
-/// order.
+/// per group. A position is [`epoch_values`]: the member's iris values,
+/// then its [`member_tag`] as 0/1 values. The shuffled store holds irises
+/// only: fingers are compared only on the full path, against kept shares in
+/// registry order.
 pub trait PositionSource: Sync {
     fn len(&self) -> usize;
-    /// Position `k`'s iris values: the first `4 · iris bits` of
-    /// [`ring_values`] ([`iris_values`]).
-    fn iris(&self, k: usize, layout: &Layout) -> Arith;
+    /// Position `k`: iris values ‖ tag.
+    fn position(&self, k: usize, layout: &Layout) -> Arith;
 }
 
 impl PositionSource for Vec<Arith> {
     fn len(&self) -> usize {
         Vec::len(self)
     }
-    fn iris(&self, k: usize, layout: &Layout) -> Arith {
-        self[k].slice(0, iris_values(layout))
+    fn position(&self, k: usize, _: &Layout) -> Arith {
+        self[k].clone()
     }
 }
+
+/// Bits of a member's tag in the epoch: enough that no member's tag equals
+/// a revoked member's by chance (a million members against 64 revoked: about
+/// 2⁻²⁸ per job).
+pub const TAG_BITS: usize = 48;
+
+/// The tag an epoch position carries, from the member's record commitment:
+/// public, but hidden once shuffled. Revoked members are masked by tag.
+pub fn member_tag(record_commitment: &[u8; 32]) -> [bool; TAG_BITS] {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest([b"HUS-EPOCH-TAG-v1".as_slice(), record_commitment].concat());
+    core::array::from_fn(|t| h[t / 8] >> (t % 8) & 1 == 1)
+}
+
+/// A member's tag as public ring values 0/1, to append to its iris values
+/// before the shuffle (which re-randomizes the shares).
+pub fn tag_values(record_commitment: &[u8; 32]) -> Arith {
+    Arith::public(&member_tag(record_commitment).map(|b| b as u64))
+}
+
+/// Values per epoch position: irises, then the tag.
+pub fn epoch_values(layout: &Layout) -> usize {
+    iris_values(layout) + TAG_BITS
+}
+
+/// Members revoked since the shuffle may be compared against no longer:
+/// past this many, the epoch is retired (everyone compared in full) until
+/// the next reshuffle.
+pub const MAX_REVOKED_PER_EPOCH: usize = 64;
 
 /// Ring values of a template's irises: masked code and mask of both eyes.
 pub fn iris_values(layout: &Layout) -> usize {
@@ -423,6 +452,7 @@ fn iris_parts(layout: &Layout, flat: &Auth) -> Vec<RingIris> {
 /// on its own engine; check its MACs (keeping `α`) and gates, then open its
 /// close bits. Returns the close positions.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn stage1_group(
     e: &mut Engine,
     mut macs: Macs,
@@ -430,15 +460,25 @@ fn stage1_group(
     ni: &[RingIris],
     source: &dyn PositionSource,
     range: core::ops::Range<usize>,
+    revoked: &[[bool; TAG_BITS]],
     coin: [u8; 32],
 ) -> Result<Vec<usize>, Abort> {
     e.log = Some(Vec::new());
     let mut bits = Vec::new();
     let mut at = range.start;
+    let iv = iris_values(layout);
     while at < range.end {
         let end = (at + STAGE1_CHUNK).min(range.end);
-        let batch: Vec<Arith> = (at..end).map(|k| source.iris(k, layout)).collect();
-        bits.push(iris_screen(e, &mut macs, layout, ni, &batch));
+        let batch: Vec<Arith> = (at..end).map(|k| source.position(k, layout)).collect();
+        let irises: Vec<Arith> = batch.iter().map(|p| p.slice(0, iv)).collect();
+        let close = iris_screen(e, &mut macs, layout, ni, &irises);
+        if revoked.is_empty() {
+            bits.push(close);
+        } else {
+            let tags: Vec<Arith> = batch.iter().map(|p| p.slice(iv, TAG_BITS)).collect();
+            let alive = not_revoked(e, &mut macs, &tags, revoked);
+            bits.push(e.and(&close, &alive));
+        }
         at = end;
     }
     let bits = Bits::concat(&bits.iter().collect::<Vec<_>>());
@@ -447,6 +487,30 @@ fn stage1_group(
     let opened = super::dzk::open_checked(e, &bits)?;
     e.log = None;
     Ok(range.zip(opened).filter(|(_, c)| *c).map(|(k, _)| k).collect())
+}
+
+/// One shared bit per position: its tag matches none of `revoked`. The tag
+/// values are authenticated (so a holder's altered copy fails the MAC
+/// check), turned into bits (the low bit of each), and compared with every
+/// revoked tag; nothing is opened, so no one learns which position was
+/// revoked.
+fn not_revoked(e: &mut Engine, macs: &mut Macs, tags: &[Arith], revoked: &[[bool; TAG_BITS]]) -> Bits {
+    let n = tags.len();
+    let auth = super::arith::authenticate(e, macs, &Arith::concat(&tags.iter().collect::<Vec<_>>()));
+    let bits = to_int(e, &auth.v, 1).planes.pop().unwrap(); // lane p·TAG_BITS + t
+    // For revoked r, lane (r, p, t) is 1 where the bits differ.
+    let differ: Vec<Bits> = revoked
+        .iter()
+        .map(|tag| {
+            let mask: Vec<bool> = (0..n * TAG_BITS).map(|l| tag[l % TAG_BITS]).collect();
+            bits.xor(&Bits::public(&mask))
+        })
+        .collect();
+    let mismatch = or_groups(e, &Bits::concat(&differ.iter().collect::<Vec<_>>()), TAG_BITS); // lane (r, p)
+    // Revoked if some r has no mismatch: alive = AND over r of mismatch.
+    let r = revoked.len();
+    let by_pos: Vec<usize> = (0..n * r).map(|l| (l % r) * n + l / r).collect(); // lane (p, r)
+    or_groups(e, &mismatch.gather(&by_pos).not(), r).not()
 }
 
 /// Stage 1: one shared bit per shuffled position, "some eye pairing is
@@ -517,6 +581,9 @@ pub fn screen(
 pub struct Stage1<'a> {
     pub source: &'a dyn PositionSource,
     pub groups: &'a mut [Engine],
+    /// Record commitments of epoch members revoked since the shuffle (at
+    /// most [`MAX_REVOKED_PER_EPOCH`]): masked obliviously by tag.
+    pub revoked: &'a [[u8; 32]],
 }
 
 /// The two-stage screen:
@@ -580,6 +647,9 @@ pub fn screen_epoch(
         let g = st.groups.len().clamp(1, n.max(1));
         let per = n.div_ceil(g);
         let ni_ref = &ni;
+        assert!(st.revoked.len() <= MAX_REVOKED_PER_EPOCH, "too many revocations for one epoch; reshuffle");
+        let revoked_tags: Vec<[bool; TAG_BITS]> = st.revoked.iter().map(member_tag).collect();
+        let rt = &revoked_tags;
         let results: Vec<Result<Vec<usize>, Abort>> = std::thread::scope(|scope| {
             let handles: Vec<_> = st.groups[..g]
                 .iter_mut()
@@ -591,7 +661,7 @@ pub fn screen_epoch(
                     let gc = sub_coin(&coin, &(i as u64).to_le_bytes());
                     scope.spawn(move || {
                         let before = (ge.and_gates, ge.rounds, ge.sent_bits);
-                        let r = stage1_group(ge, m, layout, ni_ref, src, lo..hi, gc);
+                        let r = stage1_group(ge, m, layout, ni_ref, src, lo..hi, rt, gc);
                         (r, (ge.and_gates - before.0, ge.rounds - before.1, ge.sent_bits - before.2))
                     })
                 })
@@ -611,7 +681,7 @@ pub fn screen_epoch(
             close.extend(r?);
         }
         close.sort_unstable();
-        loaded = close.iter().map(|&k| st.source.iris(k, layout)).collect();
+        loaded = close.iter().map(|&k| st.source.position(k, layout).slice(0, iris_values(layout))).collect();
         phase(e, "stage 1");
     }
     let mut verdicts = Vec::new();
@@ -797,10 +867,11 @@ mod tests {
         let probe = Record::seal(&pk, &cipher, &template(&layout, 85, 85, 1), &mut rng);
         let mut prev: Option<(u64, u64, f64)> = None;
         for n in [64usize, 320] {
-            let store = vec![one.clone(); n];
+            let ep = Arith::concat(&[&one.slice(0, iris_values(&layout)), &tag_values(&[0; 32])]);
+            let store = vec![ep; n];
             let mut groups = vec![e.fork(0, None)];
             let t0 = std::time::Instant::now();
-            let s = screen_epoch(&mut e, &sk, &cipher, &layout, &probe, Some(Stage1 { source: &store, groups: &mut groups }), &[], t, [117; 32]).unwrap();
+            let s = screen_epoch(&mut e, &sk, &cipher, &layout, &probe, Some(Stage1 { source: &store, groups: &mut groups, revoked: &[] }), &[], t, [117; 32]).unwrap();
             let secs = t0.elapsed().as_secs_f64();
             assert!(!s.duplicate && s.close.is_empty());
             if let Some((b, g, t)) = prev {
@@ -815,11 +886,11 @@ mod tests {
             prev = Some((s.cost.sent_bits, s.cost.and_gates, secs));
         }
         // The same 320 positions in 1, 2 and 4 concurrent groups.
-        let store = vec![one.clone(); 320];
+        let store = vec![Arith::concat(&[&one.slice(0, iris_values(&layout)), &tag_values(&[0; 32])]); 320];
         for g in [1u64, 2, 4] {
             let mut groups: Vec<Engine> = (0..g).map(|i| e.fork(i, None)).collect();
             let t0 = std::time::Instant::now();
-            let s = screen_epoch(&mut e, &sk, &cipher, &layout, &probe, Some(Stage1 { source: &store, groups: &mut groups }), &[], t, [118; 32]).unwrap();
+            let s = screen_epoch(&mut e, &sk, &cipher, &layout, &probe, Some(Stage1 { source: &store, groups: &mut groups, revoked: &[] }), &[], t, [118; 32]).unwrap();
             assert!(!s.duplicate && s.close.is_empty());
             std::println!("320 positions in {g} group(s): {:.2} s for the whole job", t0.elapsed().as_secs_f64());
         }
@@ -853,29 +924,40 @@ mod tests {
             .collect();
         let mut macs = Macs::new(&mut e);
         // The epoch holds irises only.
-        let irises: Vec<Arith> = enrolled.iter().map(|a| a.slice(0, iris_values(&layout))).collect();
+        // Member k's record commitment, for its tag: [k; 32] here.
+        let irises: Vec<Arith> = enrolled
+            .iter()
+            .enumerate()
+            .map(|(k, a)| Arith::concat(&[&a.slice(0, iris_values(&layout)), &tag_values(&[k as u8; 32])]))
+            .collect();
         let shuffled: Vec<Arith> = shuffle_block(&mut e, &mut macs, &irises, b"test epoch", 0).iter().map(keep).collect();
         verify_macs(&mut e, &mut macs, [96; 32]).unwrap();
 
         let again = seal(&mut rng, 80, 80, 1);
         let mut groups: Vec<Engine> = (0..3).map(|g| e.fork(g, None)).collect();
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &shuffled, groups: &mut groups }), &[], t, [97; 32]).unwrap();
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &shuffled, groups: &mut groups, revoked: &[] }), &[], t, [97; 32]).unwrap();
         assert!(s.duplicate, "the same person, found through stage 1");
         assert_eq!(s.close.len(), 1, "one close position: {:?}", s.close);
         let one = s.cost;
         let stranger = seal(&mut rng, 84, 84, 1);
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &stranger, Some(Stage1 { source: &shuffled, groups: &mut groups }), &[], t, [98; 32]).unwrap();
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &stranger, Some(Stage1 { source: &shuffled, groups: &mut groups, revoked: &[] }), &[], t, [98; 32]).unwrap();
         assert!(!s.duplicate && s.close.is_empty(), "a stranger: nothing close ({:?})", s.close);
         let none = s.cost;
         // Enrolled since the shuffle: compared in full as recent.
         let others: Vec<Arith> = shuffled.iter().filter(|a| !a.parts.is_empty()).cloned().collect();
         let without: Vec<Arith> = others.into_iter().enumerate().filter(|(k, _)| *k != 0).map(|(_, a)| a).collect();
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &without, groups: &mut groups }), &[Candidate::Shares(&enrolled[0])], t, [99; 32]).unwrap();
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &without, groups: &mut groups, revoked: &[] }), &[Candidate::Shares(&enrolled[0])], t, [99; 32]).unwrap();
         assert!(s.duplicate, "found among the recent");
+        // Person 80 (member 0) revoked since the shuffle: masked by tag, so
+        // their return finds nothing close, and a stranger is unaffected.
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &shuffled, groups: &mut groups, revoked: &[[0; 32]] }), &[], t, [103; 32]).unwrap();
+        assert!(!s.duplicate && s.close.is_empty(), "a revoked member no longer counts ({:?})", s.close);
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &shuffled, groups: &mut groups, revoked: &[[1; 32], [9; 32]] }), &[], t, [104; 32]).unwrap();
+        assert!(s.duplicate && s.close.len() == 1, "other revocations leave person 80 in place");
         // Behind patterned lenses: stage 1 can't see the irises, so only the
         // full screen (the flagged path) catches it.
         let lenses = seal(&mut rng, 95, 80, 1);
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &lenses, Some(Stage1 { source: &shuffled, groups: &mut groups }), &[], t, [101; 32]).unwrap();
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &lenses, Some(Stage1 { source: &shuffled, groups: &mut groups, revoked: &[] }), &[], t, [101; 32]).unwrap();
         assert!(!s.duplicate && s.close.is_empty(), "lenses pass the two-stage screen: the residual risk");
         let all: Vec<Candidate> = enrolled.iter().map(Candidate::Shares).collect();
         assert!(screen(&mut e, &sk, &cipher, &layout, &lenses, &all, t, [102; 32]).unwrap().duplicate, "the flagged path catches it");

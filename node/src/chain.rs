@@ -27,6 +27,8 @@ const REG_COUNT: usize = 80;
 const REG_HEADER: usize = 2296;
 const REG_ENTRY: usize = 65;
 const TAG_ENROLL: u8 = 1;
+const TAG_REVOKE: u8 = 2;
+const REG_NONCE: usize = 72;
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
@@ -60,17 +62,80 @@ pub fn enroll_message(registry: &[u8; 64], index: u32, identity: &[u8; 32], reco
     m
 }
 
-/// A registry's next index and its enrolments, from its raw state.
-pub fn parse_registry(s: &[u8]) -> Res<(u32, Vec<([u8; 32], [u8; 32])>)> {
+/// A registry's state as the committee needs it.
+pub struct RegistryView {
+    /// The next enrolment index (revocations don't reuse indices).
+    pub count: u32,
+    /// For revoke signatures.
+    pub nonce: u64,
+    /// Enrolled and not revoked: `(registry index, identity, record commitment)`.
+    pub active: Vec<(u32, [u8; 32], [u8; 32])>,
+    /// Record commitments of revoked enrolments: no longer compared, and
+    /// their records and shares are deleted from the nodes.
+    pub revoked: Vec<[u8; 32]>,
+    pub raw: Vec<u8>,
+}
+
+impl RegistryView {
+    /// `(identity, record commitment)` of every active enrolment.
+    pub fn enrolled(&self) -> Vec<([u8; 32], [u8; 32])> {
+        self.active.iter().map(|(_, i, r)| (*i, *r)).collect()
+    }
+}
+
+pub fn parse_registry_view(s: &[u8]) -> Res<RegistryView> {
     if s.len() < REG_HEADER {
         return Err("registry state too short".into());
     }
-    let enrolled = s[REG_HEADER..]
-        .chunks_exact(REG_ENTRY)
-        .filter(|e| e[0] == TAG_ENROLL)
-        .map(|e| (e[1..33].try_into().unwrap(), e[33..65].try_into().unwrap()))
-        .collect();
-    Ok((u32_at(s, REG_COUNT), enrolled))
+    let mut all: Vec<([u8; 32], [u8; 32], bool)> = Vec::new();
+    for e in s[REG_HEADER..].chunks_exact(REG_ENTRY) {
+        match e[0] {
+            TAG_ENROLL => all.push((e[1..33].try_into().unwrap(), e[33..65].try_into().unwrap(), false)),
+            TAG_REVOKE => {
+                let i = u32_at(e, 1) as usize;
+                all.get_mut(i).ok_or("a revocation names no enrolment")?.2 = true;
+            }
+            _ => {}
+        }
+    }
+    let active = all.iter().enumerate().filter(|(_, x)| !x.2).map(|(k, x)| (k as u32, x.0, x.1)).collect();
+    let revoked = all.iter().filter(|x| x.2).map(|x| x.1).collect();
+    let nonce = u64::from_le_bytes(s[REG_NONCE..REG_NONCE + 8].try_into().unwrap());
+    Ok(RegistryView { count: u32_at(s, REG_COUNT), nonce, active, revoked, raw: s.to_vec() })
+}
+
+/// A registry's next index and its active enrolments, from its raw state.
+pub fn parse_registry(s: &[u8]) -> Res<(u32, Vec<([u8; 32], [u8; 32])>)> {
+    let v = parse_registry_view(s)?;
+    Ok((v.count, v.enrolled()))
+}
+
+/// The registry's revoke message (`registry/core::revoke_message`).
+pub fn revoke_message(registry: &[u8; 64], nonce: u64, index: u32) -> Vec<u8> {
+    hus_registry_core::revoke_message(registry, nonce, index)
+}
+
+/// The 20 siblings of leaf `index` (leaf upwards, 32 bytes each), as the
+/// registry's revoke checks them against its root.
+pub fn revoke_path(raw: &[u8], index: u32) -> Res<Vec<u8>> {
+    use hus_registry_core::field::Fr;
+    use hus_registry_core::poseidon::{node, Spec};
+    use hus_registry_core::tree::{zero, DEPTH};
+    let leaves = hus_registry_core::leaves(raw).map_err(|e| format!("registry leaves: {e:?}"))?;
+    if index as usize >= leaves.len() {
+        return Err("no such leaf".into());
+    }
+    let sp = Spec::new();
+    let mut level: Vec<Fr> = leaves.iter().map(Fr::from_le).collect();
+    let mut idx = index as usize;
+    let mut out = Vec::with_capacity(32 * DEPTH);
+    for h in 0..DEPTH {
+        let sib = level.get(idx ^ 1).copied().unwrap_or_else(|| zero(h));
+        out.extend_from_slice(&sib.to_le());
+        level = level.chunks(2).map(|c| node(&sp, &c[0], c.get(1).unwrap_or(&zero(h)))).collect();
+        idx >>= 1;
+    }
+    Ok(out)
 }
 
 impl Chain {
@@ -112,6 +177,22 @@ impl Chain {
     /// pairs it has enrolled.
     pub fn registry_enrolments(&self) -> Res<(u32, Vec<([u8; 32], [u8; 32])>)> {
         parse_registry(&self.raw_state(&self.registry)?)
+    }
+
+    pub fn registry_view(&self) -> Res<RegistryView> {
+        parse_registry_view(&self.raw_state(&self.registry)?)
+    }
+
+    /// Submit a revocation: `index ‖ 20 siblings ‖ signatures`.
+    pub fn submit_revoke(&self, body: &[u8], block_time: u64) -> Res<Value> {
+        let t = block_time.to_string();
+        let (c, x) = ((block_time - 1).to_string(), (block_time + 3600).to_string());
+        let args = serde_json::to_string(&format!("0x{}", hex::encode(body))).unwrap();
+        self.stand(&[
+            "call", "--address", &self.registry, "--method", "registry.revoke", "--args-json", &args,
+            "--identity", "package-owner", "--extra-currencies", "", "--block-time", &t, "--created-at", &c,
+            "--expire-at", &x, "--fuel-fee-shells", "1100",
+        ])
     }
 
     /// Submit an enrolment (on the stand, signed by the registry's owner
@@ -181,10 +262,10 @@ mod tests {
         init[0] = 77;
         init.extend_from_slice(&committee);
         let mut rs = reg::init(&owner, &init).unwrap();
-        for k in 0..2u32 {
+        for k in 0..3u32 {
             let mut identity = [0u8; 32];
             identity[0] = 5 + k as u8;
-            let commitment = commitments[k as usize * 2];
+            let commitment = commitments[[0, 2, 1][k as usize]];
             let (index, _) = parse_registry(&rs).unwrap();
             assert_eq!(index, k);
             let msg = enroll_message(&registry, index, &identity, &commitment);
@@ -199,9 +280,36 @@ mod tests {
             rs = reg::enroll(&rs, &registry, &body, &Env).unwrap().apply(&rs);
         }
         let (next, enrolled) = parse_registry(&rs).unwrap();
-        assert_eq!(next, 2);
-        assert_eq!(enrolled.len(), 2);
+        assert_eq!(next, 3);
+        assert_eq!(enrolled.len(), 3);
         assert_eq!(enrolled[1].1, commitments[2]);
         assert_eq!(enrolled[1].0[0], 6);
+
+        // Revoke index 1 with the path the node computes: the registry's own
+        // state machine must accept it, and the view must drop it.
+        let view = parse_registry_view(&rs).unwrap();
+        let msg = revoke_message(&registry, view.nonce, 1);
+        let mut body = 1u32.to_le_bytes().to_vec();
+        body.extend(revoke_path(&view.raw, 1).unwrap());
+        body.push(2);
+        for i in [1usize, 2] {
+            body.push(i as u8);
+            body.extend_from_slice(&keys[i].sign(&msg).to_bytes());
+        }
+        rs = reg::revoke(&rs, &registry, &body, &Env).unwrap().apply(&rs);
+        let view = parse_registry_view(&rs).unwrap();
+        assert_eq!(view.count, 3, "indices aren't reused");
+        assert_eq!(view.active.iter().map(|a| a.0).collect::<Vec<_>>(), vec![0, 2]);
+        assert_eq!(view.revoked, vec![commitments[2]]);
+        // A stale path (index 2's, given for index 0) is refused.
+        let msg = revoke_message(&registry, view.nonce, 0);
+        let mut bad = 0u32.to_le_bytes().to_vec();
+        bad.extend(revoke_path(&view.raw, 2).unwrap());
+        bad.push(2);
+        for i in [0usize, 1] {
+            bad.push(i as u8);
+            bad.extend_from_slice(&keys[i].sign(&msg).to_bytes());
+        }
+        assert!(reg::revoke(&rs, &registry, &bad, &Env).is_err());
     }
 }

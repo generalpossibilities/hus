@@ -22,6 +22,7 @@ njd-node match <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec
 njd-node seal-store <pk.bin> <out> [fingers]                 enrolment records: identity ‖ record
 njd-node put <store dir> <chain.json> <record>               file a record (an upload); prints its commitment
 njd-node audit <store dir> <chain.json>                      is every enrolled record held and intact?
+njd-node revoke <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index>
 njd-node reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]
 njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers] [--epoch=<dir>] [--full] [--groups=N] [--audit=N]
 ```
@@ -151,6 +152,36 @@ irises and 4 fingers; records are 8,684 bytes.
 The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
+
+## Revocation, including within an epoch (2026-12-02)
+
+A revoked enrolment is no longer enrolled: it isn't compared, its record
+and kept shares are deleted from the nodes, and the person may enrol again
+(recovery is a *replace*, see `docs/recovery.md`).
+
+- **`revoke`:** every operator signs the registry's revoke message (the
+  registry nonce makes the signatures single-use). Operator 0 submits two
+  of them with the leaf's Merkle path (`chain::revoke_path`, tested against
+  the registry's own state machine).
+- **The registry reader** (`chain::parse_registry_view`) applies revocation
+  entries. Earlier node versions ignored them and kept comparing revoked
+  people. Every job deletes the records and shares of revoked enrolments.
+- **Within an epoch:** each position carries a 48-bit tag of its member's
+  record commitment (`hus_sdk::mpc::job::member_tag`), shuffled with the
+  irises. At job time the tags are authenticated (an altered copy fails
+  the MAC check), turned into bits, and compared with the tags of members
+  revoked since the shuffle. Matching positions' close bits are zeroed, and
+  nothing is opened, so no one learns which position was revoked. Past 64
+  revocations (`MAX_REVOKED_PER_EPOCH`) the epoch is retired until the next
+  reshuffle. The masking costs about 48 AND gates per revoked member per
+  position.
+- **Deletion is complete at the next reshuffle:** the revoked member's
+  shuffled iris shares stay in the epoch store until then, masked.
+
+On node1, "other" (person 82, index 2) was revoked: the registry accepted
+it, the nodes deleted its record and shares, and the audit showed 4 active
+enrolments, all held. Person 82 then enrolled again (`revoked_in_epoch: 1`,
+nothing close, `new: signed`). All earlier cases and drills were unchanged.
 
 ## Irises screen, fingers on the full path (2026-12-02)
 

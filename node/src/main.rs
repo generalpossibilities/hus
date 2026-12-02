@@ -9,6 +9,7 @@
 //! njd-node seal-store <pk.bin> <out dir> [fingers]                    → enrolment records: identity ‖ record
 //! njd-node put       <store dir> <chain.json> <record>                 → file a record (as a phone's upload does); its commitment
 //! njd-node audit     <store dir> <chain.json>                          → is every enrolled record here and intact?
+//! njd-node revoke    <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index>
 //! njd-node reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]
 //! njd-node enroll    <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers]
 //!                    [--epoch=<epoch dir>] [--full] [--groups=N] [--audit=N]
@@ -51,7 +52,7 @@ use hus_sdk::cipher::lowmc::LowMc;
 use hus_sdk::fusion::{threshold, DEFAULT_FALSE_REFUSAL_EXP};
 use hus_sdk::lattice::saber::{PublicKey, L, N};
 use hus_sdk::mpc::custody::{dkg, ArithShares, SharedSecret};
-use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, iris_values, ring_values, screen, screen_epoch, Candidate, Layout, Record, Stage1};
+use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, epoch_values, iris_values, ring_values, screen, screen_epoch, tag_values, Candidate, MAX_REVOKED_PER_EPOCH, Layout, Record, Stage1};
 use hus_sdk::mpc::arith::{Arith, Macs};
 use hus_sdk::mpc::malicious::verify_macs;
 use hus_sdk::mpc::rss::{Engine, Net};
@@ -201,6 +202,11 @@ fn layout(fingers: Option<&String>) -> Res<Layout> {
     Ok(Layout { fingers: f, ..Layout::default() })
 }
 
+/// Delete the records and kept shares of revoked enrolments; how many.
+fn prune(view: &chain::RegistryView, st: &store::Store, shares: &store::Shares) -> usize {
+    view.revoked.iter().map(|rc| st.remove(rc) as usize + shares.remove(rc) as usize).sum()
+}
+
 fn run(args: &[String]) -> Res<Value> {
     match args.first().map(String::as_str) {
         Some("keygen") => {
@@ -286,6 +292,7 @@ fn run(args: &[String]) -> Res<Value> {
                 ("other", 82, 82, 1, 0),
                 ("late", 83, 83, 0, 0),
                 ("late-again", 83, 83, 1, 0),
+                ("other-again", 82, 82, 0, 0),
             ];
             let mut sizes = 0;
             for (name, eyes, id, visit, reasons) in people {
@@ -317,6 +324,55 @@ fn run(args: &[String]) -> Res<Value> {
             let missing: Vec<String> = enrolled.iter().filter(|(_, c)| st.get(c).is_none()).map(|(_, c)| hex::encode(c)).collect();
             Ok(json!({"enrolled": enrolled.len(), "held": enrolled.len() - missing.len(), "missing": missing}))
         }
+        Some("revoke") => {
+            if args.len() < 8 {
+                return Err("revoke <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index>".into());
+            }
+            let (c, me) = (committee(&args[1])?, args[2].parse::<usize>().map_err(die)?);
+            let key = signing_key(&args[3])?;
+            let ch = chain::Chain::open(&args[4])?;
+            let registry = chain::address_bytes(&ch.registry)?;
+            let st = store::Store::open(Path::new(&args[5]), registry)?;
+            let shares = store::Shares::open(Path::new(&args[6]))?;
+            let index = args[7].parse::<u32>().map_err(die)?;
+            let view = ch.registry_view()?;
+            let Some((_, _, rc)) = view.active.iter().find(|(i, _, _)| *i == index).copied() else {
+                return Ok(json!({"operator": me, "outcome": "not an active enrolment", "index": index}));
+            };
+            // Every operator signs the same message (the registry's nonce
+            // makes each revocation's signatures single-use); operator 0
+            // submits two with the leaf's path.
+            let (mut e, _, _) = join(&c, me, &key)?;
+            let msg = chain::revoke_message(&registry, view.nonce, index);
+            let mine = ed25519_dalek::Signer::sign(&key, &msg).to_bytes();
+            let [sp, sn] = e.broadcast(mine.to_vec());
+            let (prev, next) = ((me + 2) % 3, (me + 1) % 3);
+            let mut sigs: Vec<(usize, Vec<u8>)> = vec![(me, mine.to_vec()), (prev, sp), (next, sn)];
+            sigs.sort();
+            for (i, s) in &sigs {
+                let sig = ed25519_dalek::Signature::from_slice(s).map_err(die)?;
+                c.members[*i].key.verify_strict(&msg, &sig).map_err(|_| format!("operator {i} sent a bad signature"))?;
+            }
+            let mut result = json!({"operator": me, "outcome": "revoke: signed", "index": index, "record": hex::encode(rc)});
+            if me == 0 {
+                let mut body = index.to_le_bytes().to_vec();
+                body.extend(chain::revoke_path(&view.raw, index)?);
+                body.push(2);
+                for (i, s) in sigs.iter().take(2) {
+                    body.push(*i as u8);
+                    body.extend_from_slice(s);
+                }
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                let r = ch.submit_revoke(&body, now)?;
+                result["submitted"] = json!(r.get("status").cloned().unwrap_or_default());
+            }
+            // Every operator deletes the record and its shares once the
+            // registry shows the revocation (later jobs prune too).
+            let after = ch.registry_view()?;
+            result["pruned"] = json!(prune(&after, &st, &shares));
+            result["active_after"] = json!(after.active.len());
+            Ok(result)
+        }
         Some("reshuffle") => {
             if args.len() < 9 {
                 return Err("reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]".into());
@@ -330,7 +386,9 @@ fn run(args: &[String]) -> Res<Value> {
             let lay = layout(args.get(9))?;
             let lanes = ring_values(&lay);
             let t = Instant::now();
-            let (_, enrolled) = ch.registry_enrolments()?;
+            let view = ch.registry_view()?;
+            let pruned = prune(&view, &st, &shares);
+            let enrolled = view.enrolled();
             let (mut e, sent, _) = join(&c, me, &key)?;
             // Kept shares all three agree on; the rest are converted first.
             let tags: Vec<[u8; 32]> = enrolled.iter().map(|(_, rc)| shares.tag(rc, me, lanes)).collect();
@@ -352,12 +410,18 @@ fn run(args: &[String]) -> Res<Value> {
                 shares.save(rc, me, &tag, &s.new_shares)?;
                 converted += 1;
             }
-            // The epoch holds irises only: fingers stay in the kept shares, in
+            // The epoch holds irises only, each followed by the member's tag
+            // (public until shuffled): fingers stay in the kept shares, in
             // registry order, for the full path.
-            let iris_lanes = iris_values(&lay);
+            let iris_lanes = epoch_values(&lay);
             let kept: Vec<Arith> = enrolled
                 .iter()
-                .map(|(_, rc)| shares.load(rc, me, lanes).map(|a| a.slice(0, iris_lanes)).ok_or("share file vanished"))
+                .map(|(_, rc)| {
+                    shares
+                        .load(rc, me, lanes)
+                        .map(|a| Arith::concat(&[&a.slice(0, iris_values(&lay)), &tag_values(rc)]))
+                        .ok_or("share file vanished")
+                })
                 .collect::<Result<_, _>>()?;
             // The shuffle, a block of columns at a time, one MAC check at the end.
             let label = coin(&mut e)?;
@@ -378,7 +442,7 @@ fn run(args: &[String]) -> Res<Value> {
             let tag: [u8; 32] = Sha256::digest([b"NJD-HUS-EPOCH-v1".as_slice(), &label].concat()).into();
             let members: Vec<[u8; 32]> = enrolled.iter().map(|(_, rc)| *rc).collect();
             store::Epoch::write(Path::new(&args[8]), me, &tag, &members, &positions)?;
-            Ok(json!({"operator": me, "outcome": "shuffled", "positions": positions.len(), "converted_first": converted,
+            Ok(json!({"operator": me, "outcome": "shuffled", "positions": positions.len(), "converted_first": converted, "pruned": pruned,
                 "epoch": hex::encode(&tag[..8]), "seconds": t.elapsed().as_secs_f64(),
                 "bytes_sent": sent.load(std::sync::atomic::Ordering::Relaxed)}))
         }
@@ -397,8 +461,12 @@ fn run(args: &[String]) -> Res<Value> {
             let lay = layout(args.get(9).filter(|a| !a.starts_with("--")))?;
             let t = Instant::now();
 
-            // 1. The chain: who is enrolled, and the next index.
-            let (index, enrolled) = ch.registry_enrolments()?;
+            // 1. The chain: who is enrolled, and the next index. Records and
+            // shares of revoked enrolments are deleted here.
+            let view = ch.registry_view()?;
+            let pruned = prune(&view, &st, &shares);
+            let (index, enrolled) = (view.count, view.enrolled());
+            let revoked_set: std::collections::HashSet<[u8; 32]> = view.revoked.iter().copied().collect();
             if enrolled.iter().any(|(_, rc)| *rc == new_c) {
                 return Ok(json!({"operator": me, "outcome": "already enrolled"}));
             }
@@ -476,11 +544,20 @@ fn run(args: &[String]) -> Res<Value> {
             let mine_tag = epoch.as_ref().map(|ep| ep.tag).unwrap_or([0; 32]);
             let [ep, en] = e.broadcast(mine_tag.to_vec());
             let all_enrolled: std::collections::HashSet<[u8; 32]> = enrolled.iter().map(|(_, rc)| *rc).collect();
+            // Members revoked since the shuffle are masked obliviously, up to a
+            // bound; every member must be enrolled or revoked.
             let epoch = epoch.filter(|x| {
-                mine_tag != [0; 32] && ep == mine_tag && en == mine_tag && x.members.iter().all(|m| all_enrolled.contains(m))
+                let gone = x.members.iter().filter(|m| revoked_set.contains(*m)).count();
+                mine_tag != [0; 32]
+                    && ep == mine_tag
+                    && en == mine_tag
+                    && x.members.iter().all(|m| all_enrolled.contains(m) || revoked_set.contains(m))
+                    && gone <= MAX_REVOKED_PER_EPOCH
             });
+            let epoch_revoked: Vec<[u8; 32]> =
+                epoch.as_ref().map(|x| x.members.iter().filter(|m| revoked_set.contains(*m)).copied().collect()).unwrap_or_default();
             let (source, in_epoch) = match &epoch {
-                Some(x) => (Some(x.source(me, iris_values(&lay))?), x.members.iter().copied().collect::<std::collections::HashSet<_>>()),
+                Some(x) => (Some(x.source(me, epoch_values(&lay))?), x.members.iter().copied().collect::<std::collections::HashSet<_>>()),
                 None => (None, std::collections::HashSet::new()),
             };
             // Stage 1 in concurrent groups, each on its own channel; the
@@ -517,7 +594,7 @@ fn run(args: &[String]) -> Res<Value> {
 
             let base = coin(&mut e)?;
             let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
-            let stage1 = source.as_ref().map(|x| Stage1 { source: x, groups: &mut forks });
+            let stage1 = source.as_ref().map(|x| Stage1 { source: x, groups: &mut forks, revoked: &epoch_revoked });
             let s = match screen_epoch(&mut e, &sk, &LowMc::prototype(25), &lay, &new_rec, stage1, &candidates, th, base) {
                 Ok(s) => s,
                 Err(abort) => return Ok(json!({"operator": me, "outcome": format!("aborted: {abort:?}")})),
@@ -528,7 +605,7 @@ fn run(args: &[String]) -> Res<Value> {
             for (rc, a) in reconverted.iter().zip(&s.converted) {
                 shares.save(rc, me, &tag(rc), a)?;
             }
-            let summary = json!({"report_reasons": report.map(|r| r.reasons), "audited": audited, "stage1_positions": positions, "stage1_groups": if positions > 0 { groups_n } else { 0 }, "close": s.close.len(), "recent": enrolled.len(), "full": full,
+            let summary = json!({"report_reasons": report.map(|r| r.reasons), "revoked_in_epoch": epoch_revoked.len(), "pruned": pruned, "audited": audited, "stage1_positions": positions, "stage1_groups": if positions > 0 { groups_n } else { 0 }, "close": s.close.len(), "recent": enrolled.len(), "full": full,
                 "from_kept_shares": kept.len(), "converted": recs.len() + 1, "records_received": received, "and_gates": s.cost.and_gates});
             if s.duplicate {
                 return Ok(json!({"operator": me, "outcome": "refused: already registered", "job": summary,
@@ -565,7 +642,7 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | put | audit | reshuffle | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
     }
 }
 
