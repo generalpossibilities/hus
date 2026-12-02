@@ -29,7 +29,10 @@ p.add_argument('--node-registry', required=True, type=Path)
 p.add_argument('--chain', required=True, type=Path)
 p.add_argument('--owner-key', required=True, type=Path)
 p.add_argument('--publisher-key', required=True, type=Path)
-p.add_argument('--keys', nargs='+', required=True)
+p.add_argument('--keys', nargs='+')
+p.add_argument('--next-epoch', action='store_true', help='let --join join and --leave leave, then draw the next committee')
+p.add_argument('--join', help="an operator key file to join (next epoch)")
+p.add_argument('--leave', type=int, help='the wallet number whose node leaves (next epoch)')
 a = p.parse_args()
 sdk, nr = a.sdk.resolve(), a.node_registry.resolve()
 stand, build, profile = str(sdk / 'bin/avm-local-stand'), str(sdk / 'bin/avm-contract-build'), str(sdk / 'profiles/wasmtime-release-profile.v1')
@@ -104,36 +107,67 @@ for name, prog in [('CARGO', 'cargo'), ('RUSTC', 'rustc')]:
 subprocess.run([build, 'build', '--manifest-path', str(sdk / 'examples/wallet/Cargo.toml')], check=True, stdout=log, stderr=log, env=env)
 wallet_art = sdk / 'examples/wallet/target/avm'
 
-# 2. The node registry.
-params = le(SHELL, 4) + le(STAKE, 16) + le(100, 16) + le(EPOCH, 4) + le(COMMIT, 4) + le(REVEAL, 4) + '030201' + os.urandom(32).hex()
-node_registry = deploy(nr, a.owner_key, '6e6f6465', '0x' + params, a.publisher_key)
-deployed_at = time.time()
-print(json.dumps({'node_registry': node_registry}), flush=True)
-abi = json.loads(subprocess.check_output([build, 'abi', '--acab', str(nr / 'contract.acab'), '--json'], text=True))
-method = {m['name']: int(m['method_id'], 16) for m in abi['methods']}
+def send(wallet, wkey, name, value, payload=''):
+    extra = (le(1, 1) + le(SHELL, 4) + le(value, 16)) if value else le(0, 1)
+    pay = (le(len(payload) // 2, 4) + payload) if payload else ''
+    args = c_nr.replace(':', '') + le(method[name], 8) + le(1000, 16) + '01' + extra + pay
+    code, r = net('network-call', '--key', wkey, '--address', wallet, '--acab', wallet_art / 'contract.acab',
+                  '--method', 'wallet.send', '--args-json', json.dumps('0x' + args), '--fuel-fee-shells', 100000)
+    return r.get('outcome', {}).get('status')
 
-# 3. One wallet per operator, each joining with its signing key and a stake.
-joined = []
-for k, path in enumerate(a.keys):
+def join(k, path):
     wkey = work / f'wallet-{k}.json'
     if not wkey.exists():
         subprocess.run([str(work.parent / 'njd-node'), 'keygen', str(wkey)], check=True, stdout=subprocess.DEVNULL)
     wallet = deploy(wallet_art, wkey, f'{k + 1:02x}', None, None)
     sign = bytes.fromhex(json.load(open(path))['public'])
     transport = hashlib.sha256(b'demo transport key' + sign).digest()
-    payload = (sign + transport).hex()
-    args = (node_registry.replace(':', '') + le(method['node.join'], 8) + le(1000, 16) + '01'
-            + le(1, 1) + le(SHELL, 4) + le(STAKE, 16) + le(len(payload) // 2, 4) + payload)
-    code, r = net('network-call', '--key', wkey, '--address', wallet, '--acab', wallet_art / 'contract.acab',
-                  '--method', 'wallet.send', '--args-json', json.dumps('0x' + args), '--fuel-fee-shells', 100000)
-    joined.append({'wallet': wallet, 'sent': r.get('outcome', {}).get('status')})
-print(json.dumps({'joined': joined}), flush=True)
+    return {'wallet': wallet, 'sent': send(wallet, wkey, 'node.join', STAKE, (sign + transport).hex())}
+
+def epoch_of(address):
+    data = bytes.fromhex(account(address).get('data') or '')
+    return int.from_bytes(data[88:96], 'little') if len(data) >= 96 else -1
+
+def advance():
+    before = epoch_of(c_nr)
+    code, r = net('network-call', '--key', a.owner_key, '--address', c_nr, '--acab', nr / 'contract.acab',
+                  '--method', 'node.advance', '--args-json', json.dumps('0x'), '--fuel-fee-shells', 100000)
+    wait('the next epoch', lambda: epoch_of(c_nr) > before, 180)
+    return {'advance': r.get('outcome', {}).get('status'), 'epoch': epoch_of(c_nr)}
+
+abi = json.loads(subprocess.check_output([build, 'abi', '--acab', str(nr / 'contract.acab'), '--json'], text=True))
+method = {m['name']: int(m['method_id'], 16) for m in abi['methods']}
+
+if a.next_epoch:
+    c = json.loads(a.chain.read_text())
+    c_nr = c['node_registry']
+    res = {}
+    if a.join:
+        k = len(list(work.glob('wallet-*.json')))
+        res['joined'] = join(k, a.join)
+    if a.leave is not None:
+        wkey = work / f'wallet-{a.leave}.json'
+        _, q = net('network-deploy', '--key', wkey, '--wasm', wallet_art / 'contract.wasm', '--acab', wallet_art / 'contract.acab',
+                   '--descriptor', wallet_art / 'contract.descriptor', '--salt-hex', f'{a.leave + 1:02x}', '--init-json', 'null',
+                   '--fuel-fee-shells', 100000, '--committed', '--quote-address')
+        res['left'] = send(q['address'], wkey, 'node.leave', 0)
+    res.update(advance())
+    print(json.dumps(res), flush=True)
+    sys.exit(0)
+
+# 2. The node registry.
+params = le(SHELL, 4) + le(STAKE, 16) + le(100, 16) + le(EPOCH, 4) + le(COMMIT, 4) + le(REVEAL, 4) + '030201' + os.urandom(32).hex()
+node_registry = deploy(nr, a.owner_key, '6e6f6465', '0x' + params, a.publisher_key)
+c_nr = node_registry
+deployed_at = time.time()
+print(json.dumps({'node_registry': node_registry}), flush=True)
+
+# 3. One wallet per operator, each joining with its signing key and a stake.
+print(json.dumps({'joined': [join(k, path) for k, path in enumerate(a.keys)]}), flush=True)
 
 # 4. Draw the committee once epoch 0 is over (block time follows wall time).
 time.sleep(max(0, deployed_at + EPOCH + 15 - time.time()))
 c = json.loads(a.chain.read_text())
 c['node_registry'] = node_registry
 a.chain.write_text(json.dumps(c, indent=1))
-code, r = net('network-call', '--key', a.owner_key, '--address', node_registry, '--acab', nr / 'contract.acab',
-              '--method', 'node.advance', '--args-json', json.dumps('0x'), '--fuel-fee-shells', 100000)
-print(json.dumps({'advance': r.get('outcome', r)}), flush=True)
+print(json.dumps(advance()), flush=True)

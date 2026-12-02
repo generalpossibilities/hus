@@ -516,8 +516,13 @@ Each step is a measurable prototype on the existing servers.
    which relays a call only if the current committee signed it for the
    current state.
 
-   Still to do: a hand-over on Shellnet, the station app shell, and
-   calibration on real scanners.
+   A hand-over has run on Shellnet: an operator left and one joined
+   through the node registry, epoch 2 was drawn, the key and the kept
+   shares moved to the new committee, the rotation went through the
+   forwarder, and enrolment carried on.
+
+   Still to do: the station app shell, calibration on real scanners, and a
+   security review of the MPC code before real biometric data.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

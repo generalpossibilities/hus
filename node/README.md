@@ -249,8 +249,13 @@ the registry would accept it now, checked before any fee is spent:
   listed signature valid and no member listed twice.
 
 It adds no authority of its own: the committee decides, the forwarder pays
-and relays. `deploy/njd-hus-forwarder.service` is a systemd unit for it;
-it isn't installed yet.
+and relays.
+
+**Installed on node1** as `njd-hus-forwarder.service`
+(`deploy/njd-hus-forwarder.service`), on loopback port 9320, from
+`~/njd-hus-forwarder` (mode 0700). The Shellnet registry's owner key was
+**moved** there, not copied, so the forwarder is its only holder; the demo
+operators' `chain.json` names the forwarder.
 
 On Shellnet (`scripts/shellnet_forwarder_run.sh`):
 
@@ -264,6 +269,22 @@ On Shellnet (`scripts/shellnet_forwarder_run.sh`):
 | a replay of the accepted enrolment | refused (its signatures name an earlier index) |
 | another method (`signup`) | refused |
 | the registry after the attacks | unchanged: 4 enrolled |
+
+## A hand-over on Shellnet (2026-12-02)
+
+`scripts/shellnet_handover_run.sh`, with the forwarder service running:
+
+| Step | Result |
+|---|---|
+| key3 joins the Shellnet node registry through a new wallet; key2's wallet sends `node.leave`; `node.advance` | epoch 2: `[key0, key1, key3]` |
+| jobs with the epoch-1 committee | refused on all three: *isn't the node registry's committee for epoch 2* |
+| `handover` (four parties) | the key and 4 people's kept shares handed over; the rotation submitted **through the forwarder service** (`forwarded rotate: "ok"`) |
+| key2 (left) | old key share deleted, no kept shares |
+| a new person (sealed by the station pipeline), epoch-2 committee | `new: signed` through the forwarder, registry count 5; 4 kept shares used, only the new record converted |
+| person 80 returns | `refused`, matched through the handed-over shares |
+
+The forwarder checked the rotation against the epoch-1 committee, and the
+enrolment after it against the epoch-2 committee.
 
 ## AVM SDK 0.6.8 (2026-12-02)
 
