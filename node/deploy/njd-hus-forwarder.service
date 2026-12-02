@@ -1,0 +1,23 @@
+# The HUS registry's forwarder: the only holder of the registry's owner key.
+# It relays a registry call only if the registry would accept it now
+# (committee signatures over the current index or nonce); see
+# node/src/forwarder.rs. Install (with the operator's OK):
+#   sudo cp njd-hus-forwarder.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now njd-hus-forwarder
+# Keep the chain.json and the owner key it names private (mode 0600), and
+# reach the forwarder over loopback, a tunnel or a private network.
+[Unit]
+Description=HUS registry forwarder (relays committee-signed registry calls)
+After=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/njd-hus-forwarder
+ExecStart=/home/ubuntu/njd-hus-forwarder/njd-node forwarder /home/ubuntu/njd-hus-forwarder/chain.json 127.0.0.1:9320
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

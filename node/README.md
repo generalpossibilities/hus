@@ -234,6 +234,37 @@ Keys (on node1, in `~/njd-shellnet-demo`, mode 0600):
 The Block Manager shows a draw once its block is final, a few seconds
 after `advance`; the script waits for it.
 
+## The forwarder (2026-12-02)
+
+On AVM only an account's owner key may send it external messages, so some
+process must sign the registry's calls. `njd-node forwarder`
+(`src/forwarder.rs`) is the only process holding that key; the operators
+hold none (`chain.json` names `"forwarder": url`). It relays a call only if
+the registry would accept it now, checked before any fee is spent:
+
+- the method is `enroll`, `revoke` or `rotate`;
+- the signed message names the registry's current index or nonce, so
+  replays fail;
+- at least the threshold of the current committee signed it, with every
+  listed signature valid and no member listed twice.
+
+It adds no authority of its own: the committee decides, the forwarder pays
+and relays. `deploy/njd-hus-forwarder.service` is a systemd unit for it;
+it isn't installed yet.
+
+On Shellnet (`scripts/shellnet_forwarder_run.sh`):
+
+| Step | Result |
+|---|---|
+| operators' `chain.json` | no owner key, the forwarder named |
+| late | `new: signed`, submitted through the forwarder, registry count 4 |
+| late again | `refused` |
+| a body that isn't hex | refused |
+| an enrolment signed by no member | refused |
+| a replay of the accepted enrolment | refused (its signatures name an earlier index) |
+| another method (`signup`) | refused |
+| the registry after the attacks | unchanged: 4 enrolled |
+
 ## AVM SDK 0.6.8 (2026-12-02)
 
 node1 now runs SDK 0.6.8 (`~/.local/share/avm-sdk/current`; the NJD

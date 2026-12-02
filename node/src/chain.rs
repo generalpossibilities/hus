@@ -38,6 +38,9 @@ pub struct Chain {
     backend: Backend,
     pub registry: String,
     pub node_registry: Option<String>,
+    /// Registry calls go to this forwarder (`njd-node forwarder`), which
+    /// holds the owner key, instead of being signed here.
+    pub forwarder: Option<String>,
 }
 // Registry layout (avm/contracts/registry/core).
 const REG_COUNT: usize = 80;
@@ -215,13 +218,15 @@ impl Chain {
         let s = |k: &str| v[k].as_str().map(str::to_string).ok_or(format!("chain.json: {k}"));
         let backend = if let Some(sn) = v.get("shellnet") {
             let f = |k: &str| sn[k].as_str().map(str::to_string).ok_or(format!("chain.json: shellnet.{k}"));
+            // Signing fields only where calls are signed here (the forwarder).
+            let o = |k: &str| sn[k].as_str().unwrap_or_default().to_string();
             Backend::Shellnet {
                 node: f("node")?,
                 reader: f("reader")?.trim_end_matches('/').to_string(),
-                stand_bin: f("stand_bin")?,
-                profile: f("profile")?,
-                owner_key: f("owner_key")?,
-                acab: f("acab")?,
+                stand_bin: o("stand_bin"),
+                profile: o("profile"),
+                owner_key: o("owner_key"),
+                acab: o("acab"),
             }
         } else {
             match v["rpc"].as_str() {
@@ -233,6 +238,7 @@ impl Chain {
             backend,
             registry: v["registry"].as_str().unwrap_or_default().to_string(),
             node_registry: v["node_registry"].as_str().map(str::to_string),
+            forwarder: v["forwarder"].as_str().map(|u| u.trim_end_matches('/').to_string()),
         })
     }
 
@@ -298,6 +304,16 @@ impl Chain {
     /// A call to `method` of `address` with a byte body: through the stand
     /// (as the owner identity) or the RPC endpoint.
     pub fn call(&self, address: &str, method: &str, body: &[u8], block_time: u64) -> Res<Value> {
+        if let (Some(url), Some(m)) = (&self.forwarder, method.strip_prefix("registry.")) {
+            if address != self.registry {
+                return Err("the forwarder relays only this registry's calls".into());
+            }
+            return match ureq::post(&format!("{url}/registry/{m}")).send_string(&hex::encode(body)) {
+                Ok(r) => r.into_json().map_err(|e| format!("forwarder: {e}")),
+                Err(ureq::Error::Status(_, r)) => Ok(r.into_json().unwrap_or_else(|e| serde_json::json!({"status": "refused", "error": e.to_string()}))),
+                Err(e) => Err(format!("forwarder: {e}")),
+            };
+        }
         match &self.backend {
             Backend::Stand { .. } => {
                 let t = block_time.to_string();
@@ -309,6 +325,9 @@ impl Chain {
                 ])
             }
             Backend::Shellnet { node, stand_bin, profile, owner_key, acab, .. } => {
+                if owner_key.is_empty() {
+                    return Err("no owner key here: name a forwarder in chain.json".into());
+                }
                 // Owner-signed external call; then wait until the finalized
                 // state shows it, since callers read the registry right after.
                 let before = self.raw_state(address).ok();

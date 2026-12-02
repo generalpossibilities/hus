@@ -10,6 +10,7 @@
 //! njd-node seal-station <pk.bin> <chain.json> <out dir> [fingers]   → records from the station pipeline (synthetic sessions)
 //! njd-node handover  <old committee> <new committee> <key> <old share|-> <chain> <store> <shares> <epoch> <new share> [fingers]
 //! njd-node committee-from <chain.json> <addresses.json> <job> <out> → committee.json from the node registry's committee
+//! njd-node forwarder <chain.json with the owner key> [addr]         → relays committee-signed registry calls
 //! njd-node chain-serve <stand chain.json> [addr]                    → the chain RPC other machines' operators use
 //! njd-node serve     <store dir> <chain.json> [addr]                 → the stations' upload endpoint
 //! njd-node gc        <store dir> <chain.json> [hours]                → delete records never enrolled
@@ -46,6 +47,7 @@
 //! (in a deployment, the node registry's current committee).
 
 mod chain;
+mod forwarder;
 mod net;
 mod store;
 
@@ -623,6 +625,16 @@ fn run(args: &[String]) -> Res<Value> {
             fs::write(args.get(4).ok_or(usage)?, v.to_string()).map_err(die)?;
             Ok(json!({"epoch": epoch, "threshold": t, "members": keys.len()}))
         }
+        Some("forwarder") => {
+            // The only holder of the registry's owner key: relays a registry
+            // call only if the registry would accept it now (src/forwarder.rs).
+            let ch = chain::Chain::open(args.get(1).ok_or("forwarder <chain.json with the owner key> [listen addr]")?)?;
+            if ch.forwarder.is_some() {
+                return Err("the forwarder's own chain.json must sign, not forward".into());
+            }
+            forwarder::serve(&ch, args.get(2).map(String::as_str).unwrap_or("127.0.0.1:9320"))?;
+            Ok(json!({"stopped": true}))
+        }
         Some("chain-serve") => {
             // node1's stand behind the chain RPC, for operators on other
             // machines (through SSH tunnels: it binds to loopback). Only the
@@ -1067,7 +1079,7 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | committee-from | handover | chain-serve | serve | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | committee-from | handover | forwarder | chain-serve | serve | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
     }
 }
 

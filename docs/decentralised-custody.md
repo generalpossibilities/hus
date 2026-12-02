@@ -510,9 +510,14 @@ Each step is a measurable prototype on the existing servers.
      deployed there, and nodes read through its Block Manager and submit
      owner-signed calls, with enrolments and refusals as on the stand.
 
-   Still to do: the node registry on Shellnet (stakes in a currency the
-   wallets hold there), a forwarder service in place of a node holding the
-   owner key, and calibration on real scanners.
+   Since then: the node registry on Shellnet (stakes in SHELL, operators
+   joined through their own wallets), and the forwarder
+   (`njd-node forwarder`), the only holder of the registry's owner key,
+   which relays a call only if the current committee signed it for the
+   current state.
+
+   Still to do: a hand-over on Shellnet, the station app shell, and
+   calibration on real scanners.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over
