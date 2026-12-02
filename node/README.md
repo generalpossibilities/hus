@@ -526,6 +526,42 @@ For all three, the station's commitment equals the one the nodes compute
 when filing the record. Sealing took about 27 s per record, almost all of
 it rendering the synthetic frames, which a real scanner supplies.
 
+## Secrets sealed at rest, wiped in memory (2026-12-03)
+
+Set `NJD_PASSPHRASE_FILE` to a file holding the node's passphrase (at
+least 12 bytes; under systemd, a credential:
+`LoadCredential=passphrase:/etc/njd/passphrase` and
+`Environment=NJD_PASSPHRASE_FILE=%d/passphrase`). Every secret the node
+then writes is sealed:
+
+- **What's sealed:** the registry key's share, kept template shares and
+  the epoch's shuffled shares, and the secret inside each operator key
+  file. A key file stays JSON with its `public` key readable, and
+  `sealed` in place of `secret`.
+- **The format:** `"NJDSEAL1" ‖ salt ‖ nonce ‖ ChaCha20-Poly1305`, with the
+  key drawn from the passphrase by scrypt (2¹⁵, 8, 1). A kept-share
+  directory uses one salt (`.salt`), so a job derives one key for the
+  whole store.
+- **Files are created with mode 0600** (written to a temporary file and
+  renamed). They were chmodded after writing before.
+- **Unsealed files still read.** `njd-node seal-secrets <files or dirs…>`
+  converts a node in place. A sealed file without the passphrase, or with
+  the wrong one, is an error that says so.
+
+**In memory:** the passphrase, the derived keys, every secret file's bytes,
+the signing key and the registry key's share are wiped when dropped
+(`zeroize`). Values computed during a job aren't wiped one by one; they
+live only for the job.
+
+**Not covered:** the forwarder's owner key belongs to the AVM stand
+profile. Moving it into an HSM or a cloud KMS needs hardware or a provider
+choice.
+
+On node1 the whole enrolment demo ran with a passphrase, with the same
+outcomes. Afterwards the key shares and all kept and epoch share files
+were sealed, mode 600. A sealed agent key gave the same signature as the
+plain one, and was refused without the passphrase and with a wrong one.
+
 ## Removal never frees a person to enrol again (2026-12-02)
 
 This replaces the first revocation design, below, in which a revoked

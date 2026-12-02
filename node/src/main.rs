@@ -52,6 +52,7 @@ mod admission;
 mod chain;
 mod forwarder;
 mod net;
+mod secret;
 mod store;
 
 use std::fs;
@@ -89,14 +90,21 @@ fn hex32(v: &Value) -> Res<[u8; 32]> {
     b.try_into().map_err(|_| "expected 32 bytes".to_string())
 }
 
+/// Write a secret file: mode 0600, sealed when the node has a passphrase
+/// (`secret`).
 fn write_secret(p: &Path, data: &[u8]) -> Res<()> {
-    fs::write(p, data).map_err(die)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(p, fs::Permissions::from_mode(0o600)).map_err(die)?;
+    secret::write(p, data, &secret::process_salt())
+}
+
+/// A key file: `{"public", "secret"}`, or `{"public", "sealed"}` when the
+/// node has a passphrase (scripts read the public key either way).
+fn key_json(k: &SigningKey) -> Res<Value> {
+    let public = hex::encode(k.verifying_key().to_bytes());
+    if secret::sealing() {
+        Ok(json!({"public": public, "sealed": hex::encode(secret::seal(&k.to_bytes(), &secret::process_salt())?)}))
+    } else {
+        Ok(json!({"public": public, "secret": hex::encode(k.to_bytes())}))
     }
-    Ok(())
 }
 
 struct Committee {
@@ -126,7 +134,14 @@ fn committee(p: &str) -> Res<Committee> {
 }
 
 fn signing_key(p: &str) -> Res<SigningKey> {
-    Ok(SigningKey::from_bytes(&hex32(&read_json(p)?["secret"])?))
+    let v = read_json(p)?;
+    let bytes: zeroize::Zeroizing<Vec<u8>> = match (v["sealed"].as_str(), v["secret"].as_str()) {
+        (Some(sealed), _) => secret::open(&hex::decode(sealed).map_err(die)?).map_err(|e| format!("{p}: {e}"))?,
+        (None, Some(plain)) => zeroize::Zeroizing::new(hex::decode(plain).map_err(die)?),
+        _ => return Err(format!("{p}: no key")),
+    };
+    let k: [u8; 32] = bytes.as_slice().try_into().map_err(|_| format!("{p}: a key is 32 bytes"))?;
+    Ok(SigningKey::from_bytes(&k))
 }
 
 /// Connect, agree the pairwise PRF keys, and return this operator's engine.
@@ -179,8 +194,8 @@ fn pk_from(b: &[u8]) -> Res<PublicKey> {
 }
 
 /// This operator's two parts of the secret: `me ‖ part me ‖ part me + 1`.
-fn share_bytes(me: usize, sk: &SharedSecret) -> Vec<u8> {
-    let mut out = vec![me as u8];
+fn share_bytes(me: usize, sk: &SharedSecret) -> zeroize::Zeroizing<Vec<u8>> {
+    let mut out = zeroize::Zeroizing::new(vec![me as u8]);
     for p in [me, (me + 1) % 3] {
         for c in &sk.s.parts[p] {
             out.extend_from_slice(&c.to_le_bytes());
@@ -346,9 +361,36 @@ fn run(args: &[String]) -> Res<Value> {
     match args.first().map(String::as_str) {
         Some("keygen") => {
             let k = SigningKey::generate(&mut rand::rngs::OsRng);
-            let v = json!({"secret": hex::encode(k.to_bytes()), "public": hex::encode(k.verifying_key().to_bytes())});
-            write_secret(Path::new(args.get(1).ok_or("keygen <key.json>")?), v.to_string().as_bytes())?;
-            Ok(json!({"public": v["public"]}))
+            let v = key_json(&k)?;
+            secret::write_0600(Path::new(args.get(1).ok_or("keygen <key.json>")?), zeroize::Zeroizing::new(v.to_string()).as_bytes())?;
+            Ok(json!({"public": v["public"], "sealed": secret::sealing()}))
+        }
+        Some("seal-secrets") => {
+            // Seal a node's existing secret files under its passphrase: key
+            // files, key shares, and kept-share or epoch directories.
+            if !secret::sealing() {
+                return Err("set NJD_PASSPHRASE_FILE first".into());
+            }
+            let mut sealed = Vec::new();
+            for a in &args[1..] {
+                let p = Path::new(a);
+                if p.is_dir() {
+                    let n = store::Shares::open(p)?.seal_all()?;
+                    sealed.push(json!({"dir": a, "files": n}));
+                } else if let Ok(v) = read_json(a) {
+                    if v.get("secret").is_some() {
+                        secret::write_0600(p, zeroize::Zeroizing::new(key_json(&signing_key(a)?)?.to_string()).as_bytes())?;
+                        sealed.push(json!({"key": a}));
+                    }
+                } else {
+                    let plain = secret::read(p)?;
+                    if !secret::is_sealed(&fs::read(p).map_err(die)?) {
+                        write_secret(p, &plain)?;
+                        sealed.push(json!({"file": a}));
+                    }
+                }
+            }
+            Ok(json!({"sealed": sealed}))
         }
         Some("dkg") => {
             let [c, me, key, out] = [1, 2, 3, 4].map(|i| args.get(i).cloned().unwrap_or_default());
@@ -388,7 +430,7 @@ fn run(args: &[String]) -> Res<Value> {
                 return Err("match <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]".into());
             }
             let (c, me) = (committee(&args[1])?, args[2].parse::<usize>().map_err(die)?);
-            let sk = share_from(me, &fs::read(&args[4]).map_err(die)?)?;
+            let sk = share_from(me, &secret::read(Path::new(&args[4]))?)?;
             let _pk = pk_from(&fs::read(&args[5]).map_err(die)?)?;
             let rec = |p: &str| -> Res<Record> { Record::from_bytes(&fs::read(p).map_err(die)?).ok_or_else(|| "bad record".to_string()) };
             let (stored, new) = (rec(&args[6])?, rec(&args[7])?);
@@ -564,7 +606,7 @@ fn run(args: &[String]) -> Res<Value> {
             let mut local: Option<Vec<u8>> = None; // what this party, if also new, deals to itself
             let mut handed: Vec<[u8; 32]> = Vec::new();
             if let Some(i) = old_i {
-                let sk = share_from(i, &fs::read(&args[4]).map_err(die)?)?;
+                let sk = share_from(i, &secret::read(Path::new(&args[4]))?)?;
                 // Records whose kept shares all three old operators hold alike.
                 let enrolled: Vec<[u8; 32]> = view.active.iter().map(|a| a.2).collect();
                 let tags: Vec<u8> = enrolled.iter().flat_map(|rc| shares.tag(rc, i, lanes)).collect();
@@ -1002,7 +1044,7 @@ fn run(args: &[String]) -> Res<Value> {
                         }
                     }
                     let share = flag("--share=").ok_or("this request needs --share=<share.bin>")?;
-                    let sk = share_from(me, &fs::read(&share).map_err(die)?)?;
+                    let sk = share_from(me, &secret::read(Path::new(&share))?)?;
                     let lay = layout(flag("--fingers=").as_ref())?;
                     let load = |rc: &[u8; 32]| -> Res<Record> {
                         let r = st.get(rc).ok_or("record vanished")?;
@@ -1063,7 +1105,7 @@ fn run(args: &[String]) -> Res<Value> {
             }
             let (c, me) = (committee(&args[1])?, args[2].parse::<usize>().map_err(die)?);
             let key = signing_key(&args[3])?;
-            let sk = share_from(me, &fs::read(&args[4]).map_err(die)?)?;
+            let sk = share_from(me, &secret::read(Path::new(&args[4]))?)?;
             let ch = chain::Chain::open(&args[5])?;
             let st = store::Store::open(Path::new(&args[6]), chain::address_bytes(&ch.registry)?)?;
             let shares = store::Shares::open(Path::new(&args[7]))?;
@@ -1140,7 +1182,7 @@ fn run(args: &[String]) -> Res<Value> {
             let ch = chain::Chain::open(&args[5])?;
             // This epoch's committee first, so a wrong one is named as such.
             let node_epoch = check_committee(&c, &ch, me, &key)?;
-            let sk = share_from(me, &fs::read(&args[4]).map_err(die)?)?;
+            let sk = share_from(me, &secret::read(Path::new(&args[4]))?)?;
             let registry = chain::address_bytes(&ch.registry)?;
             let st = store::Store::open(Path::new(&args[6]), registry)?;
             let shares = store::Shares::open(Path::new(&args[7]))?;

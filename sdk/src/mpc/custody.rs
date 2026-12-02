@@ -55,6 +55,16 @@ pub struct SharedSecret {
     pub s: ArithShares,
 }
 
+/// The registry key's share is wiped from memory when dropped.
+impl Drop for SharedSecret {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        for p in self.s.parts.iter_mut() {
+            p.zeroize();
+        }
+    }
+}
+
 fn part_vec(parts: &[Vec<u16>; 3], j: usize) -> PolyVec {
     core::array::from_fn(|i| core::array::from_fn(|c| parts[j][i * N + c]))
 }

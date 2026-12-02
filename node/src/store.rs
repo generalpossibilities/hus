@@ -127,29 +127,66 @@ impl Store {
 /// tag names the sharing (the job that made it); operators use a file only
 /// when all three tags agree. **These are secret**, like the key's share:
 /// mode 0600, and never copied off the node.
+///
+/// With a node passphrase the files are sealed (`crate::secret`), all with
+/// the directory's salt (`.salt`, not secret), so a job derives one key for
+/// the whole store.
 pub struct Shares {
     dir: PathBuf,
+    salt: [u8; 16],
 }
 
 impl Shares {
     pub fn open(dir: &Path) -> Res<Self> {
         fs::create_dir_all(dir).map_err(|e| format!("share store {}: {e}", dir.display()))?;
-        Ok(Shares { dir: dir.to_path_buf() })
+        let sp = dir.join(".salt");
+        let salt = match fs::read(&sp).ok().and_then(|b| <[u8; 16]>::try_from(b.as_slice()).ok()) {
+            Some(s) => s,
+            None => {
+                let s = crate::secret::process_salt();
+                fs::write(&sp, s).map_err(|e| e.to_string())?;
+                s
+            }
+        };
+        Ok(Shares { dir: dir.to_path_buf(), salt })
+    }
+
+    /// Seal every unsealed file (`njd-node seal-secrets`); how many.
+    pub fn seal_all(&self) -> Res<usize> {
+        let mut n = 0;
+        for c in self.list() {
+            let p = self.path(&c);
+            let raw = fs::read(&p).map_err(|e| e.to_string())?;
+            if !crate::secret::is_sealed(&raw) {
+                crate::secret::write(&p, &zeroize::Zeroizing::new(raw), &self.salt)?;
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     fn path(&self, commitment: &[u8; 32]) -> PathBuf {
         self.dir.join(format!("{}.sh", hex::encode(commitment)))
     }
 
-    fn read(&self, commitment: &[u8; 32], me: usize, lanes: usize) -> Option<([u8; 32], Vec<u8>)> {
-        let b = fs::read(self.path(commitment)).ok()?;
+    fn read(&self, commitment: &[u8; 32], me: usize, lanes: usize) -> Option<([u8; 32], zeroize::Zeroizing<Vec<u8>>)> {
+        let raw = fs::read(self.path(commitment)).ok()?;
+        let b = match crate::secret::open(&raw) {
+            Ok(b) => b,
+            Err(e) => {
+                // Wrong or missing passphrase: say so, and treat as missing
+                // (the record is converted again).
+                eprintln!("njd-node: {}: {e}", self.path(commitment).display());
+                return None;
+            }
+        };
         if b.len() != 42 + 4 * lanes || &b[..4] != b"NJDS" || b[4] != 1 || b[5] as usize != me {
             return None;
         }
         if u32::from_le_bytes(b[38..42].try_into().unwrap()) as usize != lanes {
             return None;
         }
-        Some((b[6..38].try_into().unwrap(), b[42..].to_vec()))
+        Some((b[6..38].try_into().unwrap(), zeroize::Zeroizing::new(b[42..].to_vec())))
     }
 
     /// The commitments this operator holds shares for.
@@ -177,23 +214,13 @@ impl Shares {
     }
 
     pub fn save(&self, commitment: &[u8; 32], me: usize, tag: &[u8; 32], a: &hus_sdk::mpc::arith::Arith) -> Res<()> {
-        let mut b = b"NJDS".to_vec();
+        let mut b = zeroize::Zeroizing::new(b"NJDS".to_vec());
         b.push(1);
         b.push(me as u8);
         b.extend_from_slice(tag);
         b.extend_from_slice(&(a.lanes as u32).to_le_bytes());
-        b.extend(hus_sdk::mpc::job::shares_to_bytes(me, a));
-        let tmp = self.dir.join(format!(".{}.tmp", hex::encode(commitment)));
-        {
-            let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                f.set_permissions(fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-            }
-            f.write_all(&b).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
-        }
-        fs::rename(&tmp, self.path(commitment)).map_err(|e| e.to_string())
+        b.extend(zeroize::Zeroizing::new(hus_sdk::mpc::job::shares_to_bytes(me, a)).iter());
+        crate::secret::write(&self.path(commitment), &b, &self.salt)
     }
 }
 
