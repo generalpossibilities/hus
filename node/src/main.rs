@@ -8,6 +8,7 @@
 //! njd-node match     <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
 //! njd-node seal-store <pk.bin> <out dir> [fingers]                    → enrolment records: identity ‖ record
 //! njd-node seal-station <pk.bin> <chain.json> <out dir> [fingers]   → records from the station pipeline (synthetic sessions)
+//! njd-node committee-from <chain.json> <addresses.json> <job> <out> → committee.json from the node registry's committee
 //! njd-node chain-serve <stand chain.json> [addr]                    → the chain RPC other machines' operators use
 //! njd-node serve     <store dir> <chain.json> [addr]                 → the stations' upload endpoint
 //! njd-node gc        <store dir> <chain.json> [hours]                → delete records never enrolled
@@ -216,6 +217,26 @@ fn percent_decode(s: &str) -> Res<String> {
     String::from_utf8(out).map_err(die)
 }
 
+/// A job runs only with this epoch's committee: `committee.json` must list
+/// the node registry's committee (when the chain names one) and the HUS
+/// registry's, in the same order (operator index = signature index), and
+/// this operator's key must be its slot. Returns the epoch, if any.
+fn check_committee(c: &Committee, ch: &chain::Chain, me: usize, key: &SigningKey) -> Res<Option<u64>> {
+    let listed: Vec<[u8; 32]> = c.members.iter().map(|m| m.key.to_bytes()).collect();
+    if listed[me] != key.verifying_key().to_bytes() {
+        return Err(format!("this operator's key isn't slot {me} of committee.json"));
+    }
+    let (_, hus) = ch.hus_committee()?;
+    if hus != listed {
+        return Err("committee.json doesn't match the HUS registry's committee".into());
+    }
+    match ch.node_committee()? {
+        None => Ok(None),
+        Some((epoch, _, drawn)) if drawn == listed => Ok(Some(epoch)),
+        Some((epoch, _, _)) => Err(format!("committee.json isn't the node registry's committee for epoch {epoch}")),
+    }
+}
+
 /// Delete the records and kept shares of revoked enrolments; how many.
 fn prune(view: &chain::RegistryView, st: &store::Store, shares: &store::Shares) -> usize {
     view.revoked.iter().map(|rc| st.remove(rc) as usize + shares.remove(rc) as usize).sum()
@@ -374,6 +395,26 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(json!({"sealed": report}))
         }
+        Some("committee-from") => {
+            // committee.json from the node registry's drawn committee, in its
+            // order, with addresses from an address book ({"<key hex>": "host:port"}).
+            let usage = "committee-from <chain.json> <addresses.json> <job> <out committee.json>";
+            let ch = chain::Chain::open(args.get(1).ok_or(usage)?)?;
+            let book = read_json(args.get(2).ok_or(usage)?)?;
+            let job = args.get(3).ok_or(usage)?;
+            let (epoch, t, keys) = ch.node_committee()?.ok_or("chain.json names no node_registry")?;
+            let members = keys
+                .iter()
+                .enumerate()
+                .map(|(i, k)| {
+                    let addr = book[hex::encode(k)].as_str().ok_or_else(|| format!("no address for member {i}"))?;
+                    Ok(json!({"index": i, "addr": addr, "key": hex::encode(k)}))
+                })
+                .collect::<Res<Vec<_>>>()?;
+            let v = json!({"job": job, "epoch": epoch, "threshold": t, "members": members});
+            fs::write(args.get(4).ok_or(usage)?, v.to_string()).map_err(die)?;
+            Ok(json!({"epoch": epoch, "threshold": t, "members": keys.len()}))
+        }
         Some("chain-serve") => {
             // node1's stand behind the chain RPC, for operators on other
             // machines (through SSH tunnels: it binds to loopback). Only the
@@ -507,6 +548,7 @@ fn run(args: &[String]) -> Res<Value> {
             let st = store::Store::open(Path::new(&args[5]), registry)?;
             let shares = store::Shares::open(Path::new(&args[6]))?;
             let index = args[7].parse::<u32>().map_err(die)?;
+            check_committee(&c, &ch, me, &key)?;
             let view = ch.registry_view()?;
             let Some((_, _, rc)) = view.active.iter().find(|(i, _, _)| *i == index).copied() else {
                 return Ok(json!({"operator": me, "outcome": "not an active enrolment", "index": index}));
@@ -558,6 +600,7 @@ fn run(args: &[String]) -> Res<Value> {
             let lay = layout(args.get(9))?;
             let lanes = ring_values(&lay);
             let t = Instant::now();
+            check_committee(&c, &ch, me, &key)?;
             let view = ch.registry_view()?;
             let pruned = prune(&view, &st, &shares);
             let enrolled = view.enrolled();
@@ -624,8 +667,10 @@ fn run(args: &[String]) -> Res<Value> {
             }
             let (c, me) = (committee(&args[1])?, args[2].parse::<usize>().map_err(die)?);
             let key = signing_key(&args[3])?;
-            let sk = share_from(me, &fs::read(&args[4]).map_err(die)?)?;
             let ch = chain::Chain::open(&args[5])?;
+            // This epoch's committee first, so a wrong one is named as such.
+            let node_epoch = check_committee(&c, &ch, me, &key)?;
+            let sk = share_from(me, &fs::read(&args[4]).map_err(die)?)?;
             let registry = chain::address_bytes(&ch.registry)?;
             let st = store::Store::open(Path::new(&args[6]), registry)?;
             let shares = store::Shares::open(Path::new(&args[7]))?;
@@ -777,7 +822,7 @@ fn run(args: &[String]) -> Res<Value> {
             for (rc, a) in reconverted.iter().zip(&s.converted) {
                 shares.save(rc, me, &tag(rc), a)?;
             }
-            let summary = json!({"report_reasons": report.map(|r| r.reasons), "revoked_in_epoch": epoch_revoked.len(), "pruned": pruned, "audited": audited, "stage1_positions": positions, "stage1_groups": if positions > 0 { groups_n } else { 0 }, "close": s.close.len(), "recent": enrolled.len(), "full": full,
+            let summary = json!({"node_epoch": node_epoch, "report_reasons": report.map(|r| r.reasons), "revoked_in_epoch": epoch_revoked.len(), "pruned": pruned, "audited": audited, "stage1_positions": positions, "stage1_groups": if positions > 0 { groups_n } else { 0 }, "close": s.close.len(), "recent": enrolled.len(), "full": full,
                 "from_kept_shares": kept.len(), "converted": recs.len() + 1, "records_received": received, "and_gates": s.cost.and_gates});
             if s.duplicate {
                 return Ok(json!({"operator": me, "outcome": "refused: already registered", "job": summary,
@@ -814,7 +859,7 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | chain-serve | serve | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | committee-from | chain-serve | serve | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
     }
 }
 

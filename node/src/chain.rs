@@ -29,10 +29,12 @@ enum Backend {
     Rpc { url: String },
 }
 
-/// `chain.json`: the stand's files, or an RPC URL; and the registry.
+/// `chain.json`: the stand's files, or an RPC URL; the HUS registry; and
+/// optionally the node registry whose committee runs the jobs.
 pub struct Chain {
     backend: Backend,
     pub registry: String,
+    pub node_registry: Option<String>,
 }
 // Registry layout (avm/contracts/registry/core).
 const REG_COUNT: usize = 80;
@@ -158,7 +160,25 @@ impl Chain {
             Some(url) => Backend::Rpc { url: url.trim_end_matches('/').to_string() },
             None => Backend::Stand { bin: s("stand_bin")?, state: s("state")?, profile: s("profile")? },
         };
-        Ok(Chain { backend, registry: s("registry")? })
+        Ok(Chain {
+            backend,
+            registry: v["registry"].as_str().unwrap_or_default().to_string(),
+            node_registry: v["node_registry"].as_str().map(str::to_string),
+        })
+    }
+
+    /// The HUS registry's committee: threshold and keys in signature order.
+    pub fn hus_committee(&self) -> Res<(usize, Vec<[u8; 32]>)> {
+        hus_registry_core::committee_of(&self.raw_state(&self.registry)?).map_err(|e| format!("registry committee: {e:?}"))
+    }
+
+    /// The node registry's current epoch, threshold and committee signing
+    /// keys in drawn order; `None` without a node registry.
+    pub fn node_committee(&self) -> Res<Option<(u64, u8, Vec<[u8; 32]>)>> {
+        let Some(nr) = &self.node_registry else { return Ok(None) };
+        let (epoch, t, members) =
+            njd_node_registry_core::committee(&self.raw_state(nr)?).map_err(|e| format!("node registry: {e:?}"))?;
+        Ok(Some((epoch, t, members.into_iter().map(|m| m.1).collect())))
     }
 
     /// Whether this is a stand on this machine (what `chain-serve` serves).

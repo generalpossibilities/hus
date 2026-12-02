@@ -153,6 +153,42 @@ The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
 
+## The committee from the node registry (2026-12-02)
+
+A job runs only with the epoch's committee. When `chain.json` names a
+`node_registry`, `enroll`, `reshuffle` and `revoke` first check that
+`committee.json`:
+
+- lists the node registry's committee, in its order;
+- lists the HUS registry's committee in the same order, since operator
+  index = signature index;
+- puts this operator's key in its own slot.
+
+Otherwise the job refuses, naming the mismatch. `committee-from` writes
+`committee.json` from the node registry, with addresses from an address
+book (`{"<key hex>": "host:port"}`), since the registry holds keys, not
+addresses.
+
+The registry draws *who* is on the committee at random, weighted by stake,
+and stores the members sorted by join order, so operator indices follow
+join order.
+
+`scripts/epoch_run.sh` with `scripts/nodes_setup.py` on node1:
+
+| Step | Result |
+|---|---|
+| node registry deployed (committee 3, threshold 2); three operators join through wallet accounts with a stake; epoch 1 drawn | committee of 3 |
+| `committee-from`, then the HUS registry with those keys, then the DKG | jobs run with `node_epoch: 1`: stored `new: signed`, returning `refused` |
+| a `committee.json` in another order | refused on all three: *doesn't match the HUS registry's committee* |
+| epoch 2: a fourth node joins, the key2 operator leaves | committee `[key0, key1, key3]` |
+| jobs with the epoch-1 committee | refused on all three: *isn't the node registry's committee for epoch 2* |
+
+**Next:** the hand-over. After epoch 2 the HUS registry still holds the
+epoch-1 committee, and the registry key's shares and kept shares are with
+the old operators. The outgoing committee must re-share both to the new
+one and rotate the HUS registry's committee (`registry.rotate`, signed by
+the old committee). Until then, enrolment waits.
+
 ## Operators on different machines (2026-12-02)
 
 - **Chain RPC.** `chain.json` names the stand or `{"rpc": url, "registry"}`.

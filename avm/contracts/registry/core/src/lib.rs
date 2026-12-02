@@ -396,6 +396,11 @@ pub fn signup(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error
     Ok(Update { header: h, append: entry(TAG_SIGNUP, &nullifier, &signal) })
 }
 
+/// Reading: the committee's threshold and keys, in signature-index order.
+pub fn committee_of(state: &[u8]) -> Result<(usize, Vec<[u8; 32]>), Error> {
+    Ok(committee(&header_of(state)?))
+}
+
 /// Current leaf values in tree order (revoked ones are zero): what a client
 /// needs to build a membership path.
 pub fn leaves(state: &[u8]) -> Result<Vec<[u8; 32]>, Error> {
