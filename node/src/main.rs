@@ -59,7 +59,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use hus_sdk::cipher::lowmc::LowMc;
+use hus_sdk::cipher::RecordCipher;
 use hus_sdk::fusion::{threshold, DEFAULT_FALSE_REFUSAL_EXP};
 use hus_sdk::lattice::saber::{PublicKey, L, N};
 use hus_sdk::mpc::custody::{dkg, ArithShares, SharedSecret};
@@ -304,7 +304,7 @@ fn run(args: &[String]) -> Res<Value> {
             let pk = pk_from(&fs::read(args.get(1).ok_or("seal-demo <pk.bin> <out dir>")?).map_err(die)?)?;
             let out = Path::new(args.get(2).ok_or("seal-demo <pk.bin> <out dir>")?);
             let lay = layout(args.get(3))?;
-            let cipher = LowMc::prototype(25);
+            let cipher = RecordCipher::RECORDS;
             fs::create_dir_all(out).map_err(die)?;
             let people = [
                 ("stored", 80, 80, 0),      // person 80, enrolled
@@ -333,7 +333,7 @@ fn run(args: &[String]) -> Res<Value> {
             let connected = t.elapsed().as_secs_f64();
             let coin = coin(&mut e)?;
             let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
-            let result = match_records(&mut e, &sk, &LowMc::prototype(25), &lay, &stored, &new, th, coin);
+            let result = match_records(&mut e, &sk, &RecordCipher::RECORDS, &lay, &stored, &new, th, coin);
             let bytes = sent.load(std::sync::atomic::Ordering::Relaxed);
             match result {
                 Ok((dup, cost)) => Ok(json!({"operator": me, "same_person": dup, "seconds": t.elapsed().as_secs_f64(),
@@ -345,7 +345,7 @@ fn run(args: &[String]) -> Res<Value> {
             let pk = pk_from(&fs::read(args.get(1).ok_or("seal-store <pk.bin> <out dir>")?).map_err(die)?)?;
             let out = Path::new(args.get(2).ok_or("seal-store <pk.bin> <out dir>")?);
             let lay = layout(args.get(3))?;
-            let cipher = LowMc::prototype(25);
+            let cipher = RecordCipher::RECORDS;
             fs::create_dir_all(out).map_err(die)?;
             // (name, eyes, fingers, visit, capture report reasons). Person 80
             // comes back behind patterned lenses (eyes 95) three times: once
@@ -401,7 +401,7 @@ fn run(args: &[String]) -> Res<Value> {
             let out = Path::new(args.get(3).ok_or(usage)?);
             let lay = layout(args.get(4))?;
             fs::create_dir_all(out).map_err(die)?;
-            let cipher = LowMc::prototype(25);
+            let cipher = RecordCipher::RECORDS;
             let (frame_ms, n) = (50u32, 250usize);
             let hard = |seed: u64| Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 60 + seed };
             // (name, eye textures (the lens print, behind lenses), lens, nonce, noise, hard presses)
@@ -931,7 +931,7 @@ fn run(args: &[String]) -> Res<Value> {
                 let raw = st.get(rc).ok_or_else(|| format!("record {} is missing here; sync records first", hex::encode(rc)))?;
                 let rec = Record::from_bytes(raw.get(32 + REPORT_BYTES..).ok_or("short record")?).ok_or("bad record")?;
                 let jc = coin(&mut e)?;
-                let s = screen(&mut e, &sk, &LowMc::prototype(25), &lay, &rec, &[], th, jc).map_err(|a| format!("aborted: {a:?}"))?;
+                let s = screen(&mut e, &sk, &RecordCipher::RECORDS, &lay, &rec, &[], th, jc).map_err(|a| format!("aborted: {a:?}"))?;
                 let tag: [u8; 32] = Sha256::digest([b"NJD-HUS-SHARES-v1".as_slice(), &jc, rc].concat()).into();
                 shares.save(rc, me, &tag, &s.new_shares)?;
                 converted += 1;
@@ -1158,7 +1158,7 @@ fn run(args: &[String]) -> Res<Value> {
             let base = coin(&mut e)?;
             let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
             let stage1 = source.as_ref().map(|x| Stage1 { source: x, groups: &mut forks, revoked: &epoch_revoked });
-            let s = match screen_epoch(&mut e, &sk, &LowMc::prototype(25), &lay, &new_rec, stage1, &candidates, th, base) {
+            let s = match screen_epoch(&mut e, &sk, &RecordCipher::RECORDS, &lay, &new_rec, stage1, &candidates, th, base) {
                 Ok(s) => s,
                 Err(abort) => return Ok(json!({"operator": me, "outcome": format!("aborted: {abort:?}")})),
             };

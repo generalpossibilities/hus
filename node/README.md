@@ -46,7 +46,7 @@ In a deployment this list is the node registry's current committee.
    key is opened. Each operator keeps its share file; no file holds the key.
 4. **`match`:**
    - a commit–reveal coin toss supplies the verification randomness;
-   - both records (capsule ‖ nonce ‖ LowMC body) are decrypted into shares;
+   - both records (capsule ‖ nonce ‖ AES-128 body) are decrypted into shares;
    - iris counts at every shift, MCC strong-cylinder counts and fusion run
      on shares;
    - every AND gate is verified;

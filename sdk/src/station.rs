@@ -29,7 +29,7 @@
 
 use alloc::vec::Vec;
 
-use crate::cipher::lowmc::LowMc;
+use crate::cipher::RecordCipher;
 use crate::fingerprint::mcc::{mcc_template, MccTemplate};
 use crate::fingerprint::{fingerprint_template, FingerError, FingerImage};
 use crate::iris::lens::{texture_follows_pupil, LensCheck};
@@ -161,7 +161,7 @@ pub fn seal_enrolment(
     identity: &[u8; 32],
     registry: &[u8; 64],
     pk: &PublicKey,
-    cipher: &LowMc,
+    cipher: &RecordCipher,
     rng: &mut impl rand::RngCore,
 ) -> Result<Sealed, StationError> {
     if input.fingers.len() != layout.fingers {
@@ -285,7 +285,7 @@ mod tests {
     struct Setup {
         layout: Layout,
         pk: PublicKey,
-        cipher: LowMc,
+        cipher: RecordCipher,
         registry: [u8; 64],
         nonce: [u8; 32],
     }
@@ -294,7 +294,7 @@ mod tests {
         let layout = Layout { fingers: 2, ..Layout::default() };
         let mut e = crate::mpc::rss::Engine::new([1; 32]);
         let (pk, _) = crate::mpc::custody::dkg(&mut e, &[2; 32], [3; 32]).unwrap();
-        Setup { layout, pk, cipher: LowMc::prototype(25), registry: [7; 64], nonce: [9; 32] }
+        Setup { layout, pk, cipher: RecordCipher::RECORDS, registry: [7; 64], nonce: [9; 32] }
     }
 
     fn run(s: &Setup, eye_px: &[Vec<Vec<u8>>; 2], fingers: &[Option<Vec<u8>>], agent: bool) -> Result<Sealed, StationError> {

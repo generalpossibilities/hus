@@ -15,7 +15,7 @@
 
 use alloc::vec::Vec;
 
-use super::cipher::{decrypt_into_shares as body_into_shares, lowmc_keystream};
+use super::cipher::{decrypt_into_shares as body_into_shares, record_keystream};
 use super::custody::{cipher_key, decrypt_into_shares, SharedSecret};
 use super::fusion::{fuse, fuse_iris_only};
 use super::iris::{iris_counts_auth, iris_shift_counts, iris_shift_counts_ring, to_ring_irises, RingIris, SharedIris};
@@ -25,7 +25,7 @@ use super::arith::{auth_from_bits, stored, Arith, Auth, Macs};
 use super::malicious::{check_macs, verify_macs, verify_then_open, Abort};
 use super::mcc::{mcc_match, mcc_match_ring, or_groups, to_ring_fingers, RingFinger, SharedFinger};
 use super::rss::{Bits, Engine};
-use crate::cipher::lowmc::LowMc;
+use crate::cipher::RecordCipher;
 use crate::fingerprint::mcc::{MccMatchParams, MccParams, MccTemplate};
 use crate::iris::{IrisCode, DEFAULT_MAX_SHIFT};
 use crate::lattice::saber::{self, Ciphertext, CIPHERTEXT_BYTES};
@@ -97,7 +97,7 @@ pub struct Record {
 
 impl Record {
     /// Encrypt a matching template under the committee's public key.
-    pub fn seal(pk: &saber::PublicKey, cipher: &LowMc, template: &[u8], rng: &mut impl rand::RngCore) -> Self {
+    pub fn seal(pk: &saber::PublicKey, cipher: &RecordCipher, template: &[u8], rng: &mut impl rand::RngCore) -> Self {
         let mut key = [0u8; 32];
         let mut nonce = [0u8; 12];
         let mut coins = [0u8; 32];
@@ -129,10 +129,10 @@ impl Record {
 }
 
 /// Decrypt a record into template shares (lane `8·byte + bit`).
-pub fn open_record(e: &mut Engine, sk: &SharedSecret, cipher: &LowMc, r: &Record) -> Option<Bits> {
+pub fn open_record(e: &mut Engine, sk: &SharedSecret, cipher: &RecordCipher, r: &Record) -> Option<Bits> {
     let ct = Ciphertext::from_bytes(&r.capsule)?;
     let key = decrypt_into_shares(e, sk, &ct);
-    let ks = lowmc_keystream(e, cipher, &cipher_key(&key), &r.nonce, r.body.len().div_ceil(16));
+    let ks = record_keystream(e, cipher, &cipher_key(&key), &r.nonce, r.body.len().div_ceil(16));
     Some(body_into_shares(&ks, &r.body))
 }
 
@@ -170,7 +170,7 @@ pub struct JobCost {
 pub fn match_records(
     e: &mut Engine,
     sk: &SharedSecret,
-    cipher: &LowMc,
+    cipher: &RecordCipher,
     layout: &Layout,
     stored: &Record,
     new: &Record,
@@ -230,7 +230,7 @@ pub fn match_records(
 pub fn match_records_ring(
     e: &mut Engine,
     sk: &SharedSecret,
-    cipher: &LowMc,
+    cipher: &RecordCipher,
     layout: &Layout,
     stored: &Record,
     new: &Record,
@@ -562,7 +562,7 @@ fn iris_screen(e: &mut Engine, macs: &mut Macs, layout: &Layout, ni: &[RingIris]
 pub fn screen(
     e: &mut Engine,
     sk: &SharedSecret,
-    cipher: &LowMc,
+    cipher: &RecordCipher,
     layout: &Layout,
     new: &Record,
     candidates: &[Candidate],
@@ -607,7 +607,7 @@ pub struct Stage1<'a> {
 pub fn screen_epoch(
     e: &mut Engine,
     sk: &SharedSecret,
-    cipher: &LowMc,
+    cipher: &RecordCipher,
     layout: &Layout,
     new: &Record,
     stage1: Option<Stage1>,
@@ -857,7 +857,7 @@ mod tests {
     #[ignore = "measurement; run with --nocapture"]
     fn stage1_cost_per_position() {
         let layout = Layout::default();
-        let cipher = LowMc::prototype(25);
+        let cipher = RecordCipher::RECORDS;
         let mut e = Engine::new([110; 32]);
         let (pk, sk) = super::super::custody::dkg(&mut e, &[111; 32], [112; 32]).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(115);
@@ -902,7 +902,7 @@ mod tests {
         use super::super::malicious::verify_macs;
         use super::super::shuffle::shuffle_block;
         let layout = Layout { fingers: 2, ..Layout::default() };
-        let cipher = LowMc::prototype(25);
+        let cipher = RecordCipher::RECORDS;
         let mut e = Engine::new([90; 32]);
         let (pk, sk) = super::super::custody::dkg(&mut e, &[91; 32], [92; 32]).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(95);
@@ -973,7 +973,7 @@ mod tests {
     #[test]
     fn a_simulated_committee_matches_records_from_the_chain() {
         let layout = Layout { fingers: 2, ..Layout::default() };
-        let cipher = LowMc::prototype(25);
+        let cipher = RecordCipher::RECORDS;
         let mut e = Engine::new([70; 32]);
         let (pk, sk) = super::super::custody::dkg(&mut e, &[71; 32], [72; 32]).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(75);

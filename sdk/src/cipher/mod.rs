@@ -15,6 +15,28 @@
 pub mod aes;
 pub mod lowmc;
 
+/// The cipher record bodies are sealed with. Records use AES-128: the
+/// most-studied block cipher, so no instance needs anyone's sign-off. On
+/// shares it costs about 7× LowMC's AND gates (Boyar–Peralta's 34-AND
+/// S-box), paid once per new record. LowMC stays for measurements.
+#[derive(Debug, Clone)]
+pub enum RecordCipher {
+    Aes128,
+    LowMc(lowmc::LowMc),
+}
+
+impl RecordCipher {
+    /// What records are sealed with.
+    pub const RECORDS: RecordCipher = RecordCipher::Aes128;
+
+    pub fn ctr(&self, key: &[u8; 16], nonce: &[u8; 12], data: &[u8]) -> alloc::vec::Vec<u8> {
+        match self {
+            RecordCipher::Aes128 => aes::ctr(key, nonce, data),
+            RecordCipher::LowMc(c) => c.ctr(key, nonce, data),
+        }
+    }
+}
+
 /// The counter-mode input block of block number `b`.
 pub fn ctr_block(nonce: &[u8; 12], b: u32) -> [u8; 16] {
     let mut out = [0u8; 16];

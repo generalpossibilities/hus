@@ -637,7 +637,7 @@ pub extern "C" fn hus_station_seal(
         agent_flag: agent_flag != 0,
     };
     let layout = crate::mpc::job::Layout { fingers: n_fingers, ..Default::default() };
-    let cipher = crate::cipher::lowmc::LowMc::prototype(25);
+    let cipher = crate::cipher::RecordCipher::RECORDS;
     let result = seal_enrolment(
         &input,
         &layout,

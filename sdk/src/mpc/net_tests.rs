@@ -140,9 +140,9 @@ fn verification_passes_honestly_and_catches_a_cheating_operator() {
 
 #[test]
 fn key_generation_and_a_record_on_three_operators() {
-    use super::cipher::{decrypt_into_shares as body_into_shares, lowmc_keystream};
+    use super::cipher::{decrypt_into_shares as body_into_shares, record_keystream};
     use super::custody::{cipher_key, decrypt_into_shares, dkg};
-    use crate::cipher::lowmc::LowMc;
+    use crate::cipher::RecordCipher;
     use crate::lattice::saber;
     use rand::{Rng, SeedableRng};
     use std::sync::mpsc;
@@ -153,7 +153,7 @@ fn key_generation_and_a_record_on_three_operators() {
     let rec_rx = std::sync::Arc::new(std::sync::Mutex::new(Some(rec_rx)));
     let rec_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(rec_tx)));
     let pk_tx = std::sync::Arc::new(std::sync::Mutex::new(pk_tx));
-    let cipher = LowMc::prototype(25);
+    let cipher = RecordCipher::RECORDS;
     let template: Vec<u8> = { let mut r = rand::rngs::StdRng::seed_from_u64(64); (0..200).map(|_| r.gen()).collect() };
     let expected = template.clone();
 
@@ -185,7 +185,7 @@ fn key_generation_and_a_record_on_three_operators() {
         };
         let ct = saber::Ciphertext::from_bytes(&capsule).unwrap();
         let key_bits = decrypt_into_shares(e, &sk, &ct);
-        let ks = lowmc_keystream(e, &cipher, &cipher_key(&key_bits), &nonce, body.len().div_ceil(16));
+        let ks = record_keystream(e, &cipher, &cipher_key(&key_bits), &nonce, body.len().div_ceil(16));
         let shared = body_into_shares(&ks, &body);
         let bytes: Vec<u8> = shared.reveal(e).chunks(8).map(|c| c.iter().enumerate().map(|(j, &x)| (x as u8) << j).sum()).collect();
         // No operator ever held all three shares of the secret.

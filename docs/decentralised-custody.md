@@ -211,8 +211,9 @@ the chain (expensive, rare). For each new enrolment:
    add the record's shares to the working set.
 
 **Rebuilding from the stored records** (disaster recovery) decrypts every record in
-the MPC. With LowMC that is about 1.15 M AND gates per person: about 430 GB
-of committee traffic for a million people. Hours, as a rare event; too much
+the MPC. With AES-128 that is about 8.4 M AND gates per person: about
+3.1 TB of committee traffic for a million people (it was 430 GB with
+LowMC). Hours, as a rare event; too much
 for every epoch, which is why committees hand shares over instead.
 
 ### Step 1 result: which cipher
@@ -223,28 +224,30 @@ FIPS-197. Cost of one version-3 record (24,576 bytes, 1,536 blocks):
 
 | Cipher | ANDs per block | Rounds | Per record | Traffic |
 |---|---|---|---|---|
-| AES-128, S-box as x²⁵⁴ in GF(2⁸) (built) | 41,120 | 40 | 63 M | 22.6 MiB |
-| AES-128 with a 32-AND S-box circuit (Boyar–Peralta; estimated) | ≈ 5,100 | ≈ 40–60 | ≈ 7.9 M | ≈ 2.8 MiB |
-| **LowMC-128, 10 S-boxes, 25 rounds (built)** | **750** | **25** | **1.15 M** | **0.41 MiB** |
+| AES-128, S-box as x²⁵⁴ in GF(2⁸) (the first build) | 41,120 | 40 | 63 M | 22.6 MiB |
+| **AES-128, Boyar–Peralta S-box: 34 ANDs, AND-depth 4 (built, in use)** | **5,461** | **40** | **8.4 M** | **3.0 MiB** |
+| LowMC-128, 10 S-boxes, 25 rounds (built, measurements only) | 750 | 25 | 1.15 M | 0.41 MiB |
 
-**Choice: LowMC**, about 7× cheaper than the best AES circuit, with fewer
-rounds. Conditions before production:
+**Choice: AES-128** (switched from LowMC on 2026-12-02). LowMC is about
+7× cheaper on shares, but its safety rests on the round count chosen for
+this use: about 2¹¹ blocks under each key, a setting where low-data
+attacks on LowMC instances with few S-boxes have been published. That
+needed a cryptographer's sign-off (security review M2). AES-128 needs
+none.
 
-- **Round count from the designers' script** (`determine_rounds.py`,
-  github.com/LowMC/lowmc). Each record has its own key and is 1,536 blocks,
-  so the data per key is about 2¹¹ blocks. A partial hand evaluation of the
-  script's bounds for n = k = 128, m = 10 gives at least 23 rounds at 2⁶⁴
-  data. The prototype uses 25, and the cost is linear in it (30 rounds:
-  1.38 M ANDs).
-- **The instance's matrices** come from SHA-256 of a public seed, not the
-  reference's Grain LFSR. That doesn't change the cost; for production use
-  either the reference generator, or this one with the reasoning written
-  down.
-- **Recent cryptanalysis** of low-data LowMC instances must be checked for
-  the chosen parameters.
+The cost is paid **once per new record**, when it's decrypted at
+enrolment; stored people are compared from their kept shares. At scale
+the screen of everyone dominates.
 
-AES with the 32-AND S-box remains the conservative fallback, about 8 M ANDs
-per record: fine for enrolments, heavier for a full rebuild.
+The S-box is Boyar and Peralta's depth-16 circuit ("A depth-16 circuit for
+the AES S-box", 2012), checked against the plain S-box on all 256 inputs,
+on plain bits and on shares. Each round's ANDs go in one batch: 16 state
+S-boxes and the key schedule's 4, 4 rounds per AES round, 40 in all.
+
+`RecordCipher` (`sdk/src/cipher`) names the cipher; `RecordCipher::RECORDS`
+is AES-128 everywhere: the station, the SDK's FFI and the node. Records
+sealed with LowMC before the switch can't be opened by `open_record` any
+more (their kept shares still work). There were only demo records.
 
 
 **Alternative to measure:** encrypt the body itself with a lattice scheme
@@ -399,14 +402,15 @@ contract in the notjustdex repo, plugged into the same node.
 
 Each step is a measurable prototype on the existing servers.
 
-1. **Cipher in the MPC** (done): LowMC and AES-128 decrypted on shares;
-   LowMC costs 1.15 M ANDs per record (section 4).
+1. **Cipher in the MPC** (done): LowMC and AES-128 decrypted on shares.
+   Records use AES-128 with the Boyar–Peralta S-box, 8.4 M ANDs per record
+   (section 4).
 2. **Record store contract** (done, `avm/contracts/record-store`): 169
    full-size records per shard on SDK 0.6.6, every operation under 1 M FUEL;
    storage rent, not execution, is the cost to settle.
 3. **DKG and threshold decryption into shares** (done): Saber, generated on
    shares, capsules decrypted into shares, hand-over between committees. End
-   to end: a capsule and LowMC body on chain become a shared template that
+   to end: a capsule and encrypted body on chain become a shared template that
    opens to exactly the original, after a hand-over.
 4. **Node registry contract** (done, `avm/contracts/node-registry`): stakes,
    commit–reveal epochs mixed with `block_rand`, stake-weighted committees,

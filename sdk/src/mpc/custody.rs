@@ -189,8 +189,8 @@ pub const SECRET_COEFFICIENTS: usize = L * N;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cipher::lowmc::LowMc;
-    use crate::mpc::cipher::{decrypt_into_shares as body_into_shares, lowmc_keystream};
+    use crate::cipher::RecordCipher;
+    use crate::mpc::cipher::{decrypt_into_shares as body_into_shares, record_keystream};
     use rand::{Rng, SeedableRng};
 
     fn opened_bytes(e: &mut Engine, b: &Bits) -> Vec<u8> {
@@ -282,7 +282,7 @@ mod tests {
         let mut e = Engine::new([15; 32]);
         let (pk, sk) = dkg(&mut e, &[3; 32], [31; 32]).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(32);
-        let cipher = LowMc::prototype(25);
+        let cipher = RecordCipher::RECORDS;
         let record_key: [u8; 32] = rng.gen();
         let nonce: [u8; 12] = rng.gen();
         let template: Vec<u8> = (0..300).map(|_| rng.gen()).collect();
@@ -293,7 +293,7 @@ mod tests {
         let sk = handover(&sk, &mut rng);
         let ct = Ciphertext::from_bytes(&capsule).unwrap();
         let key_bits = decrypt_into_shares(&mut e, &sk, &ct);
-        let ks = lowmc_keystream(&mut e, &cipher, &cipher_key(&key_bits), &nonce, body.len().div_ceil(16));
+        let ks = record_keystream(&mut e, &cipher, &cipher_key(&key_bits), &nonce, body.len().div_ceil(16));
         let shared_template = body_into_shares(&ks, &body);
         assert_eq!(opened_bytes(&mut e, &shared_template), template);
     }

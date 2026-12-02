@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 
 use super::rss::{and_all, Bits, Engine};
 use crate::cipher::lowmc::LowMc;
+use crate::cipher::RecordCipher;
 use crate::cipher::{aes::RCON, ctr_block};
 
 /// A 128-bit key, shared: bit `8i + j` (bit `j` of byte `i`), one lane each.
@@ -32,67 +33,218 @@ fn counter_planes(nonce: &[u8; 12], blocks: usize) -> Vec<Bits> {
     (0..128).map(|t| Bits::public(&ctr.iter().map(|c| c[t / 8] >> (t % 8) & 1 == 1).collect::<Vec<_>>())).collect()
 }
 
-// ---------- GF(2⁸) on shared bytes (8 planes, least significant first) ----------
+// ---------- AES on shared bytes (8 planes, least significant first) ----------
 
 type Byte = [Bits; 8];
 
-/// Reduce a 15-plane product modulo x⁸ + x⁴ + x³ + x + 1 (linear).
-fn reduce(mut c: Vec<Bits>) -> Byte {
-    for k in (8..15).rev() {
-        let v = c[k].clone();
-        for off in [8usize, 7, 5, 4] {
-            c[k - off] = c[k - off].xor(&v);
-        }
-    }
-    core::array::from_fn(|i| c[i].clone())
+/// Boyar and Peralta's AES S-box circuit ("A depth-16 circuit for the AES
+/// S-box", 2012): 34 ANDs in AND-depth 4, against 256 ANDs for the
+/// inversion by multiplications. `+` is XOR, `x` AND, `#` XNOR; `U0` is the
+/// input's most significant bit and `S0` the output's.
+const BOYAR_PERALTA: &str = "
+T1 = U0 + U3
+T2 = U0 + U5
+T3 = U0 + U6
+T4 = U3 + U5
+T5 = U4 + U6
+T6 = T1 + T5
+T7 = U1 + U2
+T8 = U7 + T6
+T9 = U7 + T7
+T10 = T6 + T7
+T11 = U1 + U5
+T12 = U2 + U5
+T13 = T3 + T4
+T14 = T6 + T11
+T15 = T5 + T11
+T16 = T5 + T12
+T17 = T9 + T16
+T18 = U3 + U7
+T19 = T7 + T18
+T20 = T1 + T19
+T21 = U6 + U7
+T22 = T7 + T21
+T23 = T2 + T22
+T24 = T2 + T10
+T25 = T20 + T17
+T26 = T3 + T16
+T27 = T1 + T12
+M1 = T13 x T6
+M2 = T23 x T8
+M3 = T14 + M1
+M4 = T19 x U7
+M5 = M4 + M1
+M6 = T3 x T16
+M7 = T22 x T9
+M8 = T26 + M6
+M9 = T20 x T17
+M10 = M9 + M6
+M11 = T1 x T15
+M12 = T4 x T27
+M13 = M12 + M11
+M14 = T2 x T10
+M15 = M14 + M11
+M16 = M3 + M2
+M17 = M5 + T24
+M18 = M8 + M7
+M19 = M10 + M15
+M20 = M16 + M13
+M21 = M17 + M15
+M22 = M18 + M13
+M23 = M19 + T25
+M24 = M22 + M23
+M25 = M22 x M20
+M26 = M21 + M25
+M27 = M20 + M21
+M28 = M23 + M25
+M29 = M28 x M27
+M30 = M26 x M24
+M31 = M20 x M23
+M32 = M27 x M31
+M33 = M27 + M25
+M34 = M21 x M22
+M35 = M24 x M34
+M36 = M24 + M25
+M37 = M21 + M29
+M38 = M32 + M33
+M39 = M23 + M30
+M40 = M35 + M36
+M41 = M38 + M40
+M42 = M37 + M39
+M43 = M37 + M38
+M44 = M39 + M40
+M45 = M42 + M41
+M46 = M44 x T6
+M47 = M40 x T8
+M48 = M39 x U7
+M49 = M43 x T16
+M50 = M38 x T9
+M51 = M37 x T17
+M52 = M42 x T15
+M53 = M45 x T27
+M54 = M41 x T10
+M55 = M44 x T13
+M56 = M40 x T23
+M57 = M39 x T19
+M58 = M43 x T3
+M59 = M38 x T22
+M60 = M37 x T20
+M61 = M42 x T1
+M62 = M45 x T4
+M63 = M41 x T2
+L0 = M61 + M62
+L1 = M50 + M56
+L2 = M46 + M48
+L3 = M47 + M55
+L4 = M54 + M58
+L5 = M49 + M61
+L6 = M62 + L5
+L7 = M46 + L3
+L8 = M51 + M59
+L9 = M52 + M53
+L10 = M53 + L4
+L11 = M60 + L2
+L12 = M48 + M51
+L13 = M50 + L0
+L14 = M52 + M61
+L15 = M55 + L1
+L16 = M56 + L0
+L17 = M57 + L1
+L18 = M58 + L8
+L19 = M63 + L4
+L20 = L0 + L1
+L21 = L1 + L7
+L22 = L3 + L12
+L23 = L18 + L2
+L24 = L15 + L9
+L25 = L6 + L10
+L26 = L7 + L9
+L27 = L8 + L10
+L28 = L11 + L14
+L29 = L11 + L17
+S0 = L6 + L24
+S1 = L16 # L26
+S2 = L19 # L28
+S3 = L6 + L21
+S4 = L20 + L22
+S5 = L25 + L29
+S6 = L13 # L27
+S7 = L6 # L23
+";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Xor,
+    Xnor,
+    And,
 }
 
-fn square(a: &Byte) -> Byte {
-    let lanes = a[0].lanes;
-    let mut c = alloc::vec![Bits::zero(lanes); 15];
-    for i in 0..8 {
-        c[2 * i] = a[i].clone();
-    }
-    reduce(c)
+/// One gate: wire `out` = `a op b`, with the AND depth of `out`.
+struct Gate {
+    out: usize,
+    op: Op,
+    a: usize,
+    b: usize,
+    depth: usize,
 }
 
-/// `x · y` in GF(2⁸): 64 ANDs per lane, one round.
-fn gf_mul(e: &mut Engine, x: &Byte, y: &Byte) -> Byte {
-    let lanes = x[0].lanes;
-    let (mut xs, mut ys) = (Vec::with_capacity(64), Vec::with_capacity(64));
-    for i in 0..8 {
-        for j in 0..8 {
-            xs.push(x[i].clone());
-            ys.push(y[j].clone());
-        }
-    }
-    let p = and_all(e, &xs, &ys);
-    let mut c = alloc::vec![Bits::zero(lanes); 15];
-    for i in 0..8 {
-        for j in 0..8 {
-            c[i + j] = c[i + j].xor(&p[8 * i + j]);
-        }
-    }
-    reduce(c)
+/// The circuit as gates over wires: 0..8 are U0..U7; `outputs[i]` is Si.
+struct Circuit {
+    gates: Vec<Gate>,
+    wires: usize,
+    outputs: [usize; 8],
+    depth: usize,
 }
 
-/// The AES S-box on every lane: x²⁵⁴ by 4 multiplications (4 rounds, 256
-/// ANDs), then the affine map.
+fn boyar_peralta() -> Circuit {
+    let mut names: Vec<&str> = alloc::vec!["U0", "U1", "U2", "U3", "U4", "U5", "U6", "U7"];
+    let mut depth: Vec<usize> = alloc::vec![0; 8];
+    let mut gates = Vec::new();
+    let find = |names: &[&str], n: &str| names.iter().position(|&m| m == n).expect("wire defined before use");
+    for line in BOYAR_PERALTA.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let t: Vec<&str> = line.split_whitespace().collect();
+        let (a, b) = (find(&names, t[2]), find(&names, t[4]));
+        let op = match t[3] {
+            "+" => Op::Xor,
+            "#" => Op::Xnor,
+            _ => Op::And,
+        };
+        let d = depth[a].max(depth[b]) + (op == Op::And) as usize;
+        gates.push(Gate { out: names.len(), op, a, b, depth: d });
+        names.push(t[0]);
+        depth.push(d);
+    }
+    let outputs = core::array::from_fn(|i| find(&names, &alloc::format!("S{i}")));
+    let max = depth.iter().copied().max().unwrap_or(0);
+    Circuit { gates, wires: names.len(), outputs, depth: max }
+}
+
+/// The AES S-box on every lane by the Boyar–Peralta circuit: 34 ANDs per
+/// lane in 4 rounds, each round's ANDs in one batch.
 fn sbox(e: &mut Engine, x: &Byte) -> Byte {
-    let x2 = square(x);
-    let x3 = gf_mul(e, &x2, x);
-    let x12 = square(&square(&x3));
-    let x15 = gf_mul(e, &x12, &x3);
-    let x240 = square(&square(&square(&square(&x15))));
-    let x252 = gf_mul(e, &x240, &x12);
-    let b = gf_mul(e, &x252, &x2);
-    core::array::from_fn(|i| {
-        let mut v = b[i].xor(&b[(i + 4) % 8]).xor(&b[(i + 5) % 8]).xor(&b[(i + 6) % 8]).xor(&b[(i + 7) % 8]);
-        if 0x63 >> i & 1 == 1 {
-            v = v.not();
+    let c = boyar_peralta();
+    let mut w: Vec<Option<Bits>> = alloc::vec![None; c.wires];
+    for i in 0..8 {
+        w[i] = Some(x[7 - i].clone());
+    }
+    for d in 0..=c.depth {
+        // The linear gates at this depth (their inputs are ready, in order).
+        for g in c.gates.iter().filter(|g| g.op != Op::And && g.depth == d) {
+            let v = w[g.a].as_ref().unwrap().xor(w[g.b].as_ref().unwrap());
+            w[g.out] = Some(if g.op == Op::Xnor { v.not() } else { v });
         }
-        v
-    })
+        // Then every AND one deeper, in one round.
+        let ands: Vec<&Gate> = c.gates.iter().filter(|g| g.op == Op::And && g.depth == d + 1).collect();
+        if ands.is_empty() {
+            continue;
+        }
+        let xs: Vec<Bits> = ands.iter().map(|g| w[g.a].clone().unwrap()).collect();
+        let ys: Vec<Bits> = ands.iter().map(|g| w[g.b].clone().unwrap()).collect();
+        for (g, v) in ands.iter().zip(and_all(e, &xs, &ys)) {
+            w[g.out] = Some(v);
+        }
+    }
+    core::array::from_fn(|i| w[c.outputs[7 - i]].clone().unwrap())
 }
 
 fn xtime(a: &Byte) -> Byte {
@@ -219,6 +371,14 @@ pub fn lowmc_keystream(e: &mut Engine, c: &LowMc, key: &SharedKey, nonce: &[u8; 
 
 /// XOR the public ciphertext into a shared keystream: the plaintext,
 /// shared, lane `8·byte + bit`. Free.
+/// The keystream of `cipher` on shares.
+pub fn record_keystream(e: &mut Engine, cipher: &RecordCipher, key: &SharedKey, nonce: &[u8; 12], blocks: usize) -> Vec<Bits> {
+    match cipher {
+        RecordCipher::Aes128 => aes_keystream(e, key, nonce, blocks),
+        RecordCipher::LowMc(c) => lowmc_keystream(e, c, key, nonce, blocks),
+    }
+}
+
 pub fn decrypt_into_shares(keystream: &[Bits], body: &[u8]) -> Bits {
     let blocks = keystream[0].lanes;
     let all = Bits::concat(&keystream.iter().collect::<Vec<_>>());
@@ -242,6 +402,44 @@ mod tests {
 
     fn opened(e: &mut Engine, b: &Bits) -> Vec<u8> {
         b.reveal(e).chunks(8).map(|c| c.iter().enumerate().map(|(j, &x)| (x as u8) << j).sum()).collect()
+    }
+
+    /// The circuit on plain bits.
+    fn sbox_plain(x: u8) -> u8 {
+        let c = boyar_peralta();
+        let mut w = alloc::vec![false; c.wires];
+        for i in 0..8 {
+            w[i] = x >> (7 - i) & 1 == 1;
+        }
+        for g in &c.gates {
+            w[g.out] = match g.op {
+                Op::Xor => w[g.a] ^ w[g.b],
+                Op::Xnor => !(w[g.a] ^ w[g.b]),
+                Op::And => w[g.a] & w[g.b],
+            };
+        }
+        (0..8).map(|i| (w[c.outputs[i]] as u8) << (7 - i)).sum()
+    }
+
+    #[test]
+    fn the_circuit_is_the_aes_sbox() {
+        let c = boyar_peralta();
+        assert_eq!(c.gates.iter().filter(|g| g.op == Op::And).count(), 34);
+        assert_eq!(c.depth, 4, "AND depth");
+        for x in 0..=255u8 {
+            assert_eq!(sbox_plain(x), aes::sbox(x), "input {x:#04x}");
+        }
+        // And on shares, all 256 inputs in one batch.
+        let mut rng = rand::rngs::StdRng::seed_from_u64(20);
+        let mut e = Engine::new([5; 32]);
+        let x: Byte = core::array::from_fn(|j| Bits::share(&(0..=255u8).map(|v| v >> j & 1 == 1).collect::<Vec<_>>(), &mut rng));
+        let y = sbox(&mut e, &x);
+        let planes: Vec<Vec<bool>> = y.iter().map(|p| p.reveal(&mut e)).collect();
+        for v in 0..256 {
+            let got: u8 = (0..8).map(|j| (planes[j][v] as u8) << j).sum();
+            assert_eq!(got, aes::sbox(v as u8));
+        }
+        assert_eq!(e.and_gates, 34 * 256);
     }
 
     #[test]
