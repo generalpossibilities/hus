@@ -365,6 +365,7 @@ fn run(args: &[String]) -> Res<Value> {
                 ("late-again", 83, 83, 1, 0),
                 ("other-again", 82, 82, 0, 0),
                 ("newcomer", 84, 84, 0, 0),
+                ("newcomer-2", 85, 85, 0, 0),
             ];
             let mut sizes = 0;
             for (name, eyes, id, visit, reasons) in people {

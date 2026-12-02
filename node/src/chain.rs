@@ -56,9 +56,12 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
 
 pub fn address_bytes(a: &str) -> Res<[u8; 64]> {
     let (d, acc) = a.split_once(':').ok_or("address is dapp:account")?;
+    let part = |h: &str| -> Res<[u8; 32]> {
+        hex::decode(h).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| format!("address part {h} is not 32 bytes of hex"))
+    };
     let mut out = [0u8; 64];
-    out[..32].copy_from_slice(&hex::decode(d).map_err(|e| e.to_string())?);
-    out[32..].copy_from_slice(&hex::decode(acc).map_err(|e| e.to_string())?);
+    out[..32].copy_from_slice(&part(d)?);
+    out[32..].copy_from_slice(&part(acc)?);
     Ok(out)
 }
 

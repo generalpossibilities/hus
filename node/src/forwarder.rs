@@ -86,39 +86,113 @@ pub fn check(ch: &Chain, method: &str, body: &[u8]) -> Res<()> {
     }
 }
 
+/// A token bucket per client address: `burst` requests at once, then one
+/// every `1 / rate` seconds.
+pub struct Limiter {
+    buckets: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, (f64, std::time::Instant)>>,
+    rate: f64,
+    burst: f64,
+}
+
+impl Limiter {
+    pub fn new(rate_per_sec: f64, burst: f64) -> Self {
+        Limiter { buckets: Default::default(), rate: rate_per_sec, burst }
+    }
+
+    pub fn allow(&self, ip: std::net::IpAddr) -> bool {
+        let now = std::time::Instant::now();
+        let mut b = self.buckets.lock().unwrap();
+        if b.len() > 10_000 {
+            // Forget clients idle long enough to be full again.
+            let full = std::time::Duration::from_secs_f64(self.burst / self.rate);
+            b.retain(|_, (_, t)| now.duration_since(*t) < full);
+        }
+        let (tokens, at) = b.entry(ip).or_insert((self.burst, now));
+        *tokens = (*tokens + now.duration_since(*at).as_secs_f64() * self.rate).min(self.burst);
+        *at = now;
+        if *tokens >= 1.0 {
+            *tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Submissions per client: a burst of 5, then one every 6 seconds (a
+/// committee submits once per job).
+const SUBMIT_RATE: f64 = 1.0 / 6.0;
+const SUBMIT_BURST: f64 = 5.0;
+/// Workers: health checks and refusals are answered while a submission
+/// waits for finality.
+const WORKERS: usize = 4;
+/// Submissions waiting for the lock beyond this are turned away.
+const MAX_QUEUED: usize = 8;
+
 /// Serve on `addr` until stopped.
 pub fn serve(ch: &Chain, addr: &str) -> Res<()> {
+    serve_with(ch, addr, Limiter::new(SUBMIT_RATE, SUBMIT_BURST))
+}
+
+pub fn serve_with(ch: &Chain, addr: &str, limiter: Limiter) -> Res<()> {
     let server = tiny_http::Server::http(addr).map_err(|e| e.to_string())?;
     eprintln!("njd-node: forwarder on {addr} for registry {}", ch.registry);
-    for mut req in server.incoming_requests() {
-        let url = req.url().to_string();
-        let reply = (|| -> Res<Value> {
-            match (req.method(), url.as_str()) {
-                (tiny_http::Method::Get, "/health") => Ok(json!({"ok": true, "registry": ch.registry})),
-                (tiny_http::Method::Post, path) if path.starts_with("/registry/") => {
-                    let method = &path["/registry/".len()..];
-                    let mut hexbody = String::new();
-                    req.as_reader().take(64 * 1024).read_to_string(&mut hexbody).map_err(|e| e.to_string())?;
-                    let body = hex::decode(hexbody.trim()).map_err(|_| "body must be hex")?;
-                    check(ch, method, &body)?;
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-                    let r = ch.call(&ch.registry, &format!("registry.{method}"), &body, now)?;
-                    // The body is public: it goes on chain as it is.
-                    eprintln!("njd-node: forwarded {method}: {} body={}", r.get("status").cloned().unwrap_or_default(), hex::encode(&body));
-                    Ok(r)
+    // One submission at a time, its checks taken under the same lock: two
+    // valid calls for the same index can't both pass, so the second is
+    // refused instead of paying for a transaction the registry rejects.
+    let submit = std::sync::Mutex::new(());
+    let queued = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..WORKERS {
+            scope.spawn(|| {
+                while let Ok(mut req) = server.recv() {
+                    let url = req.url().to_string();
+                    let ip = req.remote_addr().map(|a| a.ip());
+                    let reply = (|| -> Result<Value, (u16, String)> {
+                        let bad = |e: String| (400, e);
+                        match (req.method(), url.as_str()) {
+                            (tiny_http::Method::Get, "/health") => Ok(json!({"ok": true, "registry": ch.registry})),
+                            (tiny_http::Method::Post, path) if path.starts_with("/registry/") => {
+                                if !ip.is_some_and(|ip| limiter.allow(ip)) {
+                                    return Err((429, "too many requests; slow down".into()));
+                                }
+                                let method = &path["/registry/".len()..];
+                                let mut hexbody = String::new();
+                                req.as_reader().take(64 * 1024).read_to_string(&mut hexbody).map_err(|e| bad(e.to_string()))?;
+                                let body = hex::decode(hexbody.trim()).map_err(|_| bad("body must be hex".into()))?;
+                                use std::sync::atomic::Ordering::SeqCst;
+                                if queued.fetch_add(1, SeqCst) >= MAX_QUEUED {
+                                    queued.fetch_sub(1, SeqCst);
+                                    return Err((429, "busy; retry later".into()));
+                                }
+                                let r = (|| {
+                                    // A panicking submission mustn't wedge the rest.
+                                    let _one = submit.lock().unwrap_or_else(|p| p.into_inner());
+                                    check(ch, method, &body).map_err(bad)?;
+                                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                                    ch.call(&ch.registry, &format!("registry.{method}"), &body, now).map_err(bad)
+                                })();
+                                queued.fetch_sub(1, SeqCst);
+                                let r = r?;
+                                // The body is public: it goes on chain as it is.
+                                eprintln!("njd-node: forwarded {method}: {} body={}", r.get("status").cloned().unwrap_or_default(), hex::encode(&body));
+                                Ok(r)
+                            }
+                            _ => Err((404, "not found".into())),
+                        }
+                    })();
+                    let (code, v) = match reply {
+                        Ok(v) => (200, v),
+                        Err((code, e)) => {
+                            eprintln!("njd-node: refused {url}: {e}");
+                            (code, json!({"status": "refused", "error": e}))
+                        }
+                    };
+                    let _ = req.respond(tiny_http::Response::from_string(v.to_string()).with_status_code(code));
                 }
-                _ => Err("not found".into()),
-            }
-        })();
-        let (code, v) = match reply {
-            Ok(v) => (200, v),
-            Err(e) => {
-                eprintln!("njd-node: refused {url}: {e}");
-                (400, json!({"status": "refused", "error": e}))
-            }
-        };
-        let _ = req.respond(tiny_http::Response::from_string(v.to_string()).with_status_code(code));
-    }
+            });
+        }
+    });
     Ok(())
 }
 
@@ -126,6 +200,50 @@ pub fn serve(ch: &Chain, addr: &str) -> Res<()> {
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn malformed_addresses_are_errors_not_panics() {
+        assert!(chain::address_bytes("aa:bb").is_err());
+        assert!(chain::address_bytes("nocolon").is_err());
+        let a = "cd".repeat(32);
+        assert!(chain::address_bytes(&format!("{a}:{a}")).is_ok());
+    }
+
+    #[test]
+    fn the_limiter_allows_a_burst_then_refills() {
+        let l = Limiter::new(10.0, 3.0);
+        let ip: std::net::IpAddr = "10.0.0.1".parse().unwrap();
+        let other: std::net::IpAddr = "10.0.0.2".parse().unwrap();
+        assert!((0..3).all(|_| l.allow(ip)), "the burst");
+        assert!(!l.allow(ip), "then refused");
+        assert!(l.allow(other), "another client has its own bucket");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        assert!(l.allow(ip), "refilled");
+    }
+
+    #[test]
+    fn floods_get_429_while_health_stays_up() {
+        // A chain whose reads fail: every submission that passes the limiter
+        // is refused (400), and the ones beyond the burst get 429.
+        let dir = std::env::temp_dir().join(format!("njd-fwd-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cj = dir.join("chain.json");
+        let a = "ab".repeat(32);
+        std::fs::write(&cj, format!(r#"{{"rpc": "http://127.0.0.1:1", "registry": "{a}:{a}"}}"#)).unwrap();
+        let ch = Chain::open(cj.to_str().unwrap()).unwrap();
+        std::thread::spawn(move || serve_with(&ch, "127.0.0.1:9331", Limiter::new(0.01, 3.0)));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let codes: Vec<u16> = (0..6)
+            .map(|_| match ureq::post("http://127.0.0.1:9331/registry/enroll").send_string("00") {
+                Ok(r) => r.status(),
+                Err(ureq::Error::Status(c, _)) => c,
+                Err(e) => panic!("{e}"),
+            })
+            .collect();
+        assert_eq!(codes, vec![400, 400, 400, 429, 429, 429]);
+        assert_eq!(ureq::get("http://127.0.0.1:9331/health").call().unwrap().status(), 200);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_registrys_signature_rule() {

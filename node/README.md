@@ -251,6 +251,23 @@ the registry would accept it now, checked before any fee is spent:
 It adds no authority of its own: the committee decides, the forwarder pays
 and relays.
 
+**Limits:**
+- each client address gets a burst of 5 submissions, then 1 every 6
+  seconds, and anything beyond gets HTTP 429;
+- four workers answer health checks and refusals while a submission waits
+  for finality;
+- submissions go one at a time, their checks under the same lock, so two
+  valid calls for the same index can't both pass and the second is
+  refused before it costs a fee;
+- more than 8 queued submissions get 429.
+
+Operators behind one address (all of them on node1 in the demos) share one
+bucket.
+
+On node1, seven junk submissions got five refusals (400) and then 429s;
+health stayed up; a vouched newcomer then enrolled through it (Shellnet
+registry count 7).
+
 **Installed on node1** as `njd-hus-forwarder.service`
 (`deploy/njd-hus-forwarder.service`), on loopback port 9320, from
 `~/njd-hus-forwarder` (mode 0700). The Shellnet registry's owner key was
