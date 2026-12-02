@@ -27,6 +27,9 @@ type Res<T> = Result<T, String>;
 enum Backend {
     Stand { bin: String, state: String, profile: String },
     Rpc { url: String },
+    /// Acki Nacki's public AVM test network: reads from the Block Manager,
+    /// sends to the node, signed with the registry's owner key.
+    Shellnet { node: String, reader: String, stand_bin: String, profile: String, owner_key: String, acab: String },
 }
 
 /// `chain.json`: the stand's files, or an RPC URL; the HUS registry; and
@@ -74,6 +77,60 @@ pub fn enroll_message(registry: &[u8; 64], index: u32, identity: &[u8; 32], reco
     m.extend_from_slice(identity);
     m.extend_from_slice(record);
     m
+}
+
+/// A Shellnet account's data (the contract's state), from the Block
+/// Manager's `GET /v2/account`: the payload `02000000`, then fixed-width
+/// little-endian fields (avm-sdk docs/network.md), the data last.
+fn shellnet_data(reader: &str, address: &str) -> Res<Vec<u8>> {
+    use base64::Engine;
+    let (dapp, account) = address.split_once(':').ok_or("address is dapp:account")?;
+    let url = format!("{reader}/v2/account?account_id={account}&dapp_id={dapp}");
+    let out = Command::new("curl").args(["-sS", "--max-time", "30", "-w", "\n%{http_code}", &url]).output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (body, code) = text.rsplit_once('\n').ok_or("shellnet read: no answer")?;
+    if code.trim() != "200" {
+        return Err(format!("shellnet read {address}: HTTP {}", code.trim()));
+    }
+    let v: Value = serde_json::from_str(body).map_err(|e| format!("shellnet read: {e}"))?;
+    let b = base64::engine::general_purpose::STANDARD.decode(v["boc"].as_str().ok_or("shellnet read: no boc")?).map_err(|e| e.to_string())?;
+    let mut at = 0usize;
+    let mut take = |n: usize| -> Res<&[u8]> {
+        let s = b.get(at..at + n).ok_or("shellnet read: truncated account")?;
+        at += n;
+        Ok(s)
+    };
+    if take(4)? != [2, 0, 0, 0] {
+        return Err("shellnet read: not an AVM account".into());
+    }
+    take(32 + 32 + 4 + 4)?; // account hash, id, storage used, last paid
+    if take(1)?[0] == 1 {
+        take(16)?; // storage due
+    }
+    take(8)?; // last transaction lt
+    let n = u64::from_le_bytes(take(8)?.try_into().unwrap()) as usize;
+    take(n * 20)?; // balances
+    if take(1)?[0] == 1 {
+        take(32)?; // init code hash
+    }
+    let state = u32::from_le_bytes(take(4)?.try_into().unwrap());
+    if state == 2 {
+        take(32)?;
+    }
+    if state != 1 {
+        return Err(format!("shellnet read {address}: account not active (state {state})"));
+    }
+    if take(1)?[0] == 1 {
+        take(32)?; // code hash
+    }
+    if take(1)?[0] == 1 {
+        take(32)?; // data hash
+    }
+    if take(1)?[0] != 1 {
+        return Err("shellnet read: no data".into());
+    }
+    let len = u64::from_le_bytes(take(8)?.try_into().unwrap()) as usize;
+    Ok(take(len)?.to_vec())
 }
 
 /// A registry's state as the committee needs it.
@@ -156,9 +213,21 @@ impl Chain {
     pub fn open(path: &str) -> Res<Self> {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let s = |k: &str| v[k].as_str().map(str::to_string).ok_or(format!("chain.json: {k}"));
-        let backend = match v["rpc"].as_str() {
-            Some(url) => Backend::Rpc { url: url.trim_end_matches('/').to_string() },
-            None => Backend::Stand { bin: s("stand_bin")?, state: s("state")?, profile: s("profile")? },
+        let backend = if let Some(sn) = v.get("shellnet") {
+            let f = |k: &str| sn[k].as_str().map(str::to_string).ok_or(format!("chain.json: shellnet.{k}"));
+            Backend::Shellnet {
+                node: f("node")?,
+                reader: f("reader")?.trim_end_matches('/').to_string(),
+                stand_bin: f("stand_bin")?,
+                profile: f("profile")?,
+                owner_key: f("owner_key")?,
+                acab: f("acab")?,
+            }
+        } else {
+            match v["rpc"].as_str() {
+                Some(url) => Backend::Rpc { url: url.trim_end_matches('/').to_string() },
+                None => Backend::Stand { bin: s("stand_bin")?, state: s("state")?, profile: s("profile")? },
+            }
         };
         Ok(Chain {
             backend,
@@ -215,6 +284,7 @@ impl Chain {
     pub fn raw_state(&self, address: &str) -> Res<Vec<u8>> {
         let v = match &self.backend {
             Backend::Stand { .. } => self.stand(&["inspect", "--account", address])?,
+            Backend::Shellnet { reader, .. } => return shellnet_data(reader, address),
             Backend::Rpc { url } => ureq::get(&format!("{url}/state"))
                 .query("address", address)
                 .call()
@@ -237,6 +307,34 @@ impl Chain {
                     "call", "--address", address, "--method", method, "--args-json", &args, "--identity", "package-owner",
                     "--extra-currencies", "", "--block-time", &t, "--created-at", &c, "--expire-at", &x, "--fuel-fee-shells", "1100",
                 ])
+            }
+            Backend::Shellnet { node, stand_bin, profile, owner_key, acab, .. } => {
+                // Owner-signed external call; then wait until the finalized
+                // state shows it, since callers read the registry right after.
+                let before = self.raw_state(address).ok();
+                let args = serde_json::to_string(&format!("0x{}", hex::encode(body))).unwrap();
+                let out = Command::new(stand_bin)
+                    .args(["network-call", "--endpoint", node, "--wasmtime-profile", profile, "--key", owner_key, "--address", address])
+                    .args(["--acab", acab, "--method", method, "--args-json", &args, "--fuel-fee-shells", "100000"])
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                let mut v: Value = serde_json::from_slice(&out.stdout)
+                    .map_err(|_| format!("network-call: {}", String::from_utf8_lossy(&out.stderr)))?;
+                let consumed = v["outcome"]["status"] == "consumed";
+                let mut applied = false;
+                for _ in 0..60 {
+                    if !consumed {
+                        break;
+                    }
+                    if self.raw_state(address).ok() != before {
+                        applied = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                v["applied"] = Value::Bool(applied);
+                v["status"] = Value::String(if applied { "ok" } else { "not applied" }.into());
+                Ok(v)
             }
             Backend::Rpc { url } => ureq::post(&format!("{url}/call"))
                 .send_json(serde_json::json!({"address": address, "method": method, "body": hex::encode(body), "block_time": block_time}))

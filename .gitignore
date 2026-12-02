@@ -44,3 +44,6 @@ review/
 keep
 # Environment — NEVER commit or deploy
 .env
+
+# Python bytecode
+__pycache__/

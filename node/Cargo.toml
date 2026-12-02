@@ -22,6 +22,8 @@ hex = "0.4"
 # The chain RPC client and the node's small HTTP servers (chain-serve, serve).
 ureq = { version = "2.9", default-features = false, features = ["json"] }
 tiny_http = "0.12"
+# Shellnet account reads (the Block Manager returns the account as base64).
+base64 = "0.22"
 # The registry's own state machine: its revoke message and Merkle tree.
 hus-registry-core = { path = "../avm/contracts/registry/core" }
 # The node registry's state machine: the epoch's committee.

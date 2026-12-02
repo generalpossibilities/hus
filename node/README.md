@@ -183,6 +183,48 @@ join order.
 | epoch 2: a fourth node joins, the key2 operator leaves | committee `[key0, key1, key3]` |
 | jobs with the epoch-1 committee | refused on all three: *isn't the node registry's committee for epoch 2* |
 
+## On Shellnet, the public AVM test network (2026-12-02)
+
+`chain.json` may name Shellnet:
+`{"shellnet": {"node", "reader", "stand_bin", "profile", "owner_key", "acab"}, "registry"}`.
+
+- **Reads** go to the Block Manager's `GET /v2/account`. The account
+  payload is decoded to its data, the contract's state.
+- **Submissions** are `network-call` to the node, signed with the
+  registry's owner key, which plays the forwarder's part. Each one waits
+  until the finalized state shows it.
+
+`scripts/shellnet_setup.py` deploys the registry. It quotes the address,
+mints test SHELL from the Shellnet minter, publishes the code with a
+publisher key (it must differ from the deploy key) and waits until the
+account is active. `scripts/shellnet_run.sh` runs three operators on node1
+against it.
+
+| Step | Result |
+|---|---|
+| registry `bbe744b0…7824e` | active, code hash `6bffe88a…`, 2,296 bytes (an empty registry), 10¹² test SHELL |
+| read back by the node through the Block Manager | 0 enrolled |
+| DKG | public key `6be1cb7a…` |
+| stored | `new: signed`, submitted, registry count read back from Shellnet: 1 |
+| returning | `refused: already registered` |
+| stranger | `new: signed`, submitted, count: 2 |
+| the Block Manager afterwards | active, 2,485 bytes, about 372,000 SHELL spent in all |
+
+Keys (on node1, in `~/njd-shellnet-demo`, mode 0600): `owner.json` (the
+registry's owner, which signs submissions), `publisher.json`, and the
+three operators' keys.
+
+## AVM SDK 0.6.8 (2026-12-02)
+
+node1 now runs SDK 0.6.8 (`~/.local/share/avm-sdk/current`; the NJD
+forwarder restarted on it and answers; the backup is in
+`~/njd-forwarder-066-backup-20261202`). On 0.6.8:
+
+- the node registry's stand test passes 35/35;
+- the HUS registry's passes 15/15;
+- both contracts rebuild with identical WASM hashes;
+- the epoch demo gives the same results.
+
 ## The hand-over between committees (2026-12-02)
 
 `handover` moves the registry key's shares and every kept template share

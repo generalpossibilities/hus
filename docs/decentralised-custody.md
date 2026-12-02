@@ -502,9 +502,17 @@ Each step is a measurable prototype on the existing servers.
      (`chain-serve`) and an upload endpoint (`serve`), with the same
      outcomes as on one machine.
 
-   Still to do: the AVM network's own API and forwarder (there is no AVM
-   network yet), the committee from the node registry, handing kept shares
-   over with the key, and calibration on real scanners.
+   **Since then:**
+   - the committee from the node registry;
+   - the hand-over of the key and the kept shares, with the registry's
+     committee rotation;
+   - **Shellnet**, the public AVM test network: the HUS registry is
+     deployed there, and nodes read through its Block Manager and submit
+     owner-signed calls, with enrolments and refusals as on the stand.
+
+   Still to do: the node registry on Shellnet (stakes in a currency the
+   wallets hold there), a forwarder service in place of a node holding the
+   owner key, and calibration on real scanners.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over
