@@ -215,6 +215,13 @@ operands of products, so the new record's MACs cover them
   caught in the recent pool; lenses pass the two-stage screen and are
   caught by the full one. The same held on node1 (`node/README.md`).
 
+**Step 5 (built): irises screen, fingers on the full path.** The epoch
+holds irises only (about 0.33 MB per person per operator to reshuffle,
+instead of 2.3 MB), and close positions are decided on both irises alone
+(`fusion::fuse_iris_only`). Fingers are compared on the full path: flagged
+captures (`screening.rs`), committee audits, and people enrolled since the
+shuffle. See `node/README.md`.
+
 **Step 4 (built): concurrent groups.** Stage 1's positions are split
 across forked engines (`Engine::fork`: per-group PRF keys, logs, proofs
 and coins; the job's MAC key is shared and stays secret), each on its own

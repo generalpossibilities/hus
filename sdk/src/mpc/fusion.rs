@@ -172,6 +172,19 @@ pub fn fuse(
     SharedScore { iris_straight, iris_crossed, finger_rows, finger_cols, duplicate }
 }
 
+/// The decision on irises alone, for stage 2 of the two-stage screen
+/// ([`super::job::screen_epoch`]): [`fuse`] with no finger evidence, so
+/// some pairing of both eyes must reach the threshold by itself. One
+/// shared bit per candidate.
+pub fn fuse_iris_only(e: &mut Engine, candidates: usize, iris: &IrisCounts, iris_reference: f32, threshold: u32) -> Bits {
+    let none = MccOutcome {
+        is_match: Bits::zero(candidates),
+        rows: Int::constant(candidates, 0, 8),
+        cols: Int::constant(candidates, 0, 8),
+    };
+    fuse(e, candidates, iris, iris_reference, &none, 1, 1, threshold).duplicate
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::iris::{iris_shift_counts, share_iris, SharedIris};

@@ -23,7 +23,7 @@ njd-node seal-store <pk.bin> <out> [fingers]                 enrolment records: 
 njd-node put <store dir> <chain.json> <record>               file a record (an upload); prints its commitment
 njd-node audit <store dir> <chain.json>                      is every enrolled record held and intact?
 njd-node reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]
-njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers] [--epoch=<dir>] [--full] [--groups=N]
+njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers] [--epoch=<dir>] [--full] [--groups=N] [--audit=N]
 ```
 
 `committee.json` lists the three members:
@@ -151,6 +151,56 @@ irises and 4 fingers; records are 8,684 bytes.
 The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
+
+## Irises screen, fingers on the full path (2026-12-02)
+
+Every enrolment stores both irises and four fingers. How they are
+compared:
+
+- **Normally, irises only.** The epoch shuffles **irises only** (about
+  32 KB per person). Stage 1 screens every position by iris, and stage 2
+  decides the close ones on **both irises alone** (fusion with no finger
+  evidence).
+- **The full path:** irises and fingers against everyone, from the kept
+  shares in registry order, with one bit opened. An enrolment takes it
+  when:
+  - **the capture report asks for it.** The attested app at the station
+    sets it (`hus_sdk::screening::assess`) for:
+    - a lens suspected or inconclusive (`iris::lens`: does the texture
+      move with the pupil?);
+    - an iris code with under 70% usable bits;
+    - a pupil reflex below 0.92 correlation (0.85 passes);
+    - a part declared missing;
+    - the agent asking for it.
+
+    The report is two bytes stored as `identity ‖ report ‖ record`, so the
+    record commitment covers it and no relay can strip it. An unreadable
+    report counts as asking.
+  - **the committee draws an audit** (`--audit=N`, one in N, 20 by
+    default). The draw comes from a joint coin tossed in the job, so no one
+    can predict or suppress it. The operators use the most frequent rate
+    any of them sets.
+  - **the operator forces it** (`--full`).
+- **People enrolled since the shuffle** are compared in full ("recent").
+
+On node1 (4 fingers), operator 0's figures:
+
+| Job | Path | Outcome | Sent per operator |
+|---|---|---|---|
+| reshuffle, 3 people (irises only) | | shuffled | 0.98 MB (6.9 MB with fingers) |
+| returning | stage 1, 1 close, both irises | `refused` | 3.3 MB |
+| poor capture (report: low iris quality) | full | `refused` | 4.8 MB |
+| lenses, flagged (report: lens suspect) | full | `refused` | 4.8 MB |
+| lenses, missed by the station, audit drawn | full | `refused` | 4.8 MB |
+| late, then late again | recent | `new: signed`, then `refused` | 3.3 / 3.8 MB |
+| lenses, missed, no audit | iris screen | `new: signed` (the residual) | 3.8 MB |
+| heal and loss drills | | as before | |
+
+**The residual, quantified.** A lens the station misses gets through only
+if no audit is drawn: with one in 20, each attempt is caught 5% of the
+time. Repeat attempts need fresh sessions under the scanner quota. The
+lens check's threshold is synthetic and must be calibrated on the approved
+scanners.
 
 ## Stage 1 in concurrent groups (2026-12-02)
 

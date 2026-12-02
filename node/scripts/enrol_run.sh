@@ -27,8 +27,9 @@ rm -rf chain store-0 store-1 store-2 shares-0 shares-1 shares-2 epoch-0 epoch-1 
 python3 enrol_demo.py setup --sdk $SDK --registry ~/hus-066/registry/contract/target/avm --committee committee.json --out chain
 
 put() { ./njd-node put store-0 chain/chain.json recs/$1.store | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
-enroll() {  # enroll <label> <commitment> [--full]
-  for i in 0 1 2; do HUS_MPC_TRACE=1 /usr/bin/time -f "maxrss %M KB" $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i shares-$i $2 4 --epoch=epoch-$i --groups=3 ${3:-} > enrol-$1-$i.log 2> trace-$1-$i.log & done; wait
+enroll() {  # enroll <label> <commitment> [flags…]; audits off unless a flag sets them
+  local extra="${*:3}"
+  for i in 0 1 2; do HUS_MPC_TRACE=1 /usr/bin/time -f "maxrss %M KB" $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i shares-$i $2 4 --epoch=epoch-$i --groups=3 $extra --audit=0 > enrol-$1-$i.log 2> trace-$1-$i.log & done; wait
   echo "== $1"; cat enrol-$1-0.log; cut -c1-200 enrol-$1-1.log enrol-$1-2.log; grep -h "phase\|maxrss" trace-$1-0.log || true; grep -h "njd-node:" trace-$1-*.log || true
 }
 reshuffle() {
@@ -38,19 +39,23 @@ reshuffle() {
 audit() { for i in 0 1 2; do echo "audit store-$i: $(./njd-node audit store-$i chain/chain.json)"; done; }
 
 declare -A C
-for name in stored returning lenses stranger other late late-again; do C[$name]=$(put $name); done
+for name in stored returning poor lenses lenses-audited lenses-missed stranger other late late-again; do C[$name]=$(put $name); done
 
 echo "-- before any epoch: everyone compared in full"
 for name in stored returning stranger other; do enroll $name ${C[$name]}; done
 reshuffle
 
-echo "-- with the epoch: stage 1 over shuffled positions, stage 2 for the close ones"
+echo "-- with the epoch (irises only): stage 1 over shuffled positions, both irises decide for the close ones"
 enroll returning-epoch ${C[returning]}
-enroll lenses-flagged ${C[lenses]} --full
+echo "-- the full path, irises and fingers against everyone"
+enroll poor-capture ${C[poor]}
+enroll lenses-flagged ${C[lenses]}
+enroll lenses-audited ${C[lenses-audited]} --audit=1
+echo "-- enrolled since the shuffle: compared in full as recent"
 enroll late ${C[late]}
 enroll late-again ${C[late-again]}
-echo "-- lenses, not flagged by the station: the accepted residual (it enrols)"
-enroll lenses-unflagged ${C[lenses]}
+echo "-- lenses the station missed and no audit drawn: the accepted residual (it enrols)"
+enroll lenses-missed ${C[lenses-missed]}
 audit
 
 echo "-- heal: operator 2 loses the stored record"

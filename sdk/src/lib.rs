@@ -36,6 +36,7 @@ pub mod prover;
 pub mod quality;
 pub mod quality_gate;
 pub mod record;
+pub mod screening;
 #[cfg(feature = "wasm-capture")]
 pub mod wasm;
 

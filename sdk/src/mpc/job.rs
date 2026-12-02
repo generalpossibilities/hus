@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 
 use super::cipher::{decrypt_into_shares as body_into_shares, lowmc_keystream};
 use super::custody::{cipher_key, decrypt_into_shares, SharedSecret};
-use super::fusion::fuse;
+use super::fusion::{fuse, fuse_iris_only};
 use super::iris::{iris_counts_auth, iris_shift_counts, iris_shift_counts_ring, to_ring_irises, RingIris, SharedIris};
 use crate::iris::MIN_COMPARED_BITS;
 use super::arith::to_int;
@@ -382,14 +382,14 @@ fn sub_coin(coin: &[u8; 32], what: &[u8]) -> [u8; 32] {
 
 /// Where an epoch's shuffled positions come from: memory, or files read on
 /// demand (a node's epoch store), so stage 1 never holds more than a batch
-/// of irises per group.
+/// of irises per group. The shuffled store holds **irises only**: fingers
+/// are compared only on the full path, against kept shares in registry
+/// order.
 pub trait PositionSource: Sync {
     fn len(&self) -> usize;
-    /// Position `k`'s iris values only: the first `4 · iris bits` of
-    /// [`ring_values`].
+    /// Position `k`'s iris values: the first `4 · iris bits` of
+    /// [`ring_values`] ([`iris_values`]).
     fn iris(&self, k: usize, layout: &Layout) -> Arith;
-    /// Position `k`'s whole template, for stage 2.
-    fn full(&self, k: usize, layout: &Layout) -> Arith;
 }
 
 impl PositionSource for Vec<Arith> {
@@ -397,11 +397,13 @@ impl PositionSource for Vec<Arith> {
         Vec::len(self)
     }
     fn iris(&self, k: usize, layout: &Layout) -> Arith {
-        self[k].slice(0, 4 * layout.iris_bits())
+        self[k].slice(0, iris_values(layout))
     }
-    fn full(&self, k: usize, _: &Layout) -> Arith {
-        self[k].clone()
-    }
+}
+
+/// Ring values of a template's irises: masked code and mask of both eyes.
+pub fn iris_values(layout: &Layout) -> usize {
+    4 * layout.iris_bits()
 }
 
 /// The irises of a template's ring values (whole, or iris values only).
@@ -526,9 +528,10 @@ pub struct Stage1<'a> {
 ///    open which positions are close. Positions are anonymous: the
 ///    operators learn how many are close and, within an epoch, whether two
 ///    attempts were close to the same one, never which registry entry;
-/// 3. **stage 2**: the full comparison, as in [`screen`], against the close
-///    positions and every `recent` candidate (enrolled since the shuffle),
-///    and one bit opened.
+/// 3. **stage 2**: the close positions are decided on both irises alone
+///    (fusion with no finger evidence); every `recent` candidate (enrolled
+///    since the shuffle) gets the full comparison, as in [`screen`]; one bit
+///    is opened for all of them.
 ///
 /// A duplicate whose irises are hidden (patterned lenses) passes stage 1
 /// unseen unless it is in `recent`: flagged captures must go through
@@ -608,17 +611,34 @@ pub fn screen_epoch(
             close.extend(r?);
         }
         close.sort_unstable();
-        loaded = close.iter().map(|&k| st.source.full(k, layout)).collect();
+        loaded = close.iter().map(|&k| st.source.iris(k, layout)).collect();
         phase(e, "stage 1");
     }
-    let mut all: Vec<Candidate> = loaded.iter().map(Candidate::Shares).collect();
-    all.extend_from_slice(recent);
+    let mut verdicts = Vec::new();
+    // Stage 2 for the close positions: both irises decide, as fusion with
+    // no finger evidence.
+    if !loaded.is_empty() {
+        let flats: Vec<Auth> = loaded.iter().map(stored).collect();
+        let parts: Vec<Vec<RingIris>> = flats.iter().map(|f| iris_parts(layout, f)).collect();
+        let mut pairs = Vec::new();
+        for si in &parts {
+            for i in 0..2 {
+                for j in 0..2 {
+                    pairs.push((&ni[i], &si[j]));
+                }
+            }
+        }
+        let counts = iris_shift_counts_ring(e, &mut macs, &pairs, DEFAULT_MAX_SHIFT, 2);
+        let reference = 0.85 * layout.iris_bits() as f32;
+        verdicts.push(fuse_iris_only(e, loaded.len(), &counts, reference, threshold));
+        phase(e, "stage 2");
+    }
+    let all: Vec<Candidate> = recent.to_vec();
     let candidates = &all[..];
 
     // Stage 2 (or the only stage): candidates in chunks, so memory doesn't
     // grow with the registry.
     let mut converted = Vec::new();
-    let mut verdicts = Vec::new();
     for chunk in candidates.chunks(SCREEN_CHUNK) {
         let mut templates = Vec::new();
         for c in chunk {
@@ -665,9 +685,8 @@ pub fn screen_epoch(
         phase(e, "fuse");
     }
     // 4. One bit: any candidate.
-    let n_cand = candidates.len();
-    let duplicate =
-        if n_cand == 0 { Bits::zero(1) } else { or_groups(e, &Bits::concat(&verdicts.iter().collect::<Vec<_>>()), n_cand) };
+    let joined = Bits::concat(&verdicts.iter().collect::<Vec<_>>());
+    let duplicate = if joined.lanes == 0 { Bits::zero(1) } else { or_groups(e, &joined, joined.lanes) };
     verify_macs(e, &mut macs, coin)?;
     let opened = verify_then_open(e, coin, &duplicate)?;
     phase(e, "verify");
@@ -833,7 +852,9 @@ mod tests {
             })
             .collect();
         let mut macs = Macs::new(&mut e);
-        let shuffled: Vec<Arith> = shuffle_block(&mut e, &mut macs, &enrolled, b"test epoch", 0).iter().map(keep).collect();
+        // The epoch holds irises only.
+        let irises: Vec<Arith> = enrolled.iter().map(|a| a.slice(0, iris_values(&layout))).collect();
+        let shuffled: Vec<Arith> = shuffle_block(&mut e, &mut macs, &irises, b"test epoch", 0).iter().map(keep).collect();
         verify_macs(&mut e, &mut macs, [96; 32]).unwrap();
 
         let again = seal(&mut rng, 80, 80, 1);

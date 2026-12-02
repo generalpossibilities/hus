@@ -73,6 +73,14 @@ patterned contact lenses, silicone fingers or screens can fool.
 - **Six fakes, consistently.** A fake person needs two fake irises and four
   fake fingers that pass every check, and a duplicate attempt must defeat
   both modalities at once.
+- **Lens check** (`sdk/src/iris/lens.rs`). The reflex session records the
+  eye constricted and dilated. A living iris stretches with the pupil and
+  normalizes back to the same code; a printed pattern is fixed to the lens
+  and doesn't. On synthetic eyes: living 0.00–0.08, lenses 0.34–0.43,
+  threshold 0.30 (to calibrate on real scanners). A suspect or
+  inconclusive result sends the enrolment to the full comparison, irises
+  and fingers against everyone (`sdk/src/screening.rs`), and so do poor
+  iris quality, a weak reflex and random audits drawn by the committee.
 - **Lens patterns can be used only once per app.** A mass-produced patterned
   lens produces the same iris code for everyone who wears it, so the second
   enrolment with the same lens model matches the first and is refused.
