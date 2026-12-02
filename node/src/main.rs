@@ -7,6 +7,7 @@
 //! njd-node seal-demo <pk.bin> <out dir> [fingers]                     → synthetic records, as a phone makes them
 //! njd-node match     <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
 //! njd-node seal-store <pk.bin> <out dir> [fingers]                    → enrolment records: identity ‖ record
+//! njd-node seal-station <pk.bin> <chain.json> <out dir> [fingers]   → records from the station pipeline (synthetic sessions)
 //! njd-node put       <store dir> <chain.json> <record>                 → file a record (as a phone's upload does); its commitment
 //! njd-node audit     <store dir> <chain.json>                          → is every enrolled record here and intact?
 //! njd-node revoke    <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index>
@@ -159,19 +160,11 @@ fn job_seed(job: &str) -> [u8; 32] {
 }
 
 fn pk_bytes(pk: &PublicKey) -> Vec<u8> {
-    let mut out = pk.seed_a.to_vec();
-    for c in pk.b.iter().flatten() {
-        out.extend_from_slice(&c.to_le_bytes());
-    }
-    out
+    pk.to_bytes()
 }
 
 fn pk_from(b: &[u8]) -> Res<PublicKey> {
-    if b.len() != 32 + 2 * L * N {
-        return Err("bad public key file".into());
-    }
-    let c = |k: usize| u16::from_le_bytes([b[32 + 2 * k], b[33 + 2 * k]]);
-    Ok(PublicKey { seed_a: b[..32].try_into().unwrap(), b: std::array::from_fn(|i| std::array::from_fn(|j| c(i * N + j))) })
+    PublicKey::from_bytes(b).ok_or_else(|| "bad public key file".to_string())
 }
 
 /// This operator's two parts of the secret: `me ‖ part me ‖ part me + 1`.
@@ -308,6 +301,57 @@ fn run(args: &[String]) -> Res<Value> {
                 fs::write(out.join(format!("{name}.store")), &bytes).map_err(die)?;
             }
             Ok(json!({"records": people.iter().map(|p| p.0).collect::<Vec<_>>(), "record_bytes": sizes, "fingers": lay.fingers}))
+        }
+        Some("seal-station") => {
+            // Records made by the station pipeline itself, from synthetic
+            // reflex sessions and finger presses: person 90, person 90 again,
+            // and person 90 behind patterned lenses (flagged by the lens
+            // check, not by hand).
+            use hus_sdk::fingerprint::synth::{impression, master, Press, IMP_H, IMP_W};
+            use hus_sdk::fingerprint::FingerImage;
+            use hus_sdk::iris::{synth::Scene, GrayImage};
+            use hus_sdk::station::{seal_enrolment, synth::session, StationInput};
+            let usage = "seal-station <pk.bin> <chain.json> <out dir> [fingers]";
+            let pk = pk_from(&fs::read(args.get(1).ok_or(usage)?).map_err(die)?)?;
+            let ch = chain::Chain::open(args.get(2).ok_or(usage)?)?;
+            let registry = chain::address_bytes(&ch.registry)?;
+            let out = Path::new(args.get(3).ok_or(usage)?);
+            let lay = layout(args.get(4))?;
+            fs::create_dir_all(out).map_err(die)?;
+            let cipher = LowMc::prototype(25);
+            let (frame_ms, n) = (50u32, 250usize);
+            let hard = |seed: u64| Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 60 + seed };
+            // (name, eye textures (the lens print, behind lenses), lens, nonce, noise, hard presses)
+            let people: [(&str, [u64; 2], bool, u8, u64, bool); 3] = [
+                ("st-stored", [3000, 3001], false, 1, 100, false),
+                ("st-returning", [3000, 3001], false, 2, 900, true),
+                ("st-lenses", [4000, 4001], true, 3, 1700, true),
+            ];
+            let mut report = Vec::new();
+            for (name, eyes, lens, nonce_b, noise, hard_press) in people {
+                let t = Instant::now();
+                let nonce = [nonce_b; 32];
+                let px = session(eyes, &nonce, frame_ms, n, lens, noise);
+                let sc = Scene::standard();
+                let imgs: Vec<Vec<GrayImage>> =
+                    px.iter().map(|f| f.iter().map(|p| GrayImage::new(sc.width, sc.height, p).unwrap()).collect()).collect();
+                let finger_px: Vec<Vec<u8>> = (0..lay.fingers as u64)
+                    .map(|k| {
+                        let seed = 9900 + k;
+                        impression(&master(seed), &if hard_press { hard(seed) } else { Press { seed, ..Press::clean() } })
+                    })
+                    .collect();
+                let fingers: Vec<Option<FingerImage>> = finger_px.iter().map(|p| Some(FingerImage::new(IMP_W, IMP_H, p).unwrap())).collect();
+                let input = StationInput { session_nonce: nonce, frame_ms, eyes: [&imgs[0], &imgs[1]], fingers: &fingers, agent_flag: false };
+                let mut identity: [u8; 32] = Sha256::digest(format!("station identity {name}")).into();
+                identity[31] = 0;
+                let sealed = seal_enrolment(&input, &lay, &identity, &registry, &pk, &cipher, &mut rand::rngs::OsRng)
+                    .map_err(|e| format!("{name}: {e:?}"))?;
+                fs::write(out.join(format!("{name}.store")), &sealed.record).map_err(die)?;
+                report.push(json!({"name": name, "reasons": sealed.report.reasons, "commitment": hex::encode(sealed.commitment),
+                    "record_bytes": sealed.record.len(), "seconds": t.elapsed().as_secs_f64()}));
+            }
+            Ok(json!({"sealed": report}))
         }
         Some("put") => {
             let [dir, ch, file] = [1, 2, 3].map(|i| args.get(i).cloned().unwrap_or_default());
@@ -642,7 +686,7 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
     }
 }
 

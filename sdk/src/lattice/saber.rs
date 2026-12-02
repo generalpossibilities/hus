@@ -194,6 +194,25 @@ pub fn decrypt(s: &PolyVec, ct: &Ciphertext) -> [u8; 32] {
     m
 }
 
+impl PublicKey {
+    /// `seed_a ‖ b` (coefficients little-endian u16), as published (`pk.bin`).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = self.seed_a.to_vec();
+        for c in self.b.iter().flatten() {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() != 32 + 2 * L * N {
+            return None;
+        }
+        let c = |k: usize| u16::from_le_bytes([b[32 + 2 * k], b[33 + 2 * k]]);
+        Some(PublicKey { seed_a: b[..32].try_into().unwrap(), b: core::array::from_fn(|i| core::array::from_fn(|j| c(i * N + j))) })
+    }
+}
+
 impl Ciphertext {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bits: Vec<bool> = Vec::with_capacity(CIPHERTEXT_BYTES * 8);

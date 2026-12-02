@@ -67,6 +67,16 @@ audit
 echo "-- person 82 again: their epoch position is masked, so they may enrol again"
 enroll other-again ${C[other-again]}
 
+echo "-- records sealed by the station pipeline: reflex, iris codes, lens check, report, encryption"
+./njd-node seal-station out/pk.bin chain/chain.json recs 4 | tee station.log
+for name in st-stored st-returning st-lenses; do
+  C[$name]=$(put $name)
+  echo "   $name: commitment from put ${C[$name]}"
+done
+enroll st-stored ${C[st-stored]}
+enroll st-returning ${C[st-returning]}
+enroll st-lenses ${C[st-lenses]}
+
 echo "-- heal: operator 2 loses the stored record"
 rm store-2/${C[stored]}.rec
 enroll heal-returning ${C[returning]}

@@ -520,3 +520,144 @@ mod tests {
         hus_prover_key_free(ptr::null_mut());
     }
 }
+
+// ---------------------------------------------------------------------------
+// The enrolment station (`station::seal_enrolment`)
+// ---------------------------------------------------------------------------
+
+/// Seal one enrolment at the station: liveness, iris codes, lens check,
+/// finger templates, capture report, encryption to the registry key.
+///
+/// * `nonce` — the session's 32-byte nonce (it fixed the light schedule)
+/// * `frame_ms` — time between iris frames
+/// * `width`, `height` — iris frame size (8-bit grey, row-major)
+/// * `eye0`, `eye0_frames` / `eye1`, `eye1_frames` — each eye's reflex
+///   session, `frames · width · height` bytes, in order
+/// * `finger_w`, `finger_h`, `fingers`, `finger_count` — finger images,
+///   `finger_count · finger_w · finger_h` bytes; `finger_present[k]` is 0
+///   for a finger declared missing (its bytes are ignored)
+/// * `agent_flag` — 1 if the agent asks for the full comparison
+/// * `identity` — 32-byte identity commitment
+/// * `registry` — 64-byte registry address (dapp id ‖ account)
+/// * `pk`, `pk_len` — the registry's public key (`pk.bin`)
+/// * `out_record`, `out_record_len` — receive the record to upload
+///   (`identity ‖ report ‖ encrypted record`); free with `hus_free_buffer`
+/// * `out_commitment` — caller's 32-byte buffer, receives the record commitment
+/// * `out_reasons` — receives the report's reasons byte (0: iris screen only)
+///
+/// Returns 0 on success, -1 on error (`hus_last_error`): a failed reflex
+/// or an unreadable finger means re-scan with a fresh nonce.
+#[no_mangle]
+#[allow(unsafe_code, clippy::too_many_arguments)]
+pub extern "C" fn hus_station_seal(
+    nonce: *const u8,
+    frame_ms: u32,
+    width: u32,
+    height: u32,
+    eye0: *const u8,
+    eye0_frames: u32,
+    eye1: *const u8,
+    eye1_frames: u32,
+    finger_w: u32,
+    finger_h: u32,
+    fingers: *const u8,
+    finger_count: u32,
+    finger_present: *const u8,
+    agent_flag: u8,
+    identity: *const u8,
+    registry: *const u8,
+    pk: *const u8,
+    pk_len: usize,
+    out_record: *mut *mut u8,
+    out_record_len: *mut usize,
+    out_commitment: *mut u8,
+    out_reasons: *mut u8,
+) -> i32 {
+    use crate::fingerprint::FingerImage;
+    use crate::iris::GrayImage;
+    use crate::station::{seal_enrolment, StationInput};
+    let ptrs_ok = [nonce, eye0, eye1, identity, registry, pk].iter().all(|p| !p.is_null())
+        && !out_record.is_null()
+        && !out_record_len.is_null()
+        && !out_commitment.is_null()
+        && !out_reasons.is_null()
+        && (finger_count == 0 || (!fingers.is_null() && !finger_present.is_null()));
+    if !ptrs_ok {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let (fw, fh) = (finger_w as usize, finger_h as usize);
+    let n_fingers = finger_count as usize;
+    let (nonce, identity, registry, pk_b, eye0_b, eye1_b, fingers_b, present) = unsafe {
+        (
+            core::slice::from_raw_parts(nonce, 32),
+            core::slice::from_raw_parts(identity, 32),
+            core::slice::from_raw_parts(registry, 64),
+            core::slice::from_raw_parts(pk, pk_len),
+            core::slice::from_raw_parts(eye0, eye0_frames as usize * w * h),
+            core::slice::from_raw_parts(eye1, eye1_frames as usize * w * h),
+            if n_fingers == 0 { &[][..] } else { core::slice::from_raw_parts(fingers, n_fingers * fw * fh) },
+            if n_fingers == 0 { &[][..] } else { core::slice::from_raw_parts(finger_present, n_fingers) },
+        )
+    };
+    let Some(pk) = crate::lattice::saber::PublicKey::from_bytes(pk_b) else {
+        set_error("bad public key");
+        return -1;
+    };
+    fn frames(b: &[u8], w: usize, h: usize) -> Result<alloc::vec::Vec<GrayImage<'_>>, alloc::string::String> {
+        b.chunks_exact(w * h).map(|f| GrayImage::new(w, h, f).map_err(|e| alloc::format!("iris frame: {e}"))).collect()
+    }
+    let (e0, e1) = match (frames(eye0_b, w, h), frames(eye1_b, w, h)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => {
+            set_error(&e);
+            return -1;
+        }
+    };
+    let mut finger_imgs = alloc::vec::Vec::with_capacity(n_fingers);
+    for k in 0..n_fingers {
+        if present[k] == 0 {
+            finger_imgs.push(None);
+            continue;
+        }
+        match FingerImage::new(fw, fh, &fingers_b[k * fw * fh..(k + 1) * fw * fh]) {
+            Ok(img) => finger_imgs.push(Some(img)),
+            Err(e) => {
+                set_error(&alloc::format!("finger {k}: {e:?}"));
+                return -1;
+            }
+        }
+    }
+    let input = StationInput {
+        session_nonce: nonce.try_into().unwrap(),
+        frame_ms,
+        eyes: [&e0, &e1],
+        fingers: &finger_imgs,
+        agent_flag: agent_flag != 0,
+    };
+    let layout = crate::mpc::job::Layout { fingers: n_fingers, ..Default::default() };
+    let cipher = crate::cipher::lowmc::LowMc::prototype(25);
+    let result = seal_enrolment(
+        &input,
+        &layout,
+        identity.try_into().unwrap(),
+        registry.try_into().unwrap(),
+        &pk,
+        &cipher,
+        &mut rand::rngs::OsRng,
+    );
+    match result {
+        Ok(s) => unsafe {
+            core::ptr::copy_nonoverlapping(s.commitment.as_ptr(), out_commitment, 32);
+            *out_reasons = s.report.reasons;
+            *out_record_len = s.record.len();
+            *out_record = alloc_buf(&s.record);
+            0
+        },
+        Err(e) => {
+            set_error(&alloc::format!("{e:?}"));
+            -1
+        }
+    }
+}

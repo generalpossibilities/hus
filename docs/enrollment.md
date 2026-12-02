@@ -38,6 +38,31 @@ accepts:
 How fake scanners, fake body parts, farms and sold credentials are stopped
 is in [anti-fraud.md](anti-fraud.md).
 
+### The station pipeline (built: `sdk/src/station.rs`)
+
+With decentralised custody the phone (or the agent's station) seals one
+encrypted record instead of making shares for fixed operators.
+`station::seal_enrolment` (C: `hus_station_seal`) takes each eye's
+pupil-reflex session and the four finger images:
+
+1. **Liveness:** each pupil must follow the session's light schedule, or
+   the capture is refused (re-scan with a fresh nonce).
+2. **Iris codes:** per eye, the sampled frame with the most usable bits.
+3. **Lens check:** the most constricted frame against the most dilated
+   one.
+4. **Finger templates:** a finger declared missing is stored empty and
+   flagged.
+5. **The capture report** (one byte of reasons for the full comparison).
+   The template is encrypted to the registry's key, and the record is
+   stored as `identity ‖ report ‖ record` with its commitment, which the
+   enrolment challenge binds.
+
+Only the sealed record leaves the device. The measurements behind the
+report stay on it. On node1, records sealed this way enrolled and were
+matched by the committee (`njd-node seal-station`, `node/README.md`).
+
+The diagram below is the earlier fixed-operator flow.
+
 ```text
 phone (user's own, attested app)        [agent]          operators 1..k (committee)        registry (AVM)
   approved scanners sign each capture (session nonce, slot, counter, image hash)

@@ -153,6 +153,32 @@ The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
 
+## Records from the station pipeline (2026-12-02)
+
+`seal-station` makes records with the station pipeline itself
+(`hus_sdk::station::seal_enrolment`, C: `hus_station_seal`), from
+synthetic pupil-reflex sessions (250 frames per eye, 50 ms apart) and
+finger presses:
+
+- liveness: the reflex on the session's light schedule;
+- iris codes;
+- the lens check;
+- finger templates;
+- the capture report;
+- encryption to the registry key.
+
+On node1:
+
+| Record | Report | Path | Outcome |
+|---|---|---|---|
+| st-stored (person 90) | 0 | iris screen, recent pool | `new: signed` |
+| st-returning (person 90, new session and presses) | 0 | recent pool, full comparison | `refused` |
+| st-lenses (person 90 behind printed lenses) | 1: lens suspect, from the lens check | full path | `refused` (fingers) |
+
+For all three, the station's commitment equals the one the nodes compute
+when filing the record. Sealing took about 27 s per record, almost all of
+it rendering the synthetic frames, which a real scanner supplies.
+
 ## Revocation, including within an epoch (2026-12-02)
 
 A revoked enrolment is no longer enrolled: it isn't compared, its record
