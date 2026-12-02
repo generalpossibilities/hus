@@ -60,12 +60,25 @@ fn write_all(s: &mut TcpStream, b: &[u8]) -> std::io::Result<()> {
 }
 
 fn read_frame(s: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+    read_frame_max(s, u32::MAX as usize)
+}
+
+/// A frame of at most `max` bytes: before a peer has authenticated, its
+/// stated length isn't trusted with an allocation.
+fn read_frame_max(s: &mut TcpStream, max: usize) -> std::io::Result<Vec<u8>> {
     let mut len = [0u8; 4];
     s.read_exact(&mut len)?;
-    let mut b = vec![0u8; u32::from_le_bytes(len) as usize];
+    let n = u32::from_le_bytes(len) as usize;
+    if n > max {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "handshake frame too long"));
+    }
+    let mut b = vec![0u8; n];
     s.read_exact(&mut b)?;
     Ok(b)
 }
+
+/// How long a handshake step may take before the connection is dropped.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// What a link's writer thread is asked to do.
 enum Out {
@@ -162,6 +175,35 @@ impl Drop for TcpNet {
     }
 }
 
+/// The responder's side of one handshake, within `HANDSHAKE_TIMEOUT`; `None`
+/// for anything that isn't a lower-indexed member proving its key.
+fn accept_one(mut s: TcpStream, job: &str, me: usize, members: &[Member], signing: &SigningKey) -> Option<(usize, TcpStream, ChaCha20Poly1305, ChaCha20Poly1305)> {
+    s.set_nonblocking(false).ok()?;
+    s.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).ok()?;
+    let hello = read_frame_max(&mut s, 33).ok()?;
+    if hello.len() != 33 {
+        return None;
+    }
+    let i = hello[0] as usize;
+    let peer = members.iter().find(|m| m.index == i && i < me)?;
+    let ei: [u8; 32] = hello[1..33].try_into().unwrap();
+    let e = EphemeralSecret::random_from_rng(rand::rngs::OsRng);
+    let er = PublicKey::from(&e).to_bytes();
+    let t = transcript(job, i, me, &ei, &er);
+    let mut reply = vec![me as u8];
+    reply.extend_from_slice(&er);
+    reply.extend_from_slice(&signing.sign(&t).to_bytes());
+    write_all(&mut s, &reply).ok()?;
+    let sig = read_frame_max(&mut s, 64).ok()?;
+    if sig.len() != 64 || peer.key.verify_strict(&t, &Signature::from_bytes(sig[..].try_into().unwrap())).is_err() {
+        return None; // not who it claimed to be
+    }
+    s.set_read_timeout(None).ok()?;
+    let shared = e.diffie_hellman(&PublicKey::from(ei)).to_bytes();
+    let (seal, open) = keys(shared, &t, false);
+    Some((i, s, seal, open))
+}
+
 fn transcript(job: &str, i: usize, r: usize, ei: &[u8; 32], er: &[u8; 32]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"NJD-NODE-LINK-v1");
@@ -248,12 +290,13 @@ pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, t
                 Err(e) => return Err(e),
             }
         };
+        s.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
         let e = EphemeralSecret::random_from_rng(rand::rngs::OsRng);
         let ei = PublicKey::from(&e).to_bytes();
         let mut hello = vec![me as u8];
         hello.extend_from_slice(&ei);
         write_all(&mut s, &hello)?;
-        let reply = read_frame(&mut s)?;
+        let reply = read_frame_max(&mut s, 1 + 32 + 64)?;
         if reply.len() != 1 + 32 + 64 || reply[0] as usize != peer.index {
             return Err(bad("unexpected handshake reply"));
         }
@@ -263,41 +306,42 @@ pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, t
             .verify_strict(&t, &Signature::from_bytes(reply[33..97].try_into().unwrap()))
             .map_err(|_| bad("a peer failed to prove its key"))?;
         write_all(&mut s, &signing.sign(&t).to_bytes())?;
+        s.set_read_timeout(None)?;
         let shared = e.diffie_hellman(&PublicKey::from(er)).to_bytes();
         let (seal, open) = keys(shared, &t, true);
         links[peer.index] = Some(link(s, peer.index, seal, open, inbox.clone()));
     }
 
-    // Accept every lower index.
+    // Accept every lower index. Each incoming handshake runs in its own
+    // thread with a deadline, so a connection that misbehaves or stalls is
+    // dropped without delaying anyone else; accepting goes on until the
+    // job's deadline.
     let lower = members.iter().filter(|m| m.index < me).count();
+    listener.set_nonblocking(true)?;
+    let (done_tx, done_rx) = channel::<(usize, TcpStream, ChaCha20Poly1305, ChaCha20Poly1305)>();
     let mut accepted = 0;
     while accepted < lower {
-        let (mut s, _) = listener.accept()?;
-        let hello = read_frame(&mut s)?;
-        if hello.len() != 33 {
-            continue;
+        if Instant::now() > deadline {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the lower-indexed operators didn't all connect"));
         }
-        let i = hello[0] as usize;
-        let Some(peer) = members.iter().find(|m| m.index == i && i < me) else { continue };
-        if links[i].is_some() {
-            continue;
+        match listener.accept() {
+            Ok((s, _)) => {
+                let (job, members, signing, tx) = (job.to_string(), members.to_vec(), signing.clone(), done_tx.clone());
+                thread::spawn(move || {
+                    if let Some(r) = accept_one(s, &job, me, &members, &signing) {
+                        let _ = tx.send(r);
+                    }
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(20)),
+            Err(_) => thread::sleep(Duration::from_millis(20)),
         }
-        let ei: [u8; 32] = hello[1..33].try_into().unwrap();
-        let e = EphemeralSecret::random_from_rng(rand::rngs::OsRng);
-        let er = PublicKey::from(&e).to_bytes();
-        let t = transcript(job, i, me, &ei, &er);
-        let mut reply = vec![me as u8];
-        reply.extend_from_slice(&er);
-        reply.extend_from_slice(&signing.sign(&t).to_bytes());
-        write_all(&mut s, &reply)?;
-        let sig = read_frame(&mut s)?;
-        if sig.len() != 64 || peer.key.verify_strict(&t, &Signature::from_bytes(sig[..].try_into().unwrap())).is_err() {
-            continue; // not who it claimed to be
+        while let Ok((i, s, seal, open)) = done_rx.try_recv() {
+            if links[i].is_none() {
+                links[i] = Some(link(s, i, seal, open, inbox.clone()));
+                accepted += 1;
+            }
         }
-        let shared = e.diffie_hellman(&PublicKey::from(ei)).to_bytes();
-        let (seal, open) = keys(shared, &t, false);
-        links[i] = Some(link(s, i, seal, open, inbox.clone()));
-        accepted += 1;
     }
     let writers = links.into_iter().map(|l| l.map(|l| l.tx)).collect();
     Ok(TcpNet { ch: 0, writers, inbox, main: true, sent: Arc::new(AtomicU64::new(0)), recvd: 0 })
@@ -306,6 +350,31 @@ pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, t
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bad_or_silent_connection_neither_stalls_nor_exhausts_the_handshake() {
+        let keys: Vec<SigningKey> = (21..=23u8).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let members: Vec<Member> =
+            (0..3).map(|i| Member { index: i, addr: format!("127.0.0.1:{}", 9470 + i), key: keys[i].verifying_key() }).collect();
+        // Operator 2 accepts; before the real operators arrive, one stranger
+        // claims a 4 GB frame and another connects and says nothing.
+        let (m2, k2) = (members.clone(), keys[2].clone());
+        let acceptor = thread::spawn(move || connect("hardening", 2, &m2, &k2, Duration::from_secs(30)).map(|_| ()));
+        thread::sleep(Duration::from_millis(300));
+        let mut huge = TcpStream::connect(&members[2].addr).unwrap();
+        huge.write_all(&u32::MAX.to_le_bytes()).unwrap();
+        let _silent = TcpStream::connect(&members[2].addr).unwrap();
+        let hs: Vec<_> = (0..2)
+            .map(|me| {
+                let (m, k) = (members.clone(), keys[me].clone());
+                thread::spawn(move || connect("hardening", me, &m, &k, Duration::from_secs(30)).map(|_| ()))
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap().unwrap();
+        }
+        acceptor.join().unwrap().unwrap();
+    }
 
     #[test]
     fn channels_share_a_link_without_mixing() {

@@ -270,6 +270,27 @@ On Shellnet (`scripts/shellnet_forwarder_run.sh`):
 | another method (`signup`) | refused |
 | the registry after the attacks | unchanged: 4 enrolled |
 
+## Three node hardenings (2026-12-02)
+
+- **The operators read the same registry, or the job stops.** Right after
+  connecting, `enroll`, `reshuffle` and `revoke` exchange a hash of the
+  registry state each operator read. One stale or lying reader can no
+  longer make the committee compare against fewer people.
+- **The link handshake.**
+  - Frames are capped at their real sizes (33, 97 and 64 bytes) before
+    the peer has authenticated, so a stated 4 GB length is refused, not
+    allocated.
+  - Each step has a 20-second deadline.
+  - Each incoming handshake runs in its own thread, so a connection that
+    misbehaves or stalls delays no one. Tested: a 4 GB claim and a silent
+    connection arrive first, and the real operators connect anyway.
+- **After a hand-over,** continuing operators delete every kept share the
+  hand-over didn't write. Those are of the old sharing, and those records
+  are converted again on first use.
+
+The epoch demo on node1 (two epochs, a hand-over, jobs on both sides) ran
+with all three.
+
 ## Audits that can't be dodged (2026-12-02)
 
 One operator could have skipped the random audits: abort any job whose

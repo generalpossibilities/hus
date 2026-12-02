@@ -146,6 +146,14 @@ impl Shares {
         Some((b[6..38].try_into().unwrap(), b[42..].to_vec()))
     }
 
+    /// The commitments this operator holds shares for.
+    pub fn list(&self) -> Vec<[u8; 32]> {
+        let Ok(rd) = fs::read_dir(&self.dir) else { return Vec::new() };
+        rd.flatten()
+            .filter_map(|e| hex::decode(e.file_name().to_str()?.strip_suffix(".sh")?).ok()?.try_into().ok())
+            .collect()
+    }
+
     /// Delete this operator's shares for `commitment` (a revoked enrolment).
     pub fn remove(&self, commitment: &[u8; 32]) -> bool {
         fs::remove_file(self.path(commitment)).is_ok()

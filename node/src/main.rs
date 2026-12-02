@@ -261,6 +261,17 @@ fn check_committee(c: &Committee, ch: &chain::Chain, me: usize, key: &SigningKey
     }
 }
 
+/// The operators read the same registry state, or the job stops: one stale
+/// or lying reader can't make the committee compare against fewer people.
+fn agree_on_registry(e: &mut Engine, view: &chain::RegistryView) -> Res<()> {
+    let mine: [u8; 32] = Sha256::digest([b"NJD-REGISTRY-VIEW-v1".as_slice(), &view.raw].concat()).into();
+    let [p, n] = e.broadcast(mine.to_vec());
+    if p != mine || n != mine {
+        return Err("the operators read different registry states (a reader is stale or lying); retry".into());
+    }
+    Ok(())
+}
+
 /// Delete the records and kept shares of revoked enrolments; how many.
 fn prune(view: &chain::RegistryView, st: &store::Store, shares: &store::Shares) -> usize {
     view.revoked.iter().map(|rc| st.remove(rc) as usize + shares.remove(rc) as usize).sum()
@@ -584,7 +595,17 @@ fn run(args: &[String]) -> Res<Value> {
                     a.parts[(k + 1) % 3] = z[1][at..at + lanes].iter().map(|&x| x as u64).collect();
                     shares.save(rc, k, &tag(rc), &a)?;
                 }
+                // Every kept share not written by this hand-over is of the old
+                // sharing: delete it (those records are converted again).
+                let fresh: std::collections::HashSet<[u8; 32]> = records.iter().copied().collect();
+                let mut stale = 0;
+                for c in shares.list() {
+                    if !fresh.contains(&c) && shares.remove(&c) {
+                        stale += 1;
+                    }
+                }
                 result["records_received"] = json!(records.len());
+                result["stale_shares_deleted"] = json!(stale);
             }
 
             // The old committee rotates the HUS registry's committee.
@@ -844,6 +865,7 @@ fn run(args: &[String]) -> Res<Value> {
             // makes each revocation's signatures single-use); operator 0
             // submits two with the leaf's path.
             let (mut e, _, _) = join(&c, me, &key)?;
+            agree_on_registry(&mut e, &view)?;
             let msg = chain::revoke_message(&registry, view.nonce, index);
             let mine = ed25519_dalek::Signer::sign(&key, &msg).to_bytes();
             let [sp, sn] = e.broadcast(mine.to_vec());
@@ -892,6 +914,7 @@ fn run(args: &[String]) -> Res<Value> {
             let pruned = prune(&view, &st, &shares);
             let enrolled = view.enrolled();
             let (mut e, sent, _) = join(&c, me, &key)?;
+            agree_on_registry(&mut e, &view)?;
             // Kept shares all three agree on; the rest are converted first.
             let tags: Vec<[u8; 32]> = enrolled.iter().map(|(_, rc)| shares.tag(rc, me, lanes)).collect();
             let [tp, tn] = e.broadcast(tags.concat());
@@ -982,6 +1005,9 @@ fn run(args: &[String]) -> Res<Value> {
 
             // 2. Sync records.
             let (mut e, sent, channels) = join(&c, me, &key)?;
+            if let Err(why) = agree_on_registry(&mut e, &view) {
+                return Ok(json!({"operator": me, "outcome": format!("stopped: {why}")}));
+            }
             let mine: Vec<bool> = needed.iter().map(|rc| st.get(rc).is_none()).collect();
             let [bp, bn] = e.broadcast(store::bitmap(&mine));
             let (prev, next) = ((me + 2) % 3, (me + 1) % 3);
