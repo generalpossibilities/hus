@@ -83,42 +83,64 @@ pub fn to_bits(e: &mut Engine, x: &ArithShares, bits: usize) -> super::rss::Int 
     compress(e, lanes, columns, bits)
 }
 
-/// Distributed key generation. `contributions[i]` is operator `i`'s private
-/// randomness (a networked operator uses only its own). Returns the public
-/// key and the shared secret; only `b` is opened.
-pub fn dkg(e: &mut Engine, seed_a: &[u8; 32], contributions: &[[u8; 32]; 3]) -> (PublicKey, SharedSecret) {
+/// Distributed key generation, secure against one cheating operator.
+///
+/// The secret `s` is drawn **inside** the computation: each coefficient is
+/// FireSaber's centred binomial (μ = 6: three bits minus three bits) of
+/// jointly random shared bits ([`Engine::random`]: every bit's third share
+/// comes from a key the operator lacks), so no operator knows any part of
+/// it, and none can choose or bias one. The bits become authenticated ring
+/// values ([`super::arith::auth_from_bits`]); `Aᵀ s + h` is linear in them;
+/// its rounding to `b` runs on bit shares with every AND gate logged. Before
+/// `b` is opened, the MACs are checked and the gates proved
+/// ([`super::dzk::verify_gates`]); `b` opens with every share checked. A
+/// cheater only makes it abort.
+///
+/// (The first version had each operator draw a part (μ = 2) and send it to
+/// its neighbour: a cheater could choose its part after seeing its
+/// neighbour's, and every operator knew two of the three parts, leaving a
+/// μ = 2 secret against it; nothing was verified.)
+pub fn dkg(e: &mut Engine, seed_a: &[u8; 32], coin: [u8; 32]) -> Result<(PublicKey, SharedSecret), super::malicious::Abort> {
+    use super::arith::{auth_from_bits, Macs};
     let a = saber::gen_matrix(seed_a);
-    let zero = [[0u16; N]; L];
-    let parts: [PolyVec; 3] = match e.me() {
-        None => core::array::from_fn(|i| saber::binomial(&contributions[i], b"dkg-part", 2)),
-        // Operator `me` draws part `me` and sends it to operator `me − 1`,
-        // which holds it too; it receives part `me + 1` from operator `me + 1`.
-        Some(me) => {
-            let own = saber::binomial(&contributions[me], b"dkg-part", 2);
-            let got = e.exchange(flatten(&own).iter().flat_map(|c| c.to_le_bytes()).collect());
-            let next: Vec<u16> = got.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            let mut p = [zero, zero, zero];
-            p[me] = own;
-            p[(me + 1) % 3] = core::array::from_fn(|i| core::array::from_fn(|c| next[i * N + c]));
-            p
-        }
-    };
-    // Aᵀ s + h = Σ Aᵀ xᵢ, plus h on one part: each operator computes the
+    let n = L * N;
+    let half = saber::MU / 2;
+    let outer_log = e.log.replace(Vec::new());
+    let mut macs = Macs::new(e);
+
+    // The secret: lane (coefficient c, bit k), k < half added, k ≥ half subtracted.
+    let bits = e.random(2 * half * n);
+    let ring = auth_from_bits(e, &mut macs, &[&bits]).pop().unwrap();
+    let parts: [Vec<u16>; 3] = core::array::from_fn(|p| {
+        (0..n)
+            .map(|c| {
+                let lane = |k: usize| ring.v.parts[p][c * 2 * half + k] as u16;
+                let plus = (0..half).fold(0u16, |acc, k| acc.wrapping_add(lane(k)));
+                (half..2 * half).fold(plus, |acc, k| acc.wrapping_sub(lane(k)))
+            })
+            .collect()
+    });
+    let unflatten = |v: &[u16]| -> PolyVec { core::array::from_fn(|i| core::array::from_fn(|c| v[i * N + c])) };
+
+    // Aᵀ s + h = Σ Aᵀ sᵢ, plus h on one part: each operator computes the
     // terms of the parts it holds.
-    let mut terms: [Vec<u16>; 3] = core::array::from_fn(|i| flatten(&saber::mat_vec(&a, &parts[i], true)));
+    let mut terms: [Vec<u16>; 3] = core::array::from_fn(|i| flatten(&saber::mat_vec(&a, &unflatten(&parts[i]), true)));
     for v in terms[0].iter_mut() {
         *v = v.wrapping_add(1 << (EQ - EP - 1));
     }
     let shared = ArithShares { parts: terms };
     let bits = to_bits(e, &shared, EQ as usize);
-    // Open only the top 10 bits: b = (Aᵀ s + h mod q) >> 3.
-    let top: Vec<Vec<bool>> = bits.planes[(EQ - EP) as usize..].iter().map(|p| p.reveal(e)).collect();
-    e.rounds -= top.len() as u64 - 1;
+
+    // Check, then open only the top 10 bits: b = (Aᵀ s + h mod q) >> 3.
+    super::malicious::verify_macs(e, &mut macs, coin)?;
+    super::dzk::verify_gates(e, coin)?;
+    e.log = outer_log;
+    let top = Bits::concat(&bits.planes[(EQ - EP) as usize..].iter().collect::<Vec<_>>());
+    let opened = super::dzk::open_checked(e, &top)?;
     let b: PolyVec = core::array::from_fn(|i| {
-        core::array::from_fn(|c| (0..EP as usize).map(|t| (top[t][i * N + c] as u16) << t).sum())
+        core::array::from_fn(|c| (0..EP as usize).map(|t| (opened[t * n + i * N + c] as u16) << t).sum())
     });
-    let s = ArithShares { parts: core::array::from_fn(|i| flatten(&parts[i])) };
-    (PublicKey { seed_a: *seed_a, b }, SharedSecret { s })
+    Ok((PublicKey { seed_a: *seed_a, b }, SharedSecret { s: ArithShares { parts } }))
 }
 
 /// Decrypt a capsule into bit shares of its 256-bit message (lane `i` is
@@ -178,12 +200,40 @@ mod tests {
     #[test]
     fn the_shared_key_matches_a_single_party_key_and_decrypts() {
         let mut e = Engine::new([10; 32]);
-        let (pk, sk) = dkg(&mut e, &[1; 32], &[[11; 32], [12; 32], [13; 32]]);
+        let (pk, sk) = dkg(&mut e, &[1; 32], [11; 32]).unwrap();
         let dkg_cost = (e.and_gates, e.rounds);
         // The public key is exactly the rounding of Aᵀ s for the summed secret.
         let s: PolyVec = part_vec(&[sk.s.open(0x1fff), alloc::vec![0; SECRET_COEFFICIENTS], alloc::vec![0; SECRET_COEFFICIENTS]], 0);
         let expected = saber::round_to_p(&saber::mat_vec(&saber::gen_matrix(&[1; 32]), &s, true));
         assert_eq!(pk.b, expected);
+        // FireSaber's secret: centred binomial, μ = 6, so every coefficient is in −3..=3.
+        let opened = sk.s.open(0xffff);
+        assert!(opened.iter().all(|&c| c <= 3 || c >= 0xffff - 2), "a coefficient outside −3..=3");
+        assert!(opened.iter().any(|&c| c != 0));
+
+        // A cheating operator makes key generation abort instead of changing b:
+        // a flipped AND gate in the rounding (the last calls of the run), or
+        // a changed ring product in the bits' conversion (the first).
+        use super::super::rss::Tamper;
+        let total = {
+            let mut honest = Engine::new([10; 32]);
+            dkg(&mut honest, &[1; 32], [11; 32]).unwrap();
+            honest.calls()
+        };
+        let mut cheats = Vec::new();
+        for (party, back) in [(0usize, 0u64), (1, 2), (2, 4)] {
+            cheats.push(Tamper::FlipAnd { party, call: total - back, lane: 5 });
+        }
+        // Calls 1 and 2 draw the MAC key and the bits (no messages); 3–5 are
+        // the conversion's products.
+        for (party, call) in [(0usize, 3u64), (1, 4), (2, 5)] {
+            cheats.push(Tamper::RingAdd { party, call, lane: 7, delta: 1 });
+        }
+        for cheat in cheats {
+            let mut bad = Engine::new([10; 32]);
+            bad.tamper = Some(cheat);
+            assert!(dkg(&mut bad, &[1; 32], [11; 32]).is_err(), "{cheat:?}");
+        }
 
         // A phone encrypts a record key; the committee decrypts it into shares.
         let mut rng = rand::rngs::StdRng::seed_from_u64(30);
@@ -208,7 +258,7 @@ mod tests {
     #[test]
     fn handover_keeps_the_key_and_renews_every_share() {
         let mut e = Engine::new([14; 32]);
-        let (pk, sk) = dkg(&mut e, &[2; 32], &[[21; 32], [22; 32], [23; 32]]);
+        let (pk, sk) = dkg(&mut e, &[2; 32], [21; 32]).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(31);
         let next = handover(&sk, &mut rng);
         assert_eq!(next.s.open(0x1fff), sk.s.open(0x1fff), "same secret");
@@ -230,7 +280,7 @@ mod tests {
     fn a_record_on_chain_becomes_a_shared_template_without_anyone_seeing_it() {
         // Committee key, then a phone builds a record: capsule ‖ nonce ‖ body.
         let mut e = Engine::new([15; 32]);
-        let (pk, sk) = dkg(&mut e, &[3; 32], &[[31; 32], [32; 32], [33; 32]]);
+        let (pk, sk) = dkg(&mut e, &[3; 32], [31; 32]).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(32);
         let cipher = LowMc::prototype(25);
         let record_key: [u8; 32] = rng.gen();

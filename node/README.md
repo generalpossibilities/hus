@@ -270,6 +270,26 @@ On Shellnet (`scripts/shellnet_forwarder_run.sh`):
 | another method (`signup`) | refused |
 | the registry after the attacks | unchanged: 4 enrolled |
 
+## Key generation, verified (2026-12-02)
+
+`dkg` now draws the registry's secret **inside** the computation. Each
+coefficient is FireSaber's centred binomial (μ = 6) of jointly random
+shared bits that no operator knows, converted to ring values with MACs.
+The rounding to the public key runs on bit shares with every AND gate
+logged; the MACs are checked and the gates proved before the key opens,
+with every share checked. A cheating operator only makes it abort: tested
+with flipped gates and tampered products from each operator.
+
+Before, each operator drew a part (μ = 2) and sent it to its neighbour:
+- a cheater could choose its part after seeing its neighbour's;
+- every operator knew two of the three parts, leaving a μ = 2 secret
+  against it;
+- nothing was verified.
+
+On node1 the full demo gave the same outcomes with the new key. Key
+generation sends about 363 KB per operator (15 KB before), once per
+registry.
+
 ## Admission: only vouched records are matched (2026-12-02)
 
 A record is matched, and so can be enrolled, only if the station vouched

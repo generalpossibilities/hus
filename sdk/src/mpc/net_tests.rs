@@ -148,7 +148,6 @@ fn key_generation_and_a_record_on_three_operators() {
     use std::sync::mpsc;
 
     // Phase 1: the committee generates its key; each operator publishes b.
-    let contributions = [[61u8; 32], [62u8; 32], [63u8; 32]];
     let (pk_tx, pk_rx) = mpsc::channel();
     let (rec_tx, rec_rx) = mpsc::channel::<(Vec<u8>, [u8; 12], Vec<u8>)>();
     let rec_rx = std::sync::Arc::new(std::sync::Mutex::new(Some(rec_rx)));
@@ -176,7 +175,7 @@ fn key_generation_and_a_record_on_three_operators() {
         })
     };
     let out = run([60; 32], move |e, me| {
-        let (pk, sk) = dkg(e, &[66; 32], &contributions);
+        let (pk, sk) = dkg(e, &[66; 32], [67; 32]).unwrap();
         if me == 0 {
             pk_tx.lock().unwrap().send(pk.clone()).unwrap();
         }

@@ -859,7 +859,7 @@ mod tests {
         let layout = Layout::default();
         let cipher = LowMc::prototype(25);
         let mut e = Engine::new([110; 32]);
-        let (pk, sk) = super::super::custody::dkg(&mut e, &[111; 32], &[[112; 32], [113; 32], [114; 32]]);
+        let (pk, sk) = super::super::custody::dkg(&mut e, &[111; 32], [112; 32]).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(115);
         let t = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
         let r = Record::seal(&pk, &cipher, &template(&layout, 81, 81, 0), &mut rng);
@@ -904,7 +904,7 @@ mod tests {
         let layout = Layout { fingers: 2, ..Layout::default() };
         let cipher = LowMc::prototype(25);
         let mut e = Engine::new([90; 32]);
-        let (pk, sk) = super::super::custody::dkg(&mut e, &[91; 32], &[[92; 32], [93; 32], [94; 32]]);
+        let (pk, sk) = super::super::custody::dkg(&mut e, &[91; 32], [92; 32]).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(95);
         let t = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
         let seal = |rng: &mut rand::rngs::StdRng, eyes, id, visit| Record::seal(&pk, &cipher, &template(&layout, eyes, id, visit), rng);
@@ -975,7 +975,7 @@ mod tests {
         let layout = Layout { fingers: 2, ..Layout::default() };
         let cipher = LowMc::prototype(25);
         let mut e = Engine::new([70; 32]);
-        let (pk, sk) = super::super::custody::dkg(&mut e, &[71; 32], &[[72; 32], [73; 32], [74; 32]]);
+        let (pk, sk) = super::super::custody::dkg(&mut e, &[71; 32], [72; 32]).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(75);
         let stored = Record::seal(&pk, &cipher, &template(&layout, 80, 80, 0), &mut rng);
         let again = Record::seal(&pk, &cipher, &template(&layout, 80, 80, 1), &mut rng);

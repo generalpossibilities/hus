@@ -279,9 +279,9 @@ fn run(args: &[String]) -> Res<Value> {
             let (c, me) = (committee(&c)?, me.parse::<usize>().map_err(die)?);
             let t = Instant::now();
             let (mut e, sent, _) = join(&c, me, &signing_key(&key)?)?;
-            let mut contributions = [[0u8; 32]; 3];
-            rand::rngs::OsRng.fill_bytes(&mut contributions[me]);
-            let (pk, sk) = dkg(&mut e, &job_seed(&c.job), &contributions);
+            // The secret is drawn inside the MPC; a cheater only makes it abort.
+            let dkg_coin = coin(&mut e)?;
+            let (pk, sk) = dkg(&mut e, &job_seed(&c.job), dkg_coin).map_err(|a| format!("dkg aborted: {a:?}"))?;
             fs::create_dir_all(&out).map_err(die)?;
             fs::write(Path::new(&out).join("pk.bin"), pk_bytes(&pk)).map_err(die)?;
             write_secret(&Path::new(&out).join(format!("share-{me}.bin")), &share_bytes(me, &sk))?;

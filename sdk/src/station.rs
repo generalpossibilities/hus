@@ -293,7 +293,7 @@ mod tests {
     fn setup() -> Setup {
         let layout = Layout { fingers: 2, ..Layout::default() };
         let mut e = crate::mpc::rss::Engine::new([1; 32]);
-        let (pk, _) = crate::mpc::custody::dkg(&mut e, &[2; 32], &[[3; 32], [4; 32], [5; 32]]);
+        let (pk, _) = crate::mpc::custody::dkg(&mut e, &[2; 32], [3; 32]).unwrap();
         Setup { layout, pk, cipher: LowMc::prototype(25), registry: [7; 64], nonce: [9; 32] }
     }
 
