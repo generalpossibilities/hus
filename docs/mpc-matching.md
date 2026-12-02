@@ -137,6 +137,26 @@ independent and can run at the same time, so the critical path is about
 **160 rounds**: under a second between operators in one region, about 8
 seconds across continents at 50 ms per round.
 
+## Measured: no cheap finger screen (2026-12-02)
+
+A two-stage screen needs a cheap first stage that never misses a genuine
+finger. Without one, an attacker behind patterned lenses (irises hidden)
+gets through stage 1. Two candidates were measured on synthetic prints
+(120 fingers, a clean press against a hard one, 14,280 stranger pairs;
+tests in `sdk/src/fingerprint/code.rs`, `screening`):
+
+| Screen | Genuine pairs | Stranger pairs | Verdict |
+|---|---|---|---|
+| Fixed-length spectral code, threshold 0.42 | 94.2% pass | 0.36% pass | misses 6% of genuine fingers |
+| Same code, 0.44 | 99.2% pass | 4.6% pass | too many strangers |
+| Same code, 0.46 | 100% pass | 30% pass | useless as a filter |
+| Bag of MCC cylinders (cosine of summed cylinders) | 0.845–0.98 | median 0.83, max 0.93 | no separation |
+
+Only the full MCC comparison separates fingers reliably. A cheap first
+stage can therefore be iris-only, which is what Worldcoin does with its
+Orb's presentation-attack detection. Lens attacks must then be caught at
+capture time, or fingers compared in full.
+
 ## How the rounds came down
 
 | Step | MCC rounds | Whole decision |

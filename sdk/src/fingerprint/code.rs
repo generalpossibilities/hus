@@ -216,3 +216,114 @@ impl FingerCode {
         BitCode::read_words(rows, cols, &b[6..]).map(|code| FingerCode { code }).ok_or(FingerError::BadTemplate)
     }
 }
+
+#[cfg(test)]
+mod screening {
+    //! How well the code screens: genuine and impostor distances on
+    //! synthetic prints, for choosing a loose stage-1 threshold.
+    use super::*;
+    use crate::fingerprint::synth::{impression, master, Press, IMP_H, IMP_W};
+    use crate::fingerprint::{fingerprint_template, FingerImage};
+
+    fn code(seed: u64, press: &Press) -> Option<FingerCode> {
+        let px = impression(&master(seed), press);
+        let t = fingerprint_template(&FingerImage::new(IMP_W, IMP_H, &px).ok()?).ok()?;
+        finger_code(t.minutiae(), &FingerCodeParams::default()).ok()
+    }
+
+    /// The bag of cylinders: how many of a finger's MCC cylinders have
+    /// each of the 384 bits set.
+    fn bag(seed: u64, press: &Press) -> Option<Vec<f32>> {
+        use crate::fingerprint::mcc::{mcc_template, MccParams};
+        let px = impression(&master(seed), press);
+        let t = fingerprint_template(&FingerImage::new(IMP_W, IMP_H, &px).ok()?).ok()?;
+        let p = MccParams::default();
+        let m = mcc_template(t.minutiae(), &p);
+        let mut v = alloc::vec![0f32; p.bits()];
+        for c in &m.cylinders {
+            for (b, x) in v.iter_mut().enumerate() {
+                *x += (c[b / 64] >> (b % 64) & 1) as f32;
+            }
+        }
+        Some(v)
+    }
+
+    #[test]
+    #[ignore = "measurement; run with --nocapture"]
+    fn bags_of_cylinders() {
+        let n = 120u64;
+        let hard = |s: u64| Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 60 + s };
+        let clean: Vec<Vec<f32>> = (0..n).map(|s| bag(9700 + s, &Press { seed: s, ..Press::clean() }).unwrap()).collect();
+        let again: Vec<Vec<f32>> = (0..n).map(|s| bag(9700 + s, &hard(s)).unwrap()).collect();
+        let cos = |a: &[f32], b: &[f32]| {
+            let d: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+            d / (a.iter().map(|x| x * x).sum::<f32>().sqrt() * b.iter().map(|x| x * x).sum::<f32>().sqrt())
+        };
+        let mut gen: Vec<f32> = (0..n as usize).map(|i| cos(&again[i], &clean[i])).collect();
+        let mut imp: Vec<f32> = Vec::new();
+        for i in 0..n as usize {
+            for j in 0..n as usize {
+                if i != j {
+                    imp.push(cos(&again[i], &clean[j]));
+                }
+            }
+        }
+        gen.sort_by(f32::total_cmp);
+        imp.sort_by(f32::total_cmp);
+        let q = |v: &[f32], f: f32| v[((v.len() - 1) as f32 * f) as usize];
+        std::println!("bags, genuine {}: min {:.4} 1% {:.4} median {:.4}", gen.len(), gen[0], q(&gen, 0.01), q(&gen, 0.5));
+        std::println!("bags, impostor {}: median {:.4} 99% {:.4} 99.9% {:.4} max {:.4}", imp.len(), q(&imp, 0.5), q(&imp, 0.99), q(&imp, 0.999), imp[imp.len() - 1]);
+        // People of four fingers: the 4×4 pairs, scored by the sum over new
+        // fingers of the best cosine against the stored ones.
+        let people = n as usize / 4;
+        let score = |p: usize, q2: usize| -> f32 {
+            (0..4).map(|i| (0..4).map(|j| cos(&again[4 * p + i], &clean[4 * q2 + j])).fold(f32::MIN, f32::max)).sum()
+        };
+        let mut pg: Vec<f32> = (0..people).map(|p| score(p, p)).collect();
+        let mut pi: Vec<f32> = Vec::new();
+        for a in 0..people {
+            for b in 0..people {
+                if a != b {
+                    pi.push(score(a, b));
+                }
+            }
+        }
+        pg.sort_by(f32::total_cmp);
+        pi.sort_by(f32::total_cmp);
+        std::println!("people, genuine {}: min {:.4} median {:.4}", pg.len(), pg[0], q(&pg, 0.5));
+        std::println!("people, impostor {}: median {:.4} max {:.4}", pi.len(), q(&pi, 0.5), pi[pi.len() - 1]);
+    }
+
+    #[test]
+    #[ignore = "measurement; run with --nocapture"]
+    fn genuine_and_impostor_distances() {
+        let n = 120u64;
+        let hard = |s: u64| Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 60 + s };
+        let clean: Vec<Option<FingerCode>> = (0..n).map(|s| code(9700 + s, &Press { seed: s, ..Press::clean() })).collect();
+        let again: Vec<Option<FingerCode>> = (0..n).map(|s| code(9700 + s, &hard(s))).collect();
+        let d = |a: &Option<FingerCode>, b: &Option<FingerCode>| -> Option<f32> {
+            a.as_ref()?.compare(b.as_ref()?, FINGER_CODE_MAX_SHIFT).map(|m| m.hd_norm)
+        };
+        let mut gen: Vec<f32> = (0..n as usize).filter_map(|i| d(&again[i], &clean[i])).collect();
+        let mut imp: Vec<f32> = Vec::new();
+        for i in 0..n as usize {
+            for j in 0..n as usize {
+                if i != j {
+                    if let Some(x) = d(&again[i], &clean[j]) {
+                        imp.push(x);
+                    }
+                }
+            }
+        }
+        gen.sort_by(f32::total_cmp);
+        imp.sort_by(f32::total_cmp);
+        let q = |v: &[f32], f: f32| v[((v.len() - 1) as f32 * f) as usize];
+        std::println!("genuine {} pairs: min {:.3} median {:.3} max {:.3}", gen.len(), gen[0], q(&gen, 0.5), gen[gen.len() - 1]);
+        std::println!("impostor {} pairs: min {:.3} 0.1% {:.3} 1% {:.3} median {:.3}", imp.len(), imp[0], q(&imp, 0.001), q(&imp, 0.01), q(&imp, 0.5));
+        for t in [0.38f32, 0.40, 0.42, 0.44, 0.46] {
+            let g = gen.iter().filter(|&&x| x < t).count() as f32 / gen.len() as f32;
+            let i = imp.iter().filter(|&&x| x < t).count() as f32 / imp.len() as f32;
+            std::println!("threshold {t:.2}: genuine pass {:.1}%, impostor pass {:.4}%", 100.0 * g, 100.0 * i);
+        }
+    }
+}
