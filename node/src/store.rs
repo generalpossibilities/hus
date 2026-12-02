@@ -62,6 +62,12 @@ impl Store {
         serde_json::from_slice(&fs::read(self.dir.join(format!("{}.att", hex::encode(commitment)))).ok()?).ok()
     }
 
+    /// Keep the request that removed the enrolment `commitment` (its record
+    /// stays: it is still compared).
+    pub fn put_removal(&self, commitment: &[u8; 32], request: &serde_json::Value) -> Res<()> {
+        fs::write(self.dir.join(format!("{}.removal", hex::encode(commitment))), request.to_string()).map_err(|e| e.to_string())
+    }
+
     /// Mark that an enrolment attempt for `commitment` reached its audit
     /// coin. Returns whether an earlier attempt did and never finished (an
     /// abort, perhaps by an operator dodging an audit): the retry then gets

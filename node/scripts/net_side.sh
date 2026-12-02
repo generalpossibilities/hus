@@ -28,6 +28,7 @@ case $cmd in
       --epoch=epoch-$i --groups=2 "$@" --audit=0 --admission=admission.json > enrol-$label-$i.log 2>&1 & done; wait
     cat enrol-$label-0.log ;;
   reshuffle) for i in 0 1; do $N reshuffle committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i shares-$i epoch-$i 4 > shuffle-$i.log 2>&1 & done; wait; cat shuffle-0.log ;;
-  revoke) for i in 0 1; do $N revoke committee.json $i key$i.json chain/chain.json store-$i shares-$i $1 > revoke-$i.log 2>&1 & done; wait; cat revoke-0.log ;;
+  revoke) cp /tmp/njd-net-req.json req.json
+    for i in 0 1; do $N revoke committee.json $i key$i.json chain/chain.json store-$i shares-$i $1 --request=req.json --admission=admission.json > revoke-$i.log 2>&1 & done; wait; cat revoke-0.log ;;
   gc) ./njd-node gc store-0 chain/chain.json 0 ;;
 esac

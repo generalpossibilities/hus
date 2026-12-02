@@ -43,6 +43,9 @@ struct PolicyFile {
     require_agent: bool,
     #[serde(default)]
     revocations_file: Option<PathBuf>,
+    /// Keys that may remove an enrolment for cause (fault, fraud, fake).
+    #[serde(default)]
+    removers: Vec<String>,
 }
 
 pub struct Policy {
@@ -50,6 +53,7 @@ pub struct Policy {
     agents: Vec<[u8; 32]>,
     require_agent: bool,
     revocations_file: Option<PathBuf>,
+    removers: Vec<[u8; 32]>,
 }
 
 impl Policy {
@@ -59,11 +63,13 @@ impl Policy {
             .device
             .map(|d| hus_attest::Policy::from_json(&d.to_string()).map_err(|e| format!("admission policy: {e}")))
             .transpose()?;
-        let agents = f
-            .agents
-            .iter()
-            .map(|k| -> Res<[u8; 32]> { hex::decode(k).ok().and_then(|b| b.try_into().ok()).ok_or(format!("agent key {k}")) })
-            .collect::<Res<Vec<_>>>()?;
+        let keys = |list: &[String], what: &str| {
+            list.iter()
+                .map(|k| -> Res<[u8; 32]> { hex::decode(k).ok().and_then(|b| b.try_into().ok()).ok_or(format!("{what} key {k}")) })
+                .collect::<Res<Vec<_>>>()
+        };
+        let agents = keys(&f.agents, "agent")?;
+        let removers = keys(&f.removers, "remover")?;
         if device.is_none() && !f.require_agent {
             return Err("admission policy: require a device attestation, an agent's signature, or both".into());
         }
@@ -73,7 +79,7 @@ impl Policy {
         if device.as_ref().is_some_and(|d| d.android.is_some()) && f.revocations_file.is_none() {
             return Err("admission policy: Android attestation needs revocations_file".into());
         }
-        Ok(Policy { device, agents, require_agent: f.require_agent, revocations_file: f.revocations_file })
+        Ok(Policy { device, agents, require_agent: f.require_agent, revocations_file: f.revocations_file, removers })
     }
 
     pub fn open(path: &Path) -> Res<Self> {
@@ -146,6 +152,56 @@ pub fn admit(policy: &Policy, registry: &[u8; 64], commitment: &[u8; 32], eviden
     Ok(vouched)
 }
 
+/// Why an enrolment may be removed for cause.
+pub const REMOVAL_REASONS: [&str; 3] = ["fault", "fraud", "fake"];
+
+/// What a remover signs: `SHA-256("HUS-REMOVE-v1" ‖ registry ‖ index ‖
+/// record commitment ‖ reason ‖ SHA-256 of the evidence)`. The evidence
+/// itself stays with the remover, for audit.
+pub fn removal_message(registry: &[u8; 64], index: u32, record: &[u8; 32], reason: &str, evidence: &[u8; 32]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"HUS-REMOVE-v1");
+    h.update(registry);
+    h.update(index.to_le_bytes());
+    h.update(record);
+    h.update([reason.len() as u8]);
+    h.update(reason.as_bytes());
+    h.update(evidence);
+    h.finalize().into()
+}
+
+/// A signed request to remove an enrolment for cause.
+pub fn removal_request(key: &ed25519_dalek::SigningKey, registry: &[u8; 64], index: u32, record: &[u8; 32], reason: &str, evidence: &[u8; 32]) -> Res<Value> {
+    if !REMOVAL_REASONS.contains(&reason) {
+        return Err(format!("a reason is one of {REMOVAL_REASONS:?}"));
+    }
+    let sig = ed25519_dalek::Signer::sign(key, &removal_message(registry, index, record, reason, evidence));
+    Ok(json!({"kind": "cause", "reason": reason, "evidence": hex::encode(evidence),
+              "remover": {"key": hex::encode(key.verifying_key().to_bytes()), "sig": hex::encode(sig.to_bytes())}}))
+}
+
+/// Check a request to remove enrolment `index` (record `record`) for cause:
+/// a listed remover signed this reason for this slot.
+pub fn check_removal(policy: &Policy, registry: &[u8; 64], index: u32, record: &[u8; 32], req: &Value) -> Res<Value> {
+    let reason = req["reason"].as_str().unwrap_or_default();
+    if !REMOVAL_REASONS.contains(&reason) {
+        return Err(format!("a reason is one of {REMOVAL_REASONS:?}"));
+    }
+    let evidence: [u8; 32] = hex::decode(req["evidence"].as_str().unwrap_or("")).ok().and_then(|b| b.try_into().ok()).ok_or("evidence hash")?;
+    let key: [u8; 32] =
+        hex::decode(req["remover"]["key"].as_str().unwrap_or("")).ok().and_then(|b| b.try_into().ok()).ok_or("remover key")?;
+    if !policy.removers.contains(&key) {
+        return Err("the remover isn't on this registry's list".into());
+    }
+    let sig = hex::decode(req["remover"]["sig"].as_str().unwrap_or("")).ok().and_then(|b| Signature::from_slice(&b).ok()).ok_or("remover signature")?;
+    VerifyingKey::from_bytes(&key)
+        .map_err(|_| "remover key")?
+        .verify_strict(&removal_message(registry, index, record, reason, &evidence), &sig)
+        .map_err(|_| "the remover's signature is for another slot, reason or registry")?;
+    Ok(json!({"reason": reason, "remover": hex::encode(key), "evidence": hex::encode(evidence)}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +238,29 @@ mod tests {
         let fake = json!({"attestation": {"format": "apple-app-attest", "object": "AAAA"}, "agent": null});
         assert!(admit(&dev, &reg, &rc, Some(&fake), 1_800_000_000).is_err());
         assert!(admit(&dev, &reg, &rc, None, 0).is_err(), "no attestation");
+    }
+
+    #[test]
+    fn only_a_listed_remover_removes_that_slot_for_that_reason() {
+        let (remover, stranger, agent) = (SigningKey::from_bytes(&[7; 32]), SigningKey::from_bytes(&[8; 32]), SigningKey::from_bytes(&[5; 32]));
+        let p = Policy::from_json(
+            &json!({"agents": [hex::encode(agent.verifying_key().to_bytes())], "require_agent": true,
+                    "removers": [hex::encode(remover.verifying_key().to_bytes())]})
+            .to_string(),
+        )
+        .unwrap();
+        let (reg, rc, ev) = ([1u8; 64], [2u8; 32], [4u8; 32]);
+        let req = removal_request(&remover, &reg, 5, &rc, "fake", &ev).unwrap();
+        assert_eq!(check_removal(&p, &reg, 5, &rc, &req).unwrap()["reason"], "fake");
+        assert!(check_removal(&p, &reg, 6, &rc, &req).is_err(), "another slot");
+        assert!(check_removal(&p, &reg, 5, &[3; 32], &req).is_err(), "another record");
+        assert!(check_removal(&p, &[9; 64], 5, &rc, &req).is_err(), "another registry");
+        let mut changed = req.clone();
+        changed["reason"] = json!("fault");
+        assert!(check_removal(&p, &reg, 5, &rc, &changed).is_err(), "another reason");
+        let other = removal_request(&stranger, &reg, 5, &rc, "fake", &ev).unwrap();
+        assert!(check_removal(&p, &reg, 5, &rc, &other).is_err(), "not a listed remover");
+        assert!(removal_request(&remover, &reg, 5, &rc, "dislike", &ev).is_err(), "only fault, fraud or fake");
     }
 
     #[test]

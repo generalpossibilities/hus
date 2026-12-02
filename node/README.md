@@ -22,7 +22,8 @@ njd-node match <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec
 njd-node seal-store <pk.bin> <out> [fingers]                 enrolment records: identity ‖ record
 njd-node put <store dir> <chain.json> <record>               file a record (an upload); prints its commitment
 njd-node audit <store dir> <chain.json>                      is every enrolled record held and intact?
-njd-node revoke <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index>
+njd-node revoke <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index> --request=<request.json> --admission=<policy.json> [--share=<share.bin> --fingers=N]
+njd-node removal <chain.json> <remover key.json> <registry index> <fault|fraud|fake> <evidence file> <out request.json>
 njd-node reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]
 njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers] [--epoch=<dir>] [--full] [--groups=N] [--audit=N]
 ```
@@ -525,11 +526,60 @@ For all three, the station's commitment equals the one the nodes compute
 when filing the record. Sealing took about 27 s per record, almost all of
 it rendering the synthetic frames, which a real scanner supplies.
 
-## Revocation, including within an epoch (2026-12-02)
+## Removal never frees a person to enrol again (2026-12-02)
+
+This replaces the first revocation design, below, in which a revoked
+enrolment stopped being compared and its record was deleted. That let the
+person enrol again under another account while an app still held their
+earlier pass: two passes for one person.
+
+**Now a removed enrolment stays in the comparison.** Its record and kept
+shares stay on the nodes and in the epoch's shuffled store, so the same
+person is refused as `already registered`. The registry marks the slot
+removed; its leaf leaves the tree, so the old credential can't prove
+membership any more. Apps that re-check membership (`docs/recovery.md`)
+see the old account go inactive.
+
+**Who may remove a slot.** Every operator checks the request itself before
+signing, and the operators first agree they hold the same request:
+
+| Request (`--request=`) | What is checked |
+|---|---|
+| `{"kind": "self", "scan": <commitment>}` | The person, by a fresh scan, vouched for by a station like any enrolment (admission). The committee matches it against the slot's record and opens one bit. |
+| `{"kind": "duplicate", "of": <earlier index>}` | A later slot that is the same person as an earlier one: the committee matches the two records. It needs no one's say-so; the later slot goes. |
+| `{"kind": "cause", "reason": "fault" \| "fraud" \| "fake", …}` | A remover key listed in the registry's policy (`"removers"` in the admission policy) signed this reason for this slot and record: `SHA-256("HUS-REMOVE-v1" ‖ registry ‖ index ‖ record ‖ reason ‖ SHA-256(evidence))`. The evidence stays with the remover. `njd-node removal` makes the request. |
+
+There is no bulk removal (for example, every slot a later-revoked scanner
+or agent enrolled): each slot needs its own reason. The request is kept
+beside the record (`<commitment>.removal`), for audit.
+
+The self-removal can't use the person's secret instead of a scan: proving
+it to the committee would link the slot to the person's app accounts.
+
+On node1 (`scripts/enrol_run.sh`):
+
+| Drill | Result |
+|---|---|
+| person 80's scan asks to remove person 82's slot | refused: the scan isn't the person enrolled in this slot |
+| person 82's own fresh scan | removed; record and request kept |
+| person 82 again, under another account | **refused: already registered** |
+| slot 4, which the lenses got through, as a duplicate of slot 0 | removed (the committee matched them) |
+| two different people as a duplicate | refused: the two slots aren't the same person |
+| a remover not on the list, "fake" | refused |
+| the listed remover, "fake" | removed |
+
+Every other case and drill in the demo gave the same outcome as before.
+
+The oblivious masking of revoked epoch members (below) is no longer used:
+removed members stay in the epoch on purpose. The SDK keeps it
+(`Stage1::revoked`); the node passes none.
+
+## Revocation, including within an epoch (2026-12-02; superseded above)
 
 A revoked enrolment is no longer enrolled: it isn't compared, its record
 and kept shares are deleted from the nodes, and the person may enrol again
-(recovery is a *replace*, see `docs/recovery.md`).
+(recovery is a *replace*, see `docs/recovery.md`). **Superseded:** this let
+a removed person hold two passes.
 
 - **`revoke`:** every operator signs the registry's revoke message (the
   registry nonce makes the signatures single-use). Operator 0 submits two
@@ -878,7 +928,7 @@ gates of each phase.
   - hand kept shares over to a new committee, and refresh them, with the
     key.
 - **Uploads:** an upload endpoint on the agent station or gateway, a time
-  limit for records never enrolled, and deleting revoked records. Records
+  limit for records never enrolled. Removed enrolments' records stay. Records
   go straight into a store directory for now.
 - **Sync traffic:** a record goes to both peers even when only one lacks
   it.

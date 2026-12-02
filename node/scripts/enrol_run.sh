@@ -26,8 +26,8 @@ $N seal-store out/pk.bin recs 4 | tee seal.log
 rm -rf chain store-0 store-1 store-2 shares-0 shares-1 shares-2 epoch-0 epoch-1 epoch-2
 python3 enrol_demo.py setup --sdk $SDK --registry ~/hus-066/registry/contract/target/avm --committee committee.json --out chain
 
-for k in agent; do [ -f $k.json ] || ./njd-node keygen $k.json > /dev/null; done
-python3 -c "import json;print(json.dumps({'agents': [json.load(open('agent.json'))['public']], 'require_agent': True}))" > admission.json
+for k in agent remover rogue; do [ -f $k.json ] || ./njd-node keygen $k.json > /dev/null; done
+python3 -c "import json;pub=lambda k: json.load(open(k+'.json'))['public'];print(json.dumps({'agents': [pub('agent')], 'require_agent': True, 'removers': [pub('remover')]}))" > admission.json
 put() { ./njd-node vouch recs/$1.store chain/chain.json agent.json recs/$1.att > /dev/null; ./njd-node put store-0 chain/chain.json recs/$1.store recs/$1.att | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
 enroll() {  # enroll <label> <commitment> [flags…]; audits off unless a flag sets them
   local extra="${*:3}"
@@ -41,7 +41,7 @@ reshuffle() {
 audit() { for i in 0 1 2; do echo "audit store-$i: $(./njd-node audit store-$i chain/chain.json)"; done; }
 
 declare -A C
-for name in stored returning poor lenses lenses-audited lenses-missed lenses-retry stranger other late late-again other-again; do C[$name]=$(put $name); done
+for name in stored returning poor lenses lenses-audited lenses-missed lenses-retry stranger other late late-again other-again other-scan; do C[$name]=$(put $name); done
 
 echo "-- before any epoch: everyone compared in full"
 for name in stored returning stranger other; do enroll $name ${C[$name]}; done
@@ -63,14 +63,35 @@ echo "-- lenses the station missed and no audit drawn: the accepted residual (it
 enroll lenses-missed ${C[lenses-missed]}
 audit
 
-echo "-- revoke 'other' (person 82): the committee signs, the registry drops it, the nodes delete its record and shares"
-idx=$(python3 -c "import json;print(json.load(open('enrol-other-0.log'))['index'])")
-for i in 0 1 2; do $N revoke committee.json $i key$i.json chain/chain.json store-$i shares-$i $idx > revoke-$i.log 2>&1 & done; wait
-echo "== revoke index $idx"; cat revoke-0.log; cut -c1-200 revoke-1.log revoke-2.log
-ls store-0/${C[other]}.rec shares-0/${C[other]}.sh 2>&1 | sed 's/^/   /' || true
-audit
-echo "-- person 82 again: their epoch position is masked, so they may enrol again"
+echo "-- removal: never frees a person to enrol again (an app may still hold their pass); the slot's record stays in the comparison"
+index_of() { python3 -c "import json;print(json.load(open('enrol-$1-0.log'))['index'])"; }
+remove() {  # remove <label> <index> <request.json>
+  for i in 0 1 2; do $N revoke committee.json $i key$i.json chain/chain.json store-$i shares-$i $2 --request=$3 --admission=admission.json --share=out/share-$i.bin --fingers=4 > rm-$1-$i.log 2>&1 & done; wait
+  echo "== remove $1: $(python3 -c "import json;d=json.load(open('rm-$1-0.log'));print(d.get('outcome'), '|', d.get('detail', ''), '| still compared', d.get('still_compared', '-'))" 2>/dev/null || cut -c1-200 rm-$1-0.log)"
+  for i in 1 2; do echo "   op$i: $(python3 -c "import json;print(json.load(open('rm-$1-$i.log')).get('outcome'))" 2>/dev/null || cut -c1-160 rm-$1-$i.log)"; done
+}
+echo '{"kind": "self", "scan": "'${C[poor]}'"}' > req-wrong-scan.json
+echo "-- someone else's scan (person 80) asks to remove person 82's slot: refused"
+remove wrong-scan $(index_of other) req-wrong-scan.json
+echo "-- person 82 removes their own slot with a fresh scan"
+echo '{"kind": "self", "scan": "'${C[other-scan]}'"}' > req-self.json
+remove self $(index_of other) req-self.json
+ls store-0/${C[other]}.rec store-0/${C[other]}.removal | sed 's/^/   kept: /'
+echo "-- person 82 again, under another account: refused, the removed slot still matches"
 enroll other-again ${C[other-again]}
+echo "-- the duplicate the lenses got through (person 80, slot $(index_of lenses-missed)) against slot 0: proven by the committee, removed"
+echo '{"kind": "duplicate", "of": 0}' > req-dup.json
+remove duplicate $(index_of lenses-missed) req-dup.json
+echo "-- two different people are not a duplicate: refused"
+echo '{"kind": "duplicate", "of": 1}' > req-not-dup.json
+remove not-duplicate $(index_of late) req-not-dup.json
+echo "-- for cause: a remover not on the policy's list is refused; the listed remover removes slot $(index_of late) as fake"
+echo "demo evidence: the capture was synthetic" > evidence.txt
+./njd-node removal chain/chain.json rogue.json $(index_of late) fake evidence.txt req-rogue.json > /dev/null
+remove rogue $(index_of late) req-rogue.json
+./njd-node removal chain/chain.json remover.json $(index_of late) fake evidence.txt req-cause.json > /dev/null
+remove cause $(index_of late) req-cause.json
+audit
 
 echo "-- records sealed by the station pipeline: reflex, iris codes, lens check, report, encryption"
 ./njd-node seal-station out/pk.bin chain/chain.json recs 4 | tee station.log

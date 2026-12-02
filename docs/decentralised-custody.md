@@ -166,10 +166,13 @@ anywhere:
 Losing a record isn't a privacy failure, but it blocks enrolment until it
 is restored. That is safer than letting a duplicate through.
 
-**Deletion becomes possible.** When the committee revokes an enrolment, its
-record and kept shares are deleted from the nodes at their next job
-(`njd-node revoke`); its shuffled iris shares stay, masked, until the next
-reshuffle. Chain storage couldn't do that.
+**Removal doesn't delete.** When the committee removes an enrolment
+(`njd-node revoke`, with a request it checks: the person's own matching
+scan, a proven duplicate, or a listed remover's reason), the slot leaves
+the registry's tree but its record and shares stay in the comparison.
+Deleting them would let the person enrol again under another account while
+an app still held their earlier pass. Whole registries can still be
+erased by shredding their key.
 Copies in backups remain, but they are encrypted to the registry key.
 Shredding a registry's key (section 2) still erases a whole registry.
 
@@ -327,7 +330,7 @@ shares that no one, NJD included, can reach the threshold.
 | If operators vanish | records lost, registry stalls | next committee fetches the records and checks them against the chain |
 | Who may operate | invited parties | anyone who stakes |
 | Quantum risk | X25519-era transport | lattice threshold KEM (after migration) |
-| Per-person deletion | operators can delete | yes, revoked records are deleted from the nodes; whole registries can be shredded |
+| Per-person removal | operators can delete | a removed slot leaves the tree, but its record stays compared (no second pass); whole registries can be shredded |
 | Network metadata | phone connects to operators | uploads come from agent stations or the forwarder, never straight from phones |
 
 **Still true:** if `t` nodes of one epoch secretly kept their shares and later

@@ -63,7 +63,7 @@ use hus_sdk::cipher::RecordCipher;
 use hus_sdk::fusion::{threshold, DEFAULT_FALSE_REFUSAL_EXP};
 use hus_sdk::lattice::saber::{PublicKey, L, N};
 use hus_sdk::mpc::custody::{dkg, ArithShares, SharedSecret};
-use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, epoch_values, iris_values, ring_values, screen, screen_epoch, tag_values, Candidate, MAX_REVOKED_PER_EPOCH, Layout, Record, Stage1};
+use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, epoch_values, iris_values, ring_values, screen, screen_epoch, tag_values, Candidate, Layout, Record, Stage1};
 use hus_sdk::mpc::arith::{Arith, Macs};
 use hus_sdk::mpc::malicious::verify_macs;
 use hus_sdk::mpc::rss::{Engine, Net};
@@ -272,9 +272,74 @@ fn agree_on_registry(e: &mut Engine, view: &chain::RegistryView) -> Res<()> {
     Ok(())
 }
 
-/// Delete the records and kept shares of revoked enrolments; how many.
-fn prune(view: &chain::RegistryView, st: &store::Store, shares: &store::Shares) -> usize {
-    view.revoked.iter().map(|rc| st.remove(rc) as usize + shares.remove(rc) as usize).sum()
+/// A record no operator could provide: the first that no one holds, or one
+/// that wasn't delivered.
+enum SyncGap {
+    NoHolder(usize),
+    Undelivered(usize),
+}
+
+/// Bring every operator's store up to `needed`: each says which records it
+/// lacks, the planned holder sends them, and each checks what it receives
+/// against its commitment. How many it received.
+fn sync_records(e: &mut Engine, me: usize, st: &store::Store, needed: &[[u8; 32]]) -> Res<Result<usize, SyncGap>> {
+    let mine: Vec<bool> = needed.iter().map(|rc| st.get(rc).is_none()).collect();
+    let [bp, bn] = e.broadcast(store::bitmap(&mine));
+    let (prev, next) = ((me + 2) % 3, (me + 1) % 3);
+    let mut lacks: [Vec<bool>; 3] = Default::default();
+    lacks[me] = mine.clone();
+    lacks[prev] = store::from_bitmap(&bp, needed.len())?;
+    lacks[next] = store::from_bitmap(&bn, needed.len())?;
+    let sends = match store::plan(&lacks) {
+        Ok(s) => s,
+        Err(k) => return Ok(Err(SyncGap::NoHolder(k))),
+    };
+    let items: Vec<(usize, Vec<u8>)> = sends[me].iter().map(|&k| (k, st.get(&needed[k]).unwrap())).collect();
+    let [rp, rn] = e.broadcast(store::pack_records(&items));
+    let mut received = 0;
+    for (from, msg) in [(prev, rp), (next, rn)] {
+        for (k, r) in store::unpack_records(&msg)? {
+            if !sends[from].contains(&k) {
+                return Err(format!("operator {from} sent a record it wasn't due to send"));
+            }
+            if mine[k] {
+                st.put_expected(&needed[k], &r).map_err(|e| format!("operator {from}: {e}"))?;
+                received += 1;
+            }
+        }
+    }
+    if let Some(k) = (0..needed.len()).find(|&k| st.get(&needed[k]).is_none()) {
+        return Ok(Err(SyncGap::Undelivered(k)));
+    }
+    Ok(Ok(received))
+}
+
+/// Admission of record `rc`: the operators share the evidence they hold
+/// (it proves itself) and each checks it against its policy. What vouched,
+/// or why not. Verified evidence is kept.
+fn shared_admission(e: &mut Engine, st: &store::Store, policy: &admission::Policy, registry: &[u8; 64], rc: &[u8; 32]) -> Res<Result<Value, String>> {
+    let mine_ev = st.evidence(rc).map(|v| v.to_string()).unwrap_or_default();
+    let [evp, evn] = e.broadcast(mine_ev.clone().into_bytes());
+    let offered: Vec<Value> =
+        [mine_ev.into_bytes(), evp, evn].iter().filter(|b| !b.is_empty()).filter_map(|b| serde_json::from_slice(b).ok()).collect();
+    // The first that verifies; failing that, the first offered, so the
+    // refusal says why it failed.
+    let evidence = offered.iter().find(|v| admission::admit(policy, registry, rc, Some(v), now_secs()).is_ok()).or(offered.first()).cloned();
+    match admission::admit(policy, registry, rc, evidence.as_ref(), now_secs()) {
+        Ok(v) => {
+            if let Some(ev) = &evidence {
+                st.put_evidence(rc, ev)?; // it verified: it vouches here too
+            }
+            Ok(Ok(v))
+        }
+        Err(why) => Ok(Err(why)),
+    }
+}
+
+/// Whether all three operators reached `ok`.
+fn all_agree(e: &mut Engine, ok: bool) -> bool {
+    let [p, n] = e.broadcast(vec![ok as u8]);
+    ok && p == [1] && n == [1]
 }
 
 fn run(args: &[String]) -> Res<Value> {
@@ -364,6 +429,7 @@ fn run(args: &[String]) -> Res<Value> {
                 ("late", 83, 83, 0, 0),
                 ("late-again", 83, 83, 1, 0),
                 ("other-again", 82, 82, 0, 0),
+                ("other-scan", 82, 82, 1, 0),  // person 82's fresh scan, to remove their own slot
                 ("newcomer", 84, 84, 0, 0),
                 ("newcomer-2", 85, 85, 0, 0),
             ];
@@ -807,7 +873,8 @@ fn run(args: &[String]) -> Res<Value> {
             let st = store::Store::open(Path::new(args.get(1).ok_or(usage)?), chain::address_bytes(&ch.registry)?)?;
             let hours: u64 = args.get(3).map(|h| h.parse().map_err(die)).transpose()?.unwrap_or(24);
             let view = ch.registry_view()?;
-            let enrolled: std::collections::HashSet<[u8; 32]> = view.active.iter().map(|a| a.2).collect();
+            // Removed enrolments' records stay: they are still compared.
+            let enrolled: std::collections::HashSet<[u8; 32]> = view.enrolled().into_iter().map(|(_, rc)| rc).collect();
             let limit = std::time::Duration::from_secs(hours * 3600);
             let now = std::time::SystemTime::now();
             let mut deleted = 0;
@@ -846,27 +913,119 @@ fn run(args: &[String]) -> Res<Value> {
             let missing: Vec<String> = enrolled.iter().filter(|(_, c)| st.get(c).is_none()).map(|(_, c)| hex::encode(c)).collect();
             Ok(json!({"enrolled": enrolled.len(), "held": enrolled.len() - missing.len(), "missing": missing}))
         }
+        Some("removal") => {
+            // A remover listed in the registry's policy signs a request to
+            // remove one enrolment for cause.
+            let usage = "removal <chain.json> <remover key.json> <registry index> <fault|fraud|fake> <evidence file> <out request.json>";
+            let ch = chain::Chain::open(args.get(1).ok_or(usage)?)?;
+            let key = signing_key(args.get(2).ok_or(usage)?)?;
+            let index = args.get(3).ok_or(usage)?.parse::<u32>().map_err(die)?;
+            let reason = args.get(4).ok_or(usage)?;
+            let evidence: [u8; 32] = Sha256::digest(fs::read(args.get(5).ok_or(usage)?).map_err(die)?).into();
+            let registry = chain::address_bytes(&ch.registry)?;
+            let view = ch.registry_view()?;
+            let (_, _, rc) = view.active.iter().find(|(i, _, _)| *i == index).copied().ok_or("not an active enrolment")?;
+            let req = admission::removal_request(&key, &registry, index, &rc, reason, &evidence)?;
+            fs::write(args.get(6).ok_or(usage)?, req.to_string()).map_err(die)?;
+            Ok(req)
+        }
         Some("revoke") => {
+            let usage = "revoke <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index> \
+                         --request=<request.json> --admission=<policy.json> [--share=<share.bin> --fingers=N]";
             if args.len() < 8 {
-                return Err("revoke <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index>".into());
+                return Err(usage.into());
             }
+            let flag = |name: &str| args.iter().find_map(|a| a.strip_prefix(name)).map(str::to_string);
             let (c, me) = (committee(&args[1])?, args[2].parse::<usize>().map_err(die)?);
             let key = signing_key(&args[3])?;
             let ch = chain::Chain::open(&args[4])?;
             let registry = chain::address_bytes(&ch.registry)?;
             let st = store::Store::open(Path::new(&args[5]), registry)?;
-            let shares = store::Shares::open(Path::new(&args[6]))?;
+            let _shares = store::Shares::open(Path::new(&args[6]))?;
             let index = args[7].parse::<u32>().map_err(die)?;
+            let request = read_json(&flag("--request=").ok_or(usage)?)?;
+            let policy = admission::Policy::open(Path::new(&flag("--admission=").ok_or(usage)?))?;
             check_committee(&c, &ch, me, &key)?;
             let view = ch.registry_view()?;
             let Some((_, _, rc)) = view.active.iter().find(|(i, _, _)| *i == index).copied() else {
                 return Ok(json!({"operator": me, "outcome": "not an active enrolment", "index": index}));
             };
+            let kind = request["kind"].as_str().unwrap_or_default().to_string();
+            let (mut e, _, _) = join(&c, me, &key)?;
+            agree_on_registry(&mut e, &view)?;
+            // The same request at every operator.
+            let req_hash: [u8; 32] = Sha256::digest(request.to_string()).into();
+            let [hp, hn] = e.broadcast(req_hash.to_vec());
+            if hp != req_hash || hn != req_hash {
+                return Ok(json!({"operator": me, "outcome": "stopped: the operators hold different requests"}));
+            }
+            let refuse = |why: String| Ok(json!({"operator": me, "outcome": format!("refused: {why}"), "index": index, "kind": kind}));
+
+            // Whatever the kind, removing a slot never frees its person to
+            // enrol again: the record stays in the comparison.
+            let mut detail = json!({});
+            match kind.as_str() {
+                // For cause (fault, fraud, fake): a listed remover's signature.
+                "cause" => {
+                    let checked = admission::check_removal(&policy, &registry, index, &rc, &request);
+                    if !all_agree(&mut e, checked.is_ok()) {
+                        return refuse(checked.err().unwrap_or("another operator refused the request".into()));
+                    }
+                    detail = checked.unwrap();
+                }
+                // The person themselves, by a fresh scan that matches the slot
+                // (vouched for by a station like any enrolment); or a later
+                // slot that matches an earlier one, a duplicate the committee
+                // proves without anyone's say-so.
+                "self" | "duplicate" => {
+                    let other: [u8; 32] = if kind == "self" {
+                        hex32(&request["scan"])?
+                    } else {
+                        let of = request["of"].as_u64().ok_or("a duplicate request names \"of\": an earlier index")? as u32;
+                        if of >= index {
+                            return refuse("a duplicate is the later slot; \"of\" must be earlier".into());
+                        }
+                        view.enrolled().get(of as usize).map(|x| x.1).ok_or("no enrolment at \"of\"")?
+                    };
+                    if other == rc {
+                        return refuse("the comparison is with the slot itself".into());
+                    }
+                    let needed = [other, rc];
+                    match sync_records(&mut e, me, &st, &needed)? {
+                        Ok(_) => {}
+                        Err(SyncGap::NoHolder(k) | SyncGap::Undelivered(k)) => return refuse(format!("record {} isn't available", hex::encode(needed[k]))),
+                    }
+                    if kind == "self" {
+                        let admitted = shared_admission(&mut e, &st, &policy, &registry, &other)?;
+                        if !all_agree(&mut e, admitted.is_ok()) {
+                            return refuse(format!("the scan isn't admitted ({})", admitted.err().unwrap_or("at another operator".into())));
+                        }
+                    }
+                    let share = flag("--share=").ok_or("this request needs --share=<share.bin>")?;
+                    let sk = share_from(me, &fs::read(&share).map_err(die)?)?;
+                    let lay = layout(flag("--fingers=").as_ref())?;
+                    let load = |rc: &[u8; 32]| -> Res<Record> {
+                        let r = st.get(rc).ok_or("record vanished")?;
+                        Record::from_bytes(r.get(32 + REPORT_BYTES..).ok_or("short record")?).ok_or_else(|| "bad record".into())
+                    };
+                    let (slot, probe) = (load(&rc)?, load(&other)?);
+                    let jc = coin(&mut e)?;
+                    let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
+                    let same = match match_records(&mut e, &sk, &RecordCipher::RECORDS, &lay, &slot, &probe, th, jc) {
+                        Ok((same, _)) => same,
+                        Err(a) => return Ok(json!({"operator": me, "outcome": format!("aborted: {a:?}"), "index": index})),
+                    };
+                    if !same {
+                        return refuse(if kind == "self" { "the scan isn't the person enrolled in this slot" } else { "the two slots aren't the same person" }.into());
+                    }
+                    detail = if kind == "self" { json!({"scan": hex::encode(other)}) } else { json!({"duplicate_of": request["of"]}) };
+                }
+                _ => return refuse("a request is \"self\", \"duplicate\" or \"cause\"".into()),
+            }
+
             // Every operator signs the same message (the registry's nonce
             // makes each revocation's signatures single-use); operator 0
             // submits two with the leaf's path.
-            let (mut e, _, _) = join(&c, me, &key)?;
-            agree_on_registry(&mut e, &view)?;
             let msg = chain::revoke_message(&registry, view.nonce, index);
             let mine = ed25519_dalek::Signer::sign(&key, &msg).to_bytes();
             let [sp, sn] = e.broadcast(mine.to_vec());
@@ -877,7 +1036,9 @@ fn run(args: &[String]) -> Res<Value> {
                 let sig = ed25519_dalek::Signature::from_slice(s).map_err(die)?;
                 c.members[*i].key.verify_strict(&msg, &sig).map_err(|_| format!("operator {i} sent a bad signature"))?;
             }
-            let mut result = json!({"operator": me, "outcome": "revoke: signed", "index": index, "record": hex::encode(rc)});
+            // The request is kept beside the record, for audit.
+            st.put_removal(&rc, &request)?;
+            let mut result = json!({"operator": me, "outcome": "removed: signed", "index": index, "kind": kind, "detail": detail, "record": hex::encode(rc)});
             if me == 0 {
                 let mut body = index.to_le_bytes().to_vec();
                 body.extend(chain::revoke_path(&view.raw, index)?);
@@ -890,11 +1051,10 @@ fn run(args: &[String]) -> Res<Value> {
                 let r = ch.submit_revoke(&body, now)?;
                 result["submitted"] = json!(r.get("status").cloned().unwrap_or_default());
             }
-            // Every operator deletes the record and its shares once the
-            // registry shows the revocation (later jobs prune too).
             let after = ch.registry_view()?;
-            result["pruned"] = json!(prune(&after, &st, &shares));
             result["active_after"] = json!(after.active.len());
+            result["removed_after"] = json!(after.revoked.len());
+            result["still_compared"] = json!(after.enrolled().len());
             Ok(result)
         }
         Some("reshuffle") => {
@@ -912,7 +1072,6 @@ fn run(args: &[String]) -> Res<Value> {
             let t = Instant::now();
             check_committee(&c, &ch, me, &key)?;
             let view = ch.registry_view()?;
-            let pruned = prune(&view, &st, &shares);
             let enrolled = view.enrolled();
             let (mut e, sent, _) = join(&c, me, &key)?;
             agree_on_registry(&mut e, &view)?;
@@ -968,7 +1127,7 @@ fn run(args: &[String]) -> Res<Value> {
             let tag: [u8; 32] = Sha256::digest([b"NJD-HUS-EPOCH-v1".as_slice(), &label].concat()).into();
             let members: Vec<[u8; 32]> = enrolled.iter().map(|(_, rc)| *rc).collect();
             store::Epoch::write(Path::new(&args[8]), me, &tag, &members, &positions)?;
-            Ok(json!({"operator": me, "outcome": "shuffled", "positions": positions.len(), "converted_first": converted, "pruned": pruned,
+            Ok(json!({"operator": me, "outcome": "shuffled", "positions": positions.len(), "converted_first": converted,
                 "epoch": hex::encode(&tag[..8]), "seconds": t.elapsed().as_secs_f64(),
                 "bytes_sent": sent.load(std::sync::atomic::Ordering::Relaxed)}))
         }
@@ -992,12 +1151,11 @@ fn run(args: &[String]) -> Res<Value> {
             ))?;
             let t = Instant::now();
 
-            // 1. The chain: who is enrolled, and the next index. Records and
-            // shares of revoked enrolments are deleted here.
+            // 1. The chain: who is enrolled, and the next index. Removed
+            // enrolments stay in the comparison: a removed person can't enrol
+            // again (an app may still hold their earlier pass).
             let view = ch.registry_view()?;
-            let pruned = prune(&view, &st, &shares);
             let (index, enrolled) = (view.count, view.enrolled());
-            let revoked_set: std::collections::HashSet<[u8; 32]> = view.revoked.iter().copied().collect();
             if enrolled.iter().any(|(_, rc)| *rc == new_c) {
                 return Ok(json!({"operator": me, "outcome": "already enrolled"}));
             }
@@ -1009,38 +1167,18 @@ fn run(args: &[String]) -> Res<Value> {
             if let Err(why) = agree_on_registry(&mut e, &view) {
                 return Ok(json!({"operator": me, "outcome": format!("stopped: {why}")}));
             }
-            let mine: Vec<bool> = needed.iter().map(|rc| st.get(rc).is_none()).collect();
-            let [bp, bn] = e.broadcast(store::bitmap(&mine));
             let (prev, next) = ((me + 2) % 3, (me + 1) % 3);
-            let mut lacks: [Vec<bool>; 3] = Default::default();
-            lacks[me] = mine.clone();
-            lacks[prev] = store::from_bitmap(&bp, needed.len())?;
-            lacks[next] = store::from_bitmap(&bn, needed.len())?;
-            let sends = match store::plan(&lacks) {
-                Ok(s) => s,
-                Err(0) => return Ok(json!({"operator": me, "outcome": "no operator holds the new record"})),
-                Err(k) => {
+            let received = match sync_records(&mut e, me, &st, &needed)? {
+                Ok(n) => n,
+                Err(SyncGap::NoHolder(0)) => return Ok(json!({"operator": me, "outcome": "no operator holds the new record"})),
+                Err(SyncGap::NoHolder(k)) => {
                     return Ok(json!({"operator": me, "outcome": "stopped: an enrolled record is lost",
                         "record": hex::encode(needed[k]), "registry_index": k - 1}))
                 }
-            };
-            let items: Vec<(usize, Vec<u8>)> = sends[me].iter().map(|&k| (k, st.get(&needed[k]).unwrap())).collect();
-            let [rp, rn] = e.broadcast(store::pack_records(&items));
-            let mut received = 0;
-            for (from, msg) in [(prev, rp), (next, rn)] {
-                for (k, r) in store::unpack_records(&msg)? {
-                    if !sends[from].contains(&k) {
-                        return Err(format!("operator {from} sent a record it wasn't due to send"));
-                    }
-                    if mine[k] {
-                        st.put_expected(&needed[k], &r).map_err(|e| format!("operator {from}: {e}"))?;
-                        received += 1;
-                    }
+                Err(SyncGap::Undelivered(k)) => {
+                    return Ok(json!({"operator": me, "outcome": "stopped: a record wasn't delivered", "record": hex::encode(needed[k])}))
                 }
-            }
-            if let Some(k) = (0..needed.len()).find(|&k| st.get(&needed[k]).is_none()) {
-                return Ok(json!({"operator": me, "outcome": "stopped: a record wasn't delivered", "record": hex::encode(needed[k])}));
-            }
+            };
 
             // 3. Match against everyone enrolled.
             let load = |rc: &[u8; 32]| -> Res<(Vec<u8>, Record)> {
@@ -1051,26 +1189,10 @@ fn run(args: &[String]) -> Res<Value> {
             let (new_raw, new_rec) = load(&new_c)?;
             let identity: [u8; 32] = new_raw[..32].try_into().unwrap();
             // Admission: the station must have vouched for the new record.
-            // Operators share the evidence they hold (it proves itself), and
-            // each checks it before any matching.
-            let mine_ev = st.evidence(&new_c).map(|v| v.to_string()).unwrap_or_default();
-            let [evp, evn] = e.broadcast(mine_ev.clone().into_bytes());
-            let offered: Vec<Value> =
-                [mine_ev.into_bytes(), evp, evn].iter().filter(|b| !b.is_empty()).filter_map(|b| serde_json::from_slice(b).ok()).collect();
-            // The first that verifies; failing that, the first offered, so
-            // the refusal says why it failed.
-            let evidence = offered
-                .iter()
-                .find(|v| admission::admit(&policy, &registry, &new_c, Some(v), now_secs()).is_ok())
-                .or(offered.first())
-                .cloned();
-            let vouched = match admission::admit(&policy, &registry, &new_c, evidence.as_ref(), now_secs()) {
+            let vouched = match shared_admission(&mut e, &st, &policy, &registry, &new_c)? {
                 Ok(v) => v,
                 Err(why) => return Ok(json!({"operator": me, "outcome": format!("refused: not admitted ({why})")})),
             };
-            if let Some(ev) = &evidence {
-                st.put_evidence(&new_c, ev)?; // it verified: it vouches here too
-            }
             if enrolled.iter().any(|(id, _)| *id == identity) {
                 return Ok(json!({"operator": me, "outcome": "identity already enrolled"}));
             }
@@ -1107,18 +1229,8 @@ fn run(args: &[String]) -> Res<Value> {
             let mine_tag = epoch.as_ref().map(|ep| ep.tag).unwrap_or([0; 32]);
             let [ep, en] = e.broadcast(mine_tag.to_vec());
             let all_enrolled: std::collections::HashSet<[u8; 32]> = enrolled.iter().map(|(_, rc)| *rc).collect();
-            // Members revoked since the shuffle are masked obliviously, up to a
-            // bound; every member must be enrolled or revoked.
-            let epoch = epoch.filter(|x| {
-                let gone = x.members.iter().filter(|m| revoked_set.contains(*m)).count();
-                mine_tag != [0; 32]
-                    && ep == mine_tag
-                    && en == mine_tag
-                    && x.members.iter().all(|m| all_enrolled.contains(m) || revoked_set.contains(m))
-                    && gone <= MAX_REVOKED_PER_EPOCH
-            });
-            let epoch_revoked: Vec<[u8; 32]> =
-                epoch.as_ref().map(|x| x.members.iter().filter(|m| revoked_set.contains(*m)).copied().collect()).unwrap_or_default();
+            // Every member must still be in the registry (removed ones stay).
+            let epoch = epoch.filter(|x| mine_tag != [0; 32] && ep == mine_tag && en == mine_tag && x.members.iter().all(|m| all_enrolled.contains(m)));
             let (source, in_epoch) = match &epoch {
                 Some(x) => (Some(x.source(me, epoch_values(&lay))?), x.members.iter().copied().collect::<std::collections::HashSet<_>>()),
                 None => (None, std::collections::HashSet::new()),
@@ -1157,7 +1269,7 @@ fn run(args: &[String]) -> Res<Value> {
 
             let base = coin(&mut e)?;
             let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
-            let stage1 = source.as_ref().map(|x| Stage1 { source: x, groups: &mut forks, revoked: &epoch_revoked });
+            let stage1 = source.as_ref().map(|x| Stage1 { source: x, groups: &mut forks, revoked: &[] });
             let s = match screen_epoch(&mut e, &sk, &RecordCipher::RECORDS, &lay, &new_rec, stage1, &candidates, th, base) {
                 Ok(s) => s,
                 Err(abort) => return Ok(json!({"operator": me, "outcome": format!("aborted: {abort:?}")})),
@@ -1168,7 +1280,7 @@ fn run(args: &[String]) -> Res<Value> {
             for (rc, a) in reconverted.iter().zip(&s.converted) {
                 shares.save(rc, me, &tag(rc), a)?;
             }
-            let summary = json!({"vouched": vouched, "retry_full": retry_full, "node_epoch": node_epoch, "report_reasons": report.map(|r| r.reasons), "revoked_in_epoch": epoch_revoked.len(), "pruned": pruned, "audited": audited, "stage1_positions": positions, "stage1_groups": if positions > 0 { groups_n } else { 0 }, "close": s.close.len(), "recent": enrolled.len(), "full": full,
+            let summary = json!({"vouched": vouched, "retry_full": retry_full, "node_epoch": node_epoch, "report_reasons": report.map(|r| r.reasons), "audited": audited, "stage1_positions": positions, "stage1_groups": if positions > 0 { groups_n } else { 0 }, "close": s.close.len(), "recent": enrolled.len(), "full": full,
                 "from_kept_shares": kept.len(), "converted": recs.len() + 1, "records_received": received, "and_gates": s.cost.and_gates});
             if s.duplicate {
                 st.end_attempt(&new_c);

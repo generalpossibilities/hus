@@ -147,16 +147,20 @@ pub struct RegistryView {
     pub nonce: u64,
     /// Enrolled and not revoked: `(registry index, identity, record commitment)`.
     pub active: Vec<(u32, [u8; 32], [u8; 32])>,
-    /// Record commitments of revoked enrolments: no longer compared, and
-    /// their records and shares are deleted from the nodes.
+    /// Record commitments of removed (revoked) enrolments. They are still
+    /// compared, and their records and shares kept: removing a slot never
+    /// lets its person enrol again.
     pub revoked: Vec<[u8; 32]>,
+    /// Every enrolment in index order, removed ones included.
+    pub all: Vec<([u8; 32], [u8; 32])>,
     pub raw: Vec<u8>,
 }
 
 impl RegistryView {
-    /// `(identity, record commitment)` of every active enrolment.
+    /// `(identity, record commitment)` of every enrolment, removed ones
+    /// included, in index order: what a new record is compared against.
     pub fn enrolled(&self) -> Vec<([u8; 32], [u8; 32])> {
-        self.active.iter().map(|(_, i, r)| (*i, *r)).collect()
+        self.all.clone()
     }
 }
 
@@ -178,7 +182,8 @@ pub fn parse_registry_view(s: &[u8]) -> Res<RegistryView> {
     let active = all.iter().enumerate().filter(|(_, x)| !x.2).map(|(k, x)| (k as u32, x.0, x.1)).collect();
     let revoked = all.iter().filter(|x| x.2).map(|x| x.1).collect();
     let nonce = u64::from_le_bytes(s[REG_NONCE..REG_NONCE + 8].try_into().unwrap());
-    Ok(RegistryView { count: u32_at(s, REG_COUNT), nonce, active, revoked, raw: s.to_vec() })
+    let all = all.iter().map(|x| (x.0, x.1)).collect();
+    Ok(RegistryView { count: u32_at(s, REG_COUNT), nonce, active, revoked, all, raw: s.to_vec() })
 }
 
 /// A registry's next index and its active enrolments, from its raw state.
@@ -480,6 +485,7 @@ mod tests {
         assert_eq!(view.count, 3, "indices aren't reused");
         assert_eq!(view.active.iter().map(|a| a.0).collect::<Vec<_>>(), vec![0, 2]);
         assert_eq!(view.revoked, vec![commitments[2]]);
+        assert_eq!(view.enrolled().len(), 3, "the removed one is still compared");
         // A stale path (index 2's, given for index 0) is refused.
         let msg = revoke_message(&registry, view.nonce, 0);
         let mut bad = 0u32.to_le_bytes().to_vec();

@@ -20,7 +20,8 @@ keys = json.loads(sys.argv[1]) + [sys.argv[2]]
 print(json.dumps({"job": "cross-machine-demo-1", "members": [{"index": i, "addr": f"127.0.0.1:{9200+i}", "key": k} for i, k in enumerate(keys)]}))
 PY
 $B keygen agent.json > /dev/null
-python3 -c "import json;print(json.dumps({'agents': [json.load(open('agent.json'))['public']], 'require_agent': True}))" > admission.json
+[ -f remover.json ] || ./njd-node keygen remover.json > /dev/null
+python3 -c "import json;pub=lambda k: json.load(open(k+'.json'))['public'];print(json.dumps({'agents': [pub('agent')], 'require_agent': True, 'removers': [pub('remover')]}))" > admission.json
 scp -q committee.json njd-cloud:/tmp/njd-net-committee.json && scp -q admission.json njd-cloud:/tmp/njd-net-admission.json && NS committee > /dev/null
 
 op2() {  # op2 <log> <args…>: operator 2 here, in the background
@@ -62,8 +63,12 @@ op2 shuffle reshuffle committee.json 2 key2.json out/share-2.bin chain.json stor
 E returning-epoch ${C[returning]}
 E lenses-flagged ${C[lenses]}
 IDX=$(python3 -c "import json;print(json.load(open('e-other.json'))['index'])")
-echo "== revoke index $IDX"
-op2 revoke revoke committee.json 2 key2.json chain.json store-2 shares-2 $IDX; R=$(NS revoke $IDX); wait $OP2; show "$R" revoke
+echo "== remove index $IDX for cause (the listed remover); the record stays in the comparison"
+echo "demo evidence" > evidence.txt
+./njd-node removal chain.json remover.json $IDX fault evidence.txt req-cause.json > /dev/null
+scp -q req-cause.json njd-cloud:/tmp/njd-net-req.json
+op2 revoke revoke committee.json 2 key2.json chain.json store-2 shares-2 $IDX --request=req-cause.json --admission=admission.json; R=$(NS revoke $IDX); wait $OP2; show "$R" revoke
+echo "-- person 82 again: refused, the removed slot still matches"
 E other-again ${C[other-again]}
 echo "== gc on node1 (records never enrolled: refused ones and 'late')"
 NS gc
