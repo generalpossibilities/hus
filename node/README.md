@@ -270,6 +270,26 @@ On Shellnet (`scripts/shellnet_forwarder_run.sh`):
 | another method (`signup`) | refused |
 | the registry after the attacks | unchanged: 4 enrolled |
 
+## Audits that can't be dodged (2026-12-02)
+
+One operator could have skipped the random audits: abort any job whose
+audit coin fires (or withhold its own coin reveal after seeing the
+others'), and the retry draws a fresh coin. Binding the decision to the
+record alone doesn't help, since the uploader controls the commitment and
+could reseal until no audit is due.
+
+Now each operator marks an attempt before the audit coin
+(`<commitment>.attempt` in its store) and clears it only at a final
+outcome. On a retry, any operator's leftover mark makes the job take the
+full path (the operators combine theirs by OR). A cheater can force the
+full path, which costs time, but never avoid it.
+
+On node1, "lenses-retry" (person 80 behind lenses the station missed),
+with an unfinished earlier attempt at one operator: `retry_full: true`,
+`full: true`, `refused: already registered`. The same record without the
+mark, "lenses-missed", still enrols when no audit is drawn (the accepted
+residual). No marks were left after the run.
+
 ## Key generation, verified (2026-12-02)
 
 `dkg` now draws the registry's secret **inside** the computation. Each

@@ -347,6 +347,7 @@ fn run(args: &[String]) -> Res<Value> {
                 ("lenses", 95, 80, 1, reason::LENS_SUSPECT),
                 ("lenses-audited", 95, 80, 1, 0),
                 ("lenses-missed", 95, 80, 1, 0),
+                ("lenses-retry", 95, 80, 1, 0),
                 ("stranger", 81, 81, 1, 0),
                 ("other", 82, 82, 1, 0),
                 ("late", 83, 83, 0, 0),
@@ -1062,10 +1063,18 @@ fn run(args: &[String]) -> Res<Value> {
             let [ap, an] = e.broadcast(want_audit.to_le_bytes().to_vec());
             let rate = |b: &[u8]| -> u32 { b.try_into().map(u32::from_le_bytes).unwrap_or(0) };
             let audit_n = [want_audit, rate(&ap), rate(&an)].into_iter().filter(|&n| n > 0).min().unwrap_or(0);
+            // An attempt that reached the audit coin and never finished (an
+            // operator can abort once it sees the coin, or withhold its own
+            // reveal) makes every retry take the full path. Marked before the
+            // coin; any operator's mark counts, so one cheater can force the
+            // full path (costly) but never avoid it.
+            let retry = st.begin_attempt(&new_c)?;
+            let [rp, rn] = e.broadcast(vec![retry as u8]);
+            let retry_full = retry || rp == [1] || rn == [1];
             let audit_coin = coin(&mut e)?;
             let audited = audit_due(&audit_coin, audit_n);
             let forced = args.iter().any(|a| a == "--full");
-            let full = forced || audited || report.is_none_or(|r| r.needs_full());
+            let full = forced || audited || retry_full || report.is_none_or(|r| r.needs_full());
             let epoch_dir = args.iter().find_map(|a| a.strip_prefix("--epoch=")).map(Path::new);
             let epoch = if full { None } else { epoch_dir.and_then(store::Epoch::open) };
             let mine_tag = epoch.as_ref().map(|ep| ep.tag).unwrap_or([0; 32]);
@@ -1132,9 +1141,10 @@ fn run(args: &[String]) -> Res<Value> {
             for (rc, a) in reconverted.iter().zip(&s.converted) {
                 shares.save(rc, me, &tag(rc), a)?;
             }
-            let summary = json!({"vouched": vouched, "node_epoch": node_epoch, "report_reasons": report.map(|r| r.reasons), "revoked_in_epoch": epoch_revoked.len(), "pruned": pruned, "audited": audited, "stage1_positions": positions, "stage1_groups": if positions > 0 { groups_n } else { 0 }, "close": s.close.len(), "recent": enrolled.len(), "full": full,
+            let summary = json!({"vouched": vouched, "retry_full": retry_full, "node_epoch": node_epoch, "report_reasons": report.map(|r| r.reasons), "revoked_in_epoch": epoch_revoked.len(), "pruned": pruned, "audited": audited, "stage1_positions": positions, "stage1_groups": if positions > 0 { groups_n } else { 0 }, "close": s.close.len(), "recent": enrolled.len(), "full": full,
                 "from_kept_shares": kept.len(), "converted": recs.len() + 1, "records_received": received, "and_gates": s.cost.and_gates});
             if s.duplicate {
+                st.end_attempt(&new_c);
                 return Ok(json!({"operator": me, "outcome": "refused: already registered", "job": summary,
                     "seconds": t.elapsed().as_secs_f64(), "bytes_sent": sent.load(std::sync::atomic::Ordering::Relaxed)}));
             }
@@ -1167,6 +1177,7 @@ fn run(args: &[String]) -> Res<Value> {
                 let (after, _) = ch.registry_enrolments()?;
                 result["registry_count_after"] = json!(after);
             }
+            st.end_attempt(&new_c);
             Ok(result)
         }
         _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | vouch | committee-from | handover | forwarder | chain-serve | serve | fetch-revocations | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),

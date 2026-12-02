@@ -62,6 +62,24 @@ impl Store {
         serde_json::from_slice(&fs::read(self.dir.join(format!("{}.att", hex::encode(commitment)))).ok()?).ok()
     }
 
+    /// Mark that an enrolment attempt for `commitment` reached its audit
+    /// coin. Returns whether an earlier attempt did and never finished (an
+    /// abort, perhaps by an operator dodging an audit): the retry then gets
+    /// the full comparison.
+    pub fn begin_attempt(&self, commitment: &[u8; 32]) -> Res<bool> {
+        let path = self.dir.join(format!("{}.attempt", hex::encode(commitment)));
+        let earlier = path.exists();
+        if !earlier {
+            fs::write(&path, b"").map_err(|e| e.to_string())?;
+        }
+        Ok(earlier)
+    }
+
+    /// The attempt reached a final outcome.
+    pub fn end_attempt(&self, commitment: &[u8; 32]) {
+        let _ = fs::remove_file(self.dir.join(format!("{}.attempt", hex::encode(commitment))));
+    }
+
     /// Delete the record filed under `commitment` (a revoked enrolment).
     pub fn remove(&self, commitment: &[u8; 32]) -> bool {
         let _ = fs::remove_file(self.dir.join(format!("{}.att", hex::encode(commitment))));
@@ -374,6 +392,17 @@ mod tests {
         assert_eq!(sh.tag(&[1; 32], 1, 5), [0; 32], "another operator's file is not ours");
         assert_eq!(sh.tag(&[1; 32], 0, 6), [0; 32], "another layout");
         assert_eq!(sh.tag(&[2; 32], 0, 5), [0; 32]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_unfinished_attempt_is_remembered() {
+        let d = tmp("attempts");
+        let s = Store::open(&d, [3; 64]).unwrap();
+        assert!(!s.begin_attempt(&[1; 32]).unwrap(), "a first attempt");
+        assert!(s.begin_attempt(&[1; 32]).unwrap(), "a retry after an attempt that never finished");
+        s.end_attempt(&[1; 32]);
+        assert!(!s.begin_attempt(&[1; 32]).unwrap(), "finished: a fresh start");
         fs::remove_dir_all(&d).unwrap();
     }
 

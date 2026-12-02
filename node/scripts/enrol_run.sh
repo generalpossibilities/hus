@@ -41,7 +41,7 @@ reshuffle() {
 audit() { for i in 0 1 2; do echo "audit store-$i: $(./njd-node audit store-$i chain/chain.json)"; done; }
 
 declare -A C
-for name in stored returning poor lenses lenses-audited lenses-missed stranger other late late-again other-again; do C[$name]=$(put $name); done
+for name in stored returning poor lenses lenses-audited lenses-missed lenses-retry stranger other late late-again other-again; do C[$name]=$(put $name); done
 
 echo "-- before any epoch: everyone compared in full"
 for name in stored returning stranger other; do enroll $name ${C[$name]}; done
@@ -56,6 +56,9 @@ enroll lenses-audited ${C[lenses-audited]} --audit=1
 echo "-- enrolled since the shuffle: compared in full as recent"
 enroll late ${C[late]}
 enroll late-again ${C[late-again]}
+echo "-- an earlier attempt never finished (as if an operator aborted on seeing the audit coin): the retry takes the full path"
+touch store-1/${C[lenses-retry]}.attempt
+enroll lenses-retry ${C[lenses-retry]}
 echo "-- lenses the station missed and no audit drawn: the accepted residual (it enrols)"
 enroll lenses-missed ${C[lenses-missed]}
 audit
