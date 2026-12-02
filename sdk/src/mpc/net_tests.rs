@@ -133,7 +133,7 @@ fn verification_passes_honestly_and_catches_a_cheating_operator() {
                 assert!(out.iter().all(|r| r.is_err()), "bad opening: {out:?}")
             }
             Some(Tamper::BadProof { .. }) => assert!(out.iter().all(|r| *r == Err(Abort::Gate)), "bad proof: {out:?}"),
-            Some(Tamper::RingAdd { .. }) => unreachable!("not used here"),
+            Some(Tamper::RingAdd { .. }) | Some(Tamper::Shuffle { .. }) => unreachable!("not used here"),
         }
     }
 }
@@ -307,6 +307,53 @@ fn a_stored_share_altered_by_one_holder_is_caught() {
                 assert!(matches!(ok, Err(Abort::Mac) | Err(Abort::Views)), "slot {slot}: {ok:?}");
             } else {
                 assert_eq!((ok, v), (Ok(()), want.clone()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shuffle_on_three_operators() {
+    use super::arith::{Arith, Macs};
+    use super::malicious::verify_macs;
+    use super::shuffle::shuffle_block;
+    use rand::{Rng, SeedableRng};
+    let mut rng = rand::rngs::StdRng::seed_from_u64(101);
+    let plain: Vec<Vec<u64>> = (0..12).map(|_| (0..30).map(|_| rng.gen_range(0..1 << 16)).collect()).collect();
+    let shared: Vec<Arith> = plain.iter().map(|v| Arith::share(v, &mut rng)).collect();
+    let mut want = plain.clone();
+    want.sort();
+    for cheat in [None, Some(Tamper::Shuffle { party: 2, step: 1, swap: true }), Some(Tamper::Shuffle { party: 0, step: 2, swap: false })] {
+        let shared = shared.clone();
+        let out = run([102; 32], move |e, me| {
+            let mine: Vec<Arith> = shared
+                .iter()
+                .map(|a| {
+                    let mut b = a.clone();
+                    b.parts[(me + 2) % 3].iter_mut().for_each(|v| *v = 0);
+                    b
+                })
+                .collect();
+            let mut macs = Macs::new(e);
+            e.tamper = cheat;
+            let s = shuffle_block(e, &mut macs, &mine, b"net epoch", 0);
+            e.tamper = None;
+            let ok = verify_macs(e, &mut macs, [103; 32]);
+            let opened: Vec<Vec<u64>> = s.iter().map(|r| r.reveal(e)).collect();
+            (ok, opened)
+        });
+        let first = out[0].1.clone();
+        for (ok, opened) in out {
+            match cheat {
+                None => {
+                    assert_eq!(ok, Ok(()));
+                    assert_eq!(opened, first, "every operator sees the same order");
+                    let mut s = opened.clone();
+                    s.sort();
+                    assert_eq!(s, want);
+                    assert_ne!(opened, plain);
+                }
+                Some(_) => assert!(matches!(ok, Err(Abort::Mac) | Err(Abort::Views)), "{cheat:?}: {ok:?}"),
             }
         }
     }

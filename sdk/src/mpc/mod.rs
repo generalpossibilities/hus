@@ -47,5 +47,6 @@ pub mod job;
 pub mod malicious;
 pub mod mcc;
 pub mod rss;
+pub mod shuffle;
 #[cfg(test)]
 mod net_tests;

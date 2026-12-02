@@ -248,6 +248,10 @@ pub enum Tamper {
     /// In round `round` of its gate proof ([`super::dzk`]), `party` sends a
     /// wrong proof share.
     BadProof { party: usize, round: usize },
+    /// In step `step` of a shuffle ([`super::shuffle`]), `party` (one of
+    /// that step's pair) either swaps two records on its side (`swap`), or
+    /// adds 1 to one value it sends.
+    Shuffle { party: usize, step: usize, swap: bool },
 }
 
 impl Engine {
@@ -305,6 +309,13 @@ impl Engine {
         p.net.recv(next)
     }
 
+    /// Send `data` to operator `peer` and receive its message.
+    pub fn talk(&mut self, peer: usize, data: Vec<u8>) -> Vec<u8> {
+        let p = self.party.as_mut().expect("talk needs a networked operator");
+        p.net.send(peer, data);
+        p.net.recv(peer)
+    }
+
     /// Send `data` to the next operator and receive the previous one's.
     pub fn exchange_rev(&mut self, data: Vec<u8>) -> Vec<u8> {
         let p = self.party.as_mut().expect("exchange needs a networked operator");
@@ -327,6 +338,9 @@ impl Engine {
     /// and `label`, separate from the circuit's randomness: for the gate
     /// proofs ([`super::dzk`]).
     pub(crate) fn derive(&self, k: usize, label: &[u8], n: usize) -> Vec<u64> {
+        if let Some(me) = self.me() {
+            assert!(k == me || k == (me + 1) % 3, "operator {me} doesn't hold PRF key {k}");
+        }
         let mut out = Vec::with_capacity(n);
         let mut block = 0u64;
         while out.len() < n {

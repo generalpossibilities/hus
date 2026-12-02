@@ -157,6 +157,44 @@ stage can therefore be iris-only, which is what Worldcoin does with its
 Orb's presentation-attack detection. Lens attacks must then be caught at
 capture time, or fingers compared in full.
 
+## Two-stage screen (in progress, 2026-12-02)
+
+The plan:
+
+1. **Epoch shuffle.** Once per epoch the operators reorder every stored
+   record by a permutation none of them knows. Built, step 2 below.
+2. **Iris screen** of the new person against every shuffled position. Only
+   which anonymous positions are close is revealed, never which registry
+   entries.
+3. **Full comparison** (iris and fingers) for the close positions, then one
+   bit, as now.
+4. **Flagged captures**, where the agent station's liveness and lens checks
+   look odd, get the full finger comparison against everyone.
+5. **Groups:** the registry can be split into groups that are screened in
+   parallel (by cores, later by committees), with results combined in
+   shares.
+
+**Step 1 (built): kept shares need no MACs.** They are only ever second
+operands of products, so the new record's MACs cover them
+(`arith::stored`). About 0.5 MB per enrolled person per operator.
+
+**Step 2 (built): the shuffle** (`sdk/src/mpc/shuffle.rs`):
+
+- Three steps, one per pair of operators. In each, the pair permutes by
+  `πⱼ`, drawn from the key only it holds, and reshares (one element per
+  value from each of the pair). The third operator sends and learns
+  nothing, and each operator sits out one step, so none knows the
+  composite permutation.
+- Values carry MACs under a fresh key through every step. Dropping,
+  duplicating, swapping or altering a record, or applying a different
+  permutation, makes the check fail (12 cheats in simulation, 2 over the
+  network, all caught).
+- Columns are independent, so a large store goes a block at a time with
+  one check at the end.
+- Cost: about 40 bytes per stored value per operator, or about 2.3 MB per
+  4-finger record per operator per epoch. At a million people that is
+  2.3 TB per operator per epoch, or about 23 GB for a group of 10,000.
+
 ## How the rounds came down
 
 | Step | MCC rounds | Whole decision |
