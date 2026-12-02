@@ -183,11 +183,48 @@ join order.
 | epoch 2: a fourth node joins, the key2 operator leaves | committee `[key0, key1, key3]` |
 | jobs with the epoch-1 committee | refused on all three: *isn't the node registry's committee for epoch 2* |
 
-**Next:** the hand-over. After epoch 2 the HUS registry still holds the
-epoch-1 committee, and the registry key's shares and kept shares are with
-the old operators. The outgoing committee must re-share both to the new
-one and rotate the HUS registry's committee (`registry.rotate`, signed by
-the old committee). Until then, enrolment waits.
+## The hand-over between committees (2026-12-02)
+
+`handover` moves the registry key's shares and every kept template share
+from the old committee to the new one, without either secret ever being
+in one place (`hus_sdk::mpc::reshare`). It runs one process per party of
+either committee, in one mesh.
+
+1. **The old operators agree which records to hand over:** those whose
+   kept shares all three hold alike. The rest are converted again from
+   their records later.
+2. **They deal.** Part *j* is held by old operators *j* and *j − 1*; both
+   deal it identically from a seed they share, as three fresh pieces. Each
+   new operator receives two pieces of every part from both holders and
+   checks the copies agree, so one cheating old operator can only make the
+   hand-over abort. The label naming the hand-over travels with the deals.
+3. **The new operators write their key share and kept shares.**
+4. **The old committee signs `registry.rotate`** to the new keys (2 of 3),
+   and operator 0 submits it.
+5. **Every old operator deletes its old key share;** a departing operator
+   also deletes its kept shares. Everyone drops the epoch store, and the
+   new committee reshuffles.
+
+On node1 (`scripts/epoch_run.sh`), with the epoch-2 committee
+`[key0, key1, key3]` after key2 left:
+
+| Party | Role | Result |
+|---|---|---|
+| key0 | old 0 → new 0 | dealt, received 1 record, submitted the rotation |
+| key1 | old 1 → new 1 | dealt, received 1 record |
+| key2 | old 2, leaving | dealt, then deleted its key share and kept shares |
+| key3 | new 2 | received the key share and 1 record's shares |
+
+Then, under the epoch-2 committee (`node_epoch: 2`), a stranger enrolled
+and "returning" (person 80) was **refused**, both converting only the new
+record. So the key decrypts, and the handed-over kept shares of person 80
+match. Each party sent about 0.9–1.4 MB, and the hand-over took about 6 s.
+
+**Found and fixed:** the label naming the hand-over was first derived by
+each party from the registry nonce, which the rotation bumps. A new-only
+operator that read it late tagged its shares differently, and the next job
+converted the record again (correct, but the hand-over's shares went
+unused). The label now travels with the deals.
 
 ## Operators on different machines (2026-12-02)
 

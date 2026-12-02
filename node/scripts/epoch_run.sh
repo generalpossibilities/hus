@@ -8,7 +8,7 @@
 set -euo pipefail
 mkdir -p ~/njd-epoch-demo && cd ~/njd-epoch-demo
 rm -rf chain out recs store-* shares-* committee*.json addresses.json key*.json dkg-*.log enrol-*.log
-SDK=~/.local/share/avm-sdk/current
+SDK=${AVM_SDK:-$HOME/.local/share/avm-sdk/current}
 N="nice -n 15 ./njd-node"
 for i in 0 1 2 3; do ./njd-node keygen key$i.json > /dev/null; done
 
@@ -29,26 +29,41 @@ cut -c1-160 dkg-0.log
 $N seal-store out/pk.bin recs 4 > /dev/null
 
 put() { ./njd-node put store-0 chain/chain.json recs/$1.store | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
-enroll() {  # enroll <label> <commitment> <committee file>
-  for i in 0 1 2; do $N enroll $3 $(idx $i $3) key$i.json out/share-$(idx $i).bin chain/chain.json store-$i shares-$i $2 4 --audit=0 \
-    > enrol-$1-$i.log 2>&1 & done; wait
-  echo "== $1"; for i in 0 1 2; do echo "   key$i: $(cut -c1-230 enrol-$1-$i.log)"; done
+enroll() {  # enroll <label> <commitment> <committee file> <share dir> <key numbers…>
+  local label=$1 c=$2 cf=$3 sd=$4; shift 4
+  for i in "$@"; do $N enroll $cf $(idx $i $cf) key$i.json $sd/share-$(idx $i $cf).bin chain/chain.json store-$i shares-$i $c 4 --audit=0 \
+    > enrol-$label-$i.log 2>&1 & done; wait
+  echo "== $label"; for i in "$@"; do echo "   key$i: $(cut -c1-230 enrol-$label-$i.log)"; done
 }
 declare -A C
 for n in stored returning stranger other; do C[$n]=$(put $n); done
-enroll stored ${C[stored]} committee.json
-enroll returning ${C[returning]} committee.json
+enroll stored ${C[stored]} committee.json out 0 1 2
+enroll returning ${C[returning]} committee.json out 0 1 2
 
 echo "== a committee.json in another order is refused"
 python3 -c "
 import json; c=json.load(open('committee.json')); m=c['members']; m[0],m[1]=m[1],m[0]
 for i,x in enumerate(m): x['index']=i
 json.dump(c,open('committee-swapped.json','w'))"
-enroll swapped ${C[stranger]} committee-swapped.json
+enroll swapped ${C[stranger]} committee-swapped.json out 0 1 2
 
 echo "== epoch 2: key3 joins, the operator holding key2 leaves"
 python3 nodes_setup.py next-epoch --chain chain/chain.json --join key3.json --leave 2
 ./njd-node committee-from chain/chain.json addresses.json epoch-demo committee-2.json
 python3 -c "import json;print('   epoch 2 committee:', [ [json.load(open(f'key{i}.json'))['public'] for i in range(4)].index(m['key']) for m in json.load(open('committee-2.json'))['members']], '(key numbers)')"
 echo "== the old committee is refused: the node registry has moved on"
-enroll stale ${C[stranger]} committee.json
+enroll stale ${C[stranger]} committee.json out 0 1 2
+
+echo "== hand-over: the epoch-1 committee re-shares the key and the kept shares to epoch 2's, and rotates the HUS registry"
+in_c() { python3 -c "import json;k=json.load(open('key$1.json'))['public'];print(int(k in [m['key'] for m in json.load(open('$2'))['members']]))"; }
+for i in 0 1 2 3; do
+  old=-; [ "$(in_c $i committee.json)" = 1 ] && old=out/share-$(idx $i).bin
+  $N handover committee.json committee-2.json key$i.json $old chain/chain.json store-$i shares-$i epoch-$i new-share-$i.bin 4 \
+    > handover-$i.log 2>&1 &
+done; wait
+for i in 0 1 2 3; do echo "   key$i: $(cut -c1-230 handover-$i.log)"; done
+mkdir -p out2; cp out/pk.bin out2/
+for i in 0 1 3; do mv new-share-$i.bin out2/share-$(idx $i committee-2.json).bin; done
+echo "   key2 (left): share file $(ls out/share-$(idx 2).bin 2>/dev/null || echo deleted), kept shares $(ls shares-2 2>/dev/null | wc -l)"
+enroll after-stranger ${C[stranger]} committee-2.json out2 0 1 3
+enroll after-returning ${C[returning]} committee-2.json out2 0 1 3

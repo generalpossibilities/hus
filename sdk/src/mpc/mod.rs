@@ -46,6 +46,7 @@ pub mod iris;
 pub mod job;
 pub mod malicious;
 pub mod mcc;
+pub mod reshare;
 pub mod rss;
 pub mod shuffle;
 #[cfg(test)]

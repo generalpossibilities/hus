@@ -11,7 +11,7 @@
 #   loss:   every operator loses an enrolled record; enrolment stops.
 set -euo pipefail
 cd ~/njd-enrol-demo
-SDK=~/.local/share/avm-sdk/current
+SDK=${AVM_SDK:-$HOME/.local/share/avm-sdk/current}
 N="nice -n 15 ./njd-node"
 cp ~/njd-node-demo/key0.json ~/njd-node-demo/key1.json . 2>/dev/null || true
 [ -f key2.json ] || ./njd-node keygen key2.json > /dev/null

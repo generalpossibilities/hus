@@ -22,6 +22,10 @@ for name, prog in [('CARGO', 'cargo'), ('RUSTC', 'rustc')]:
     env[name] = subprocess.check_output(['rustup', 'which', '--toolchain', '1.99.1', prog], text=True).strip()
 wallet_src = root / 'wallet'
 shutil.copytree(sdk / 'examples/wallet', wallet_src, ignore=shutil.ignore_patterns('target'))
+# The example finds the SDK crate by a path relative to the SDK's own tree:
+# point the copy at the SDK being tested.
+wt = wallet_src / 'Cargo.toml'
+wt.write_text(wt.read_text().replace('"../../crates/', '"' + str(sdk / 'crates') + '/'))
 build = str(sdk / 'bin/avm-contract-build')
 with (root / 'build.log').open('w') as log:
     for manifest in [contract / 'Cargo.toml', wallet_src / 'Cargo.toml']:

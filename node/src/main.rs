@@ -8,6 +8,7 @@
 //! njd-node match     <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
 //! njd-node seal-store <pk.bin> <out dir> [fingers]                    → enrolment records: identity ‖ record
 //! njd-node seal-station <pk.bin> <chain.json> <out dir> [fingers]   → records from the station pipeline (synthetic sessions)
+//! njd-node handover  <old committee> <new committee> <key> <old share|-> <chain> <store> <shares> <epoch> <new share> [fingers]
 //! njd-node committee-from <chain.json> <addresses.json> <job> <out> → committee.json from the node registry's committee
 //! njd-node chain-serve <stand chain.json> [addr]                    → the chain RPC other machines' operators use
 //! njd-node serve     <store dir> <chain.json> [addr]                 → the stations' upload endpoint
@@ -61,6 +62,7 @@ use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, epoc
 use hus_sdk::mpc::arith::{Arith, Macs};
 use hus_sdk::mpc::malicious::verify_macs;
 use hus_sdk::mpc::rss::{Engine, Net};
+use hus_sdk::mpc::reshare::{collect, deal};
 use hus_sdk::mpc::shuffle::shuffle_block;
 use hus_sdk::screening::{audit_due, CaptureReport, REPORT_BYTES};
 use rand::RngCore;
@@ -394,6 +396,212 @@ fn run(args: &[String]) -> Res<Value> {
                     "record_bytes": sealed.record.len(), "seconds": t.elapsed().as_secs_f64()}));
             }
             Ok(json!({"sealed": report}))
+        }
+        Some("handover") => {
+            // Hand the registry key and the kept shares from the old committee
+            // to the new one (hus_sdk::mpc::reshare), rotate the HUS
+            // registry's committee, and delete what the old operators no
+            // longer need. One process per party of either committee.
+            let usage = "handover <old committee.json> <new committee.json> <key.json> <old share.bin | -> <chain.json> \
+                         <store dir> <share dir> <epoch dir> <new share.bin> [fingers]";
+            if args.len() < 10 {
+                return Err(usage.into());
+            }
+            let (old, new) = (committee(&args[1])?, committee(&args[2])?);
+            let key = signing_key(&args[3])?;
+            let ch = chain::Chain::open(&args[5])?;
+            let registry = chain::address_bytes(&ch.registry)?;
+            let shares = store::Shares::open(Path::new(&args[7]))?;
+            let lay = layout(args.get(10))?;
+            let lanes = ring_values(&lay);
+            let t = Instant::now();
+            let mine = key.verifying_key().to_bytes();
+            let pos = |c: &Committee| c.members.iter().position(|m| m.key.to_bytes() == mine);
+            let (old_i, new_k) = (pos(&old), pos(&new));
+            if old_i.is_none() && new_k.is_none() {
+                return Err("this key is in neither committee".into());
+            }
+            // The old committee must still be the HUS registry's.
+            let (_, hus) = ch.hus_committee()?;
+            if hus != old.members.iter().map(|m| m.key.to_bytes()).collect::<Vec<_>>() {
+                return Err("the old committee isn't the HUS registry's committee".into());
+            }
+            // Everyone in one mesh: old members, then new members not in it.
+            let mut union: Vec<net::Member> = old.members.clone();
+            for m in &new.members {
+                if !union.iter().any(|u| u.key == m.key) {
+                    union.push(m.clone());
+                }
+            }
+            for (i, m) in union.iter_mut().enumerate() {
+                m.index = i;
+            }
+            let at = |m: &net::Member| union.iter().position(|u| u.key == m.key).unwrap();
+            let old_u: Vec<usize> = old.members.iter().map(at).collect();
+            let new_u: Vec<usize> = new.members.iter().map(at).collect();
+            let me_u = union.iter().position(|u| u.key.to_bytes() == mine).unwrap();
+            let job = format!("handover/{}/{}", old.job, new.job);
+            let mut net = net::connect(&job, me_u, &union, &key, Duration::from_secs(120)).map_err(die)?;
+            let view = ch.registry_view()?;
+            let mut label = Sha256::new();
+            label.update(b"NJD-HUS-HANDOVER-v1");
+            label.update(job.as_bytes());
+            label.update(view.nonce.to_le_bytes());
+            let label: [u8; 32] = label.finalize().into();
+            let u16s = |b: &[u8]| -> Vec<u16> { b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect() };
+            let bytes = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+            let mut sent = 0usize;
+
+            // Old operators: deal.
+            let mut local: Option<Vec<u8>> = None; // what this party, if also new, deals to itself
+            let mut handed: Vec<[u8; 32]> = Vec::new();
+            if let Some(i) = old_i {
+                let sk = share_from(i, &fs::read(&args[4]).map_err(die)?)?;
+                // Records whose kept shares all three old operators hold alike.
+                let enrolled: Vec<[u8; 32]> = view.active.iter().map(|a| a.2).collect();
+                let tags: Vec<u8> = enrolled.iter().flat_map(|rc| shares.tag(rc, i, lanes)).collect();
+                for (k, &u) in old_u.iter().enumerate() {
+                    if k != i {
+                        net.send(u, tags.clone());
+                    }
+                }
+                let mut agree = vec![true; enrolled.len()];
+                for (k, &u) in old_u.iter().enumerate() {
+                    if k != i {
+                        let theirs = net.recv(u);
+                        for (r, a) in agree.iter_mut().enumerate() {
+                            *a &= theirs.get(32 * r..32 * r + 32) == Some(&tags[32 * r..32 * r + 32]) && tags[32 * r..32 * r + 32] != [0; 32];
+                        }
+                    }
+                }
+                handed = enrolled.iter().zip(&agree).filter(|(_, a)| **a).map(|(rc, _)| *rc).collect();
+                // Seeds: part i's holders are old i and old i − 1.
+                let mut own = [0u8; 32];
+                rand::rngs::OsRng.fill_bytes(&mut own);
+                net.send(old_u[(i + 2) % 3], own.to_vec());
+                let next: [u8; 32] = net.recv(old_u[(i + 1) % 3]).try_into().map_err(|_| "bad seed")?;
+                // This operator's two parts of every value: the key, then each record.
+                let kept: Vec<hus_sdk::mpc::arith::Arith> =
+                    handed.iter().map(|rc| shares.load(rc, i, lanes).ok_or("share file vanished")).collect::<Result<_, _>>()?;
+                let part = |j: usize| -> Vec<u16> {
+                    let mut v = sk.s.parts[j].clone();
+                    for a in &kept {
+                        v.extend(a.parts[j].iter().map(|&x| x as u16));
+                    }
+                    v
+                };
+                let deals = [(i, deal(&part(i), &own, &label)), ((i + 1) % 3, deal(&part((i + 1) % 3), &next, &label))];
+                // The label goes with the deals: new operators must not derive it
+                // themselves from chain state the rotation is about to change.
+                let header = json!({"records": handed.iter().map(hex::encode).collect::<Vec<_>>(), "key": sk.s.len(),
+                    "label": hex::encode(label)}).to_string();
+                for (k, &u) in new_u.iter().enumerate() {
+                    // To new k: for each part this operator deals, pieces k and k + 1.
+                    let mut msg = (header.len() as u32).to_le_bytes().to_vec();
+                    msg.extend(header.as_bytes());
+                    for (_, d) in deals.iter() {
+                        msg.extend(bytes(&d[k]));
+                        msg.extend(bytes(&d[(k + 1) % 3]));
+                    }
+                    if u == me_u {
+                        local = Some(msg);
+                    } else {
+                        sent += msg.len();
+                        net.send(u, msg);
+                    }
+                }
+            }
+
+            // New operators: check and collect.
+            let mut result = json!({"key": hex::encode(&mine[..8]), "old_index": old_i, "new_index": new_k});
+            if let Some(k) = new_k {
+                let mut header: Option<Value> = None;
+                // pieces[j] from each of part j's two holders.
+                let mut pieces: [Vec<[Vec<u16>; 2]>; 3] = Default::default();
+                for (i, &u) in old_u.iter().enumerate() {
+                    let msg = if u == me_u { local.take().ok_or("no local deal")? } else { net.recv(u) };
+                    let hl = u32::from_le_bytes(msg.get(..4).ok_or("short deal")?.try_into().unwrap()) as usize;
+                    let h: Value = serde_json::from_slice(msg.get(4..4 + hl).ok_or("short deal")?).map_err(die)?;
+                    if header.as_ref().is_some_and(|x| *x != h) {
+                        return Err(format!("old operator {i} names other records"));
+                    }
+                    let body = u16s(&msg[4 + hl..]);
+                    let n = body.len() / 4;
+                    for (q, j) in [i, (i + 1) % 3].into_iter().enumerate() {
+                        pieces[j].push([body[(2 * q) * n..(2 * q + 1) * n].to_vec(), body[(2 * q + 1) * n..(2 * q + 2) * n].to_vec()]);
+                    }
+                    header = Some(h);
+                }
+                for (j, p) in pieces.iter().enumerate() {
+                    if p.len() != 2 || p[0] != p[1] {
+                        return Ok(json!({"outcome": "aborted: an old operator dealt a different share", "part": j}));
+                    }
+                }
+                let z = collect(&core::array::from_fn(|j| pieces[j][0].clone()));
+                let h = header.ok_or("no deals")?;
+                let key_len = h["key"].as_u64().ok_or("header")? as usize;
+                let records: Vec<[u8; 32]> = h["records"].as_array().ok_or("header")?.iter().map(hex32).collect::<Res<_>>()?;
+                let mut sk_parts: [Vec<u16>; 3] = Default::default();
+                sk_parts[k] = z[0][..key_len].to_vec();
+                sk_parts[(k + 1) % 3] = z[1][..key_len].to_vec();
+                write_secret(Path::new(&args[9]), &share_bytes(k, &SharedSecret { s: ArithShares { parts: sk_parts } }))?;
+                let dealt_label = hex32(&h["label"])?;
+                let tag = |rc: &[u8; 32]| -> [u8; 32] { Sha256::digest([b"NJD-HUS-SHARES-v1".as_slice(), &dealt_label, rc].concat()).into() };
+                for (r, rc) in records.iter().enumerate() {
+                    let at = key_len + r * lanes;
+                    let mut a = hus_sdk::mpc::arith::Arith::zero(lanes);
+                    a.parts[k] = z[0][at..at + lanes].iter().map(|&x| x as u64).collect();
+                    a.parts[(k + 1) % 3] = z[1][at..at + lanes].iter().map(|&x| x as u64).collect();
+                    shares.save(rc, k, &tag(rc), &a)?;
+                }
+                result["records_received"] = json!(records.len());
+            }
+
+            // The old committee rotates the HUS registry's committee.
+            if let Some(i) = old_i {
+                let keys: Vec<[u8; 32]> = new.members.iter().map(|m| m.key.to_bytes()).collect();
+                let t_new = 2u8;
+                let msg = hus_registry_core::rotate_message(&registry, view.nonce, t_new, &keys);
+                let sig = ed25519_dalek::Signer::sign(&key, &msg).to_bytes().to_vec();
+                for (k, &u) in old_u.iter().enumerate() {
+                    if k != i {
+                        net.send(u, sig.clone());
+                    }
+                }
+                let mut sigs: Vec<(usize, Vec<u8>)> = vec![(i, sig)];
+                for (k, &u) in old_u.iter().enumerate() {
+                    if k != i {
+                        sigs.push((k, net.recv(u)));
+                    }
+                }
+                sigs.sort();
+                if i == 0 {
+                    let mut body = vec![t_new, keys.len() as u8];
+                    keys.iter().for_each(|k| body.extend(k));
+                    body.push(2);
+                    for (k, s) in sigs.iter().take(2) {
+                        body.push(*k as u8);
+                        body.extend(s);
+                    }
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                    let r = ch.call(&ch.registry, "registry.rotate", &body, now)?;
+                    result["rotated"] = json!(r.get("status").cloned().unwrap_or_default());
+                }
+                result["records_handed"] = json!(handed.len());
+                // Every old operator deletes its old key share: continuing ones
+                // hold the new one (written above), and old shares must not
+                // outlive the hand-over.
+                let _ = fs::remove_file(&args[4]);
+                if new_k.is_none() {
+                    // Leaving: nothing of the registry's may stay here.
+                    let _ = fs::remove_dir_all(&args[7]);
+                    result["deleted"] = json!(true);
+                }
+            }
+            let _ = fs::remove_dir_all(&args[8]); // the new committee reshuffles
+            result["bytes_sent"] = json!(sent);
+            result["seconds"] = json!(t.elapsed().as_secs_f64());
+            Ok(result)
         }
         Some("committee-from") => {
             // committee.json from the node registry's drawn committee, in its
@@ -859,7 +1067,7 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | committee-from | chain-serve | serve | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | committee-from | handover | chain-serve | serve | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
     }
 }
 

@@ -81,7 +81,7 @@ struct Link {
 #[derive(Default)]
 struct InboxState {
     queues: HashMap<(usize, u16), VecDeque<Vec<u8>>>,
-    closed: [bool; 3],
+    closed: std::collections::HashSet<usize>,
 }
 
 #[derive(Default)]
@@ -137,7 +137,7 @@ impl Net for TcpNet {
                 self.recvd += m.len() as u64 + 22;
                 return m;
             }
-            if st.closed[from] {
+            if st.closed.contains(&from) {
                 panic!("link to operator {from} closed or tampered with");
             }
             st = self.inbox.ready.wait(st).unwrap();
@@ -220,7 +220,7 @@ fn link(stream: TcpStream, peer: usize, seal: ChaCha20Poly1305, open: ChaCha20Po
                     inbox.ready.notify_all();
                 }
                 _ => {
-                    st.closed[peer] = true;
+                    st.closed.insert(peer);
                     inbox.ready.notify_all();
                     return;
                 }
