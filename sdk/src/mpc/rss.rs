@@ -179,7 +179,7 @@ impl Bits {
 
 /// Messages between the three operators. Implementations must not block on
 /// `send` (queue it): every party sends before it receives.
-pub trait Net {
+pub trait Net: Send {
     fn send(&mut self, to: usize, data: Vec<u8>);
     fn recv(&mut self, from: usize) -> Vec<u8>;
 }
@@ -280,6 +280,29 @@ impl Engine {
     /// `next` key `me + 1`: party `me` holds those two, shared with its
     /// neighbours (in a deployment each pair agrees on its key at setup; for
     /// tests, [`Engine::keys_for`] gives the same keys as a simulation).
+    /// A sub-engine for concurrent group `g` of one job (for example one
+    /// slice of the stage-1 screen, [`super::job::screen_epoch`]): PRF keys
+    /// derived from this engine's and `g` (operators sharing a key derive
+    /// the same one), fresh counters and log. An operator's fork needs its
+    /// own message channel to the same two operators (`net`), so groups'
+    /// messages never mix.
+    pub fn fork(&self, g: u64, net: Option<alloc::boxed::Box<dyn Net>>) -> Engine {
+        let mut e = Engine::new([0; 32]);
+        for k in 0..3 {
+            e.keys[k] = if self.keys[k] == [0; 32] {
+                [0; 32]
+            } else {
+                let mut h = Sha256::new();
+                h.update(b"HUS-MPC-FORK");
+                h.update(self.keys[k]);
+                h.update(g.to_le_bytes());
+                h.finalize().into()
+            };
+        }
+        e.party = self.party.as_ref().map(|p| Party { me: p.me, net: net.expect("an operator's fork needs its own channel") });
+        e
+    }
+
     pub fn party(me: usize, own: [u8; 32], next: [u8; 32], net: alloc::boxed::Box<dyn Net>) -> Self {
         let mut e = Engine::new([0; 32]);
         e.keys = [[0; 32]; 3];

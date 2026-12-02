@@ -151,6 +151,45 @@ fn position_key(k: usize) -> [u8; 32] {
     c
 }
 
+/// A position's iris values only, stored apart so stage 1 reads about
+/// 32 KB per position instead of the whole template.
+fn iris_key(k: usize) -> [u8; 32] {
+    let mut c = position_key(k);
+    c[16..20].copy_from_slice(b"iris");
+    c
+}
+
+/// An epoch's positions read on demand, for
+/// `hus_sdk::mpc::job::screen_epoch`. A missing or foreign file stops the
+/// node (the operators checked they hold the same epoch before the job).
+pub struct EpochSource {
+    shares: Shares,
+    tag: [u8; 32],
+    count: usize,
+    me: usize,
+    lanes: usize,
+    iris_lanes: usize,
+}
+
+impl EpochSource {
+    fn read(&self, key: &[u8; 32], lanes: usize, what: &str, k: usize) -> hus_sdk::mpc::arith::Arith {
+        assert_eq!(self.shares.tag(key, self.me, lanes), self.tag, "epoch {what} of position {k} is missing or from another epoch");
+        self.shares.load(key, self.me, lanes).unwrap_or_else(|| panic!("epoch {what} of position {k} is unreadable"))
+    }
+}
+
+impl hus_sdk::mpc::job::PositionSource for EpochSource {
+    fn len(&self) -> usize {
+        self.count
+    }
+    fn iris(&self, k: usize, _: &hus_sdk::mpc::job::Layout) -> hus_sdk::mpc::arith::Arith {
+        self.read(&iris_key(k), self.iris_lanes, "irises", k)
+    }
+    fn full(&self, k: usize, _: &hus_sdk::mpc::job::Layout) -> hus_sdk::mpc::arith::Arith {
+        self.read(&position_key(k), self.lanes, "template", k)
+    }
+}
+
 impl Epoch {
     /// The epoch in `dir`, if there is a readable one.
     pub fn open(dir: &Path) -> Option<Epoch> {
@@ -161,29 +200,35 @@ impl Epoch {
         Some(Epoch { dir: dir.to_path_buf(), tag, members })
     }
 
-    /// The shuffled positions, all of this epoch.
-    pub fn load(&self, me: usize, lanes: usize) -> Res<Vec<hus_sdk::mpc::arith::Arith>> {
-        let sh = Shares::open(&self.dir)?;
-        (0..self.members.len())
-            .map(|k| {
-                let key = position_key(k);
-                if sh.tag(&key, me, lanes) != self.tag {
-                    return Err(format!("epoch position {k} is missing or from another epoch"));
-                }
-                sh.load(&key, me, lanes).ok_or_else(|| format!("epoch position {k} unreadable"))
-            })
-            .collect()
+    /// The positions, read on demand; checks the first and last are there.
+    pub fn source(&self, me: usize, lanes: usize, iris_lanes: usize) -> Res<EpochSource> {
+        let shares = Shares::open(&self.dir)?;
+        let n = self.members.len();
+        for k in [0, n.saturating_sub(1)] {
+            if n > 0 && (shares.tag(&iris_key(k), me, iris_lanes) != self.tag || shares.tag(&position_key(k), me, lanes) != self.tag) {
+                return Err(format!("epoch position {k} is missing or from another epoch"));
+            }
+        }
+        Ok(EpochSource { shares, tag: self.tag, count: n, me, lanes, iris_lanes })
     }
 
     /// Write a new epoch into `dir`, replacing the old one only once the
     /// new one is complete.
-    pub fn write(dir: &Path, me: usize, tag: &[u8; 32], members: &[[u8; 32]], positions: &[hus_sdk::mpc::arith::Arith]) -> Res<()> {
+    pub fn write(
+        dir: &Path,
+        me: usize,
+        tag: &[u8; 32],
+        members: &[[u8; 32]],
+        positions: &[hus_sdk::mpc::arith::Arith],
+        iris_lanes: usize,
+    ) -> Res<()> {
         let new = dir.with_extension("new");
         let old = dir.with_extension("old");
         let _ = fs::remove_dir_all(&new);
         let sh = Shares::open(&new)?;
         for (k, a) in positions.iter().enumerate() {
             sh.save(&position_key(k), me, tag, a)?;
+            sh.save(&iris_key(k), me, tag, &a.slice(0, iris_lanes))?;
         }
         let mut sorted = members.to_vec();
         sorted.sort();

@@ -23,7 +23,7 @@ njd-node seal-store <pk.bin> <out> [fingers]                 enrolment records: 
 njd-node put <store dir> <chain.json> <record>               file a record (an upload); prints its commitment
 njd-node audit <store dir> <chain.json>                      is every enrolled record held and intact?
 njd-node reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]
-njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers] [--epoch=<dir>] [--full]
+njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers] [--epoch=<dir>] [--full] [--groups=N]
 ```
 
 `committee.json` lists the three members:
@@ -151,6 +151,43 @@ irises and 4 fingers; records are 8,684 bytes.
 The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
+
+## Stage 1 in concurrent groups (2026-12-02)
+
+`enroll --groups=N` splits stage 1's positions into N contiguous groups,
+each screened on its own forked engine
+(`hus_sdk::mpc::rss::Engine::fork`) and its own channel of the operators'
+links (`src/net.rs`). The operators use the smallest N any of them asked
+for.
+
+- **Why concurrent sessions, not threads in one engine.** Stage 1 goes a
+  batch of 64 positions at a time, about 15 round trips each. Between
+  servers 50 ms apart, a million positions in one sequence would wait over
+  3 hours on round trips alone. Groups overlap their round trips as well
+  as their CPU.
+- **Privacy.** The shuffle is global, so a group is a slice of anonymous
+  positions. Each group opens only its own close positions, no more than
+  the screen as a whole reveals. Each group checks its own MACs (under the
+  job's key, which stays secret) and proves its own gates.
+- **Channels.** Frames carry a 2-byte channel number, and a reader thread
+  per link sorts them into per-channel inboxes. When the main channel
+  closes it flushes every writer, without waiting for other channels.
+- **Streaming.** The epoch store keeps each position's iris shares in
+  their own file (about 32 KB). Stage 1 reads only those, a batch at a
+  time per group; full templates are read only for close positions.
+
+Measured on node1 (the SDK measurement, all three operators simulated in
+one process, 320 positions):
+
+| Groups | Whole job |
+|---|---|
+| 1 | 9.2 s |
+| 2 | 4.6 s |
+| 4 | 4.2 s |
+
+About 2–3 s of every job is fixed (the new record, stage 2), and node1's
+miners keep part of its 6 cores busy. The node1 demo with `--groups=3`
+gave the same outcomes and drills as above.
 
 ## The two-stage screen (2026-12-02)
 
@@ -379,8 +416,9 @@ gates of each phase.
   account's owner. Today it's the local stand only.
 - **Matching that scales:** each enrolment costs about 0.5 MB and about
   1 s of proof CPU per enrolled person per operator. Next:
-  - groups screened in parallel (by cores, then by committees), with
-    their results combined in shares;
+  - groups on separate committees, each holding a slice of the registry
+    (then a group *is* a known subset, so results must be combined in
+    shares before opening);
   - the agent station's flag for `--full`, and revocation inside an
     epoch;
   - faster proofs: the first round from the bit log, and threads;

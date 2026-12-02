@@ -228,6 +228,13 @@ impl Macs {
         Macs { alpha: Arith { lanes: 1, parts: e.random_ring(1) }, wires: Vec::new() }
     }
 
+    /// The same key with no recorded products: for a concurrent group of
+    /// the same job, which checks its own products ([`super::malicious::check_macs`]
+    /// keeps `α` secret, so the key stays usable by all).
+    pub fn sibling(&self) -> Macs {
+        Macs { alpha: self.alpha.clone(), wires: Vec::new() }
+    }
+
     pub(crate) fn alpha(&self) -> &Arith {
         &self.alpha
     }

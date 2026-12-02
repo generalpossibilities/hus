@@ -215,6 +215,14 @@ operands of products, so the new record's MACs cover them
   caught in the recent pool; lenses pass the two-stage screen and are
   caught by the full one. The same held on node1 (`node/README.md`).
 
+**Step 4 (built): concurrent groups.** Stage 1's positions are split
+across forked engines (`Engine::fork`: per-group PRF keys, logs, proofs
+and coins; the job's MAC key is shared and stays secret), each on its own
+channel. Groups overlap both CPU and round trips, the latter being what
+would dominate between servers. Since the shuffle is global, groups are
+slices of anonymous positions and open their own close positions. On
+node1, 320 positions took 9.2 s with 1 group and 4.6 s with 2.
+
 ## How the rounds came down
 
 | Step | MCC rounds | Whole decision |

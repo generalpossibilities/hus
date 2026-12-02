@@ -380,6 +380,73 @@ fn sub_coin(coin: &[u8; 32], what: &[u8]) -> [u8; 32] {
     Sha256::digest([b"HUS-JOB-COIN/".as_slice(), what, coin].concat()).into()
 }
 
+/// Where an epoch's shuffled positions come from: memory, or files read on
+/// demand (a node's epoch store), so stage 1 never holds more than a batch
+/// of irises per group.
+pub trait PositionSource: Sync {
+    fn len(&self) -> usize;
+    /// Position `k`'s iris values only: the first `4 · iris bits` of
+    /// [`ring_values`].
+    fn iris(&self, k: usize, layout: &Layout) -> Arith;
+    /// Position `k`'s whole template, for stage 2.
+    fn full(&self, k: usize, layout: &Layout) -> Arith;
+}
+
+impl PositionSource for Vec<Arith> {
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+    fn iris(&self, k: usize, layout: &Layout) -> Arith {
+        self[k].slice(0, 4 * layout.iris_bits())
+    }
+    fn full(&self, k: usize, _: &Layout) -> Arith {
+        self[k].clone()
+    }
+}
+
+/// The irises of a template's ring values (whole, or iris values only).
+fn iris_parts(layout: &Layout, flat: &Auth) -> Vec<RingIris> {
+    let ib = layout.iris_bits();
+    (0..2)
+        .map(|eye| RingIris {
+            rows: layout.iris_rows,
+            row_bits: layout.iris_row_bits,
+            masked: flat.slice(2 * eye * ib, ib),
+            mask: flat.slice((2 * eye + 1) * ib, ib),
+        })
+        .collect()
+}
+
+/// One group of stage 1: positions `range` of `source`, a batch at a time,
+/// on its own engine; check its MACs (keeping `α`) and gates, then open its
+/// close bits. Returns the close positions.
+#[allow(clippy::too_many_arguments)]
+fn stage1_group(
+    e: &mut Engine,
+    mut macs: Macs,
+    layout: &Layout,
+    ni: &[RingIris],
+    source: &dyn PositionSource,
+    range: core::ops::Range<usize>,
+    coin: [u8; 32],
+) -> Result<Vec<usize>, Abort> {
+    e.log = Some(Vec::new());
+    let mut bits = Vec::new();
+    let mut at = range.start;
+    while at < range.end {
+        let end = (at + STAGE1_CHUNK).min(range.end);
+        let batch: Vec<Arith> = (at..end).map(|k| source.iris(k, layout)).collect();
+        bits.push(iris_screen(e, &mut macs, layout, ni, &batch));
+        at = end;
+    }
+    let bits = Bits::concat(&bits.iter().collect::<Vec<_>>());
+    check_macs(e, &mut macs, sub_coin(&coin, b"stage1-macs"))?;
+    super::dzk::verify_gates(e, sub_coin(&coin, b"stage1-gates"))?;
+    let opened = super::dzk::open_checked(e, &bits)?;
+    e.log = None;
+    Ok(range.zip(opened).filter(|(_, c)| *c).map(|(k, _)| k).collect())
+}
+
 /// Stage 1: one shared bit per shuffled position, "some eye pairing is
 /// close at some shift" ([`STAGE1_NUM`]/[`STAGE1_DEN`]). The counts are dot
 /// products on the ring (stored irises as second operands, no MACs
@@ -388,7 +455,7 @@ fn iris_screen(e: &mut Engine, macs: &mut Macs, layout: &Layout, ni: &[RingIris]
     let mut out = Vec::new();
     for chunk in shuffled.chunks(STAGE1_CHUNK) {
         let flats: Vec<Auth> = chunk.iter().map(stored).collect();
-        let parts: Vec<Vec<RingIris>> = flats.iter().map(|f| ring_parts(layout, f).0).collect();
+        let parts: Vec<Vec<RingIris>> = flats.iter().map(|f| iris_parts(layout, f)).collect();
         let mut pairs = Vec::with_capacity(4 * chunk.len());
         for si in &parts {
             for i in 0..2 {
@@ -436,7 +503,18 @@ pub fn screen(
     threshold: u32,
     coin: [u8; 32],
 ) -> Result<Screening, Abort> {
-    screen_epoch(e, sk, cipher, layout, new, &[], candidates, threshold, coin)
+    screen_epoch(e, sk, cipher, layout, new, None, candidates, threshold, coin)
+}
+
+/// The epoch's shuffled store for [`screen_epoch`], and the engines that
+/// screen it concurrently: one per group, from [`Engine::fork`] (an
+/// operator's each with its own channel). Positions are split into
+/// contiguous groups; each group reveals only its own close positions,
+/// which are anonymous like all positions, so no group learns more than
+/// the screen as a whole.
+pub struct Stage1<'a> {
+    pub source: &'a dyn PositionSource,
+    pub groups: &'a mut [Engine],
 }
 
 /// The two-stage screen:
@@ -462,7 +540,7 @@ pub fn screen_epoch(
     cipher: &LowMc,
     layout: &Layout,
     new: &Record,
-    shuffled: &[Arith],
+    stage1: Option<Stage1>,
     recent: &[Candidate],
     threshold: u32,
     coin: [u8; 32],
@@ -490,19 +568,50 @@ pub fn screen_epoch(
     phase(e, "new record");
     let (ni, nf) = ring_parts(layout, &new_flat);
 
-    // Stage 1 over the shuffled store.
+    // Stage 1 over the shuffled store, in concurrent groups.
     let mut close = Vec::new();
-    if !shuffled.is_empty() {
-        let bits = iris_screen(e, &mut macs, layout, &ni, shuffled);
+    let mut loaded: Vec<Arith> = Vec::new();
+    let (mut g_gates, mut g_rounds, mut g_sent) = (0u64, 0u64, 0u64);
+    if let Some(st) = stage1 {
+        let n = st.source.len();
+        let g = st.groups.len().clamp(1, n.max(1));
+        let per = n.div_ceil(g);
+        let ni_ref = &ni;
+        let results: Vec<Result<Vec<usize>, Abort>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = st.groups[..g]
+                .iter_mut()
+                .enumerate()
+                .map(|(i, ge)| {
+                    let (lo, hi) = ((i * per).min(n), ((i + 1) * per).min(n));
+                    let m = macs.sibling();
+                    let src = st.source;
+                    let gc = sub_coin(&coin, &(i as u64).to_le_bytes());
+                    scope.spawn(move || {
+                        let before = (ge.and_gates, ge.rounds, ge.sent_bits);
+                        let r = stage1_group(ge, m, layout, ni_ref, src, lo..hi, gc);
+                        (r, (ge.and_gates - before.0, ge.rounds - before.1, ge.sent_bits - before.2))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    let (r, (a, b, c)) = h.join().expect("a stage-1 group panicked");
+                    g_gates += a;
+                    g_rounds = g_rounds.max(b);
+                    g_sent += c;
+                    r
+                })
+                .collect()
+        });
+        for r in results {
+            close.extend(r?);
+        }
+        close.sort_unstable();
+        loaded = close.iter().map(|&k| st.source.full(k, layout)).collect();
         phase(e, "stage 1");
-        check_macs(e, &mut macs, sub_coin(&coin, b"stage1-macs"))?;
-        super::dzk::verify_gates(e, sub_coin(&coin, b"stage1-gates"))?;
-        let opened = super::dzk::open_checked(e, &bits)?;
-        e.log = Some(Vec::new());
-        close = (0..shuffled.len()).filter(|&k| opened[k]).collect();
-        phase(e, "stage 1 open");
     }
-    let mut all: Vec<Candidate> = close.iter().map(|&k| Candidate::Shares(&shuffled[k])).collect();
+    let mut all: Vec<Candidate> = loaded.iter().map(Candidate::Shares).collect();
     all.extend_from_slice(recent);
     let candidates = &all[..];
 
@@ -568,7 +677,11 @@ pub fn screen_epoch(
         new_shares: new_flat.v,
         converted,
         close,
-        cost: JobCost { and_gates: e.and_gates - g0, rounds: e.rounds - r0, sent_bits: e.sent_bits - s0 },
+        cost: JobCost {
+            and_gates: e.and_gates - g0 + g_gates,
+            rounds: e.rounds - r0 + g_rounds,
+            sent_bits: e.sent_bits - s0 + g_sent,
+        },
     })
 }
 
@@ -666,8 +779,9 @@ mod tests {
         let mut prev: Option<(u64, u64, f64)> = None;
         for n in [64usize, 320] {
             let store = vec![one.clone(); n];
+            let mut groups = vec![e.fork(0, None)];
             let t0 = std::time::Instant::now();
-            let s = screen_epoch(&mut e, &sk, &cipher, &layout, &probe, &store, &[], t, [117; 32]).unwrap();
+            let s = screen_epoch(&mut e, &sk, &cipher, &layout, &probe, Some(Stage1 { source: &store, groups: &mut groups }), &[], t, [117; 32]).unwrap();
             let secs = t0.elapsed().as_secs_f64();
             assert!(!s.duplicate && s.close.is_empty());
             if let Some((b, g, t)) = prev {
@@ -680,6 +794,15 @@ mod tests {
                 );
             }
             prev = Some((s.cost.sent_bits, s.cost.and_gates, secs));
+        }
+        // The same 320 positions in 1, 2 and 4 concurrent groups.
+        let store = vec![one.clone(); 320];
+        for g in [1u64, 2, 4] {
+            let mut groups: Vec<Engine> = (0..g).map(|i| e.fork(i, None)).collect();
+            let t0 = std::time::Instant::now();
+            let s = screen_epoch(&mut e, &sk, &cipher, &layout, &probe, Some(Stage1 { source: &store, groups: &mut groups }), &[], t, [118; 32]).unwrap();
+            assert!(!s.duplicate && s.close.is_empty());
+            std::println!("320 positions in {g} group(s): {:.2} s for the whole job", t0.elapsed().as_secs_f64());
         }
     }
 
@@ -714,23 +837,24 @@ mod tests {
         verify_macs(&mut e, &mut macs, [96; 32]).unwrap();
 
         let again = seal(&mut rng, 80, 80, 1);
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, &shuffled, &[], t, [97; 32]).unwrap();
+        let mut groups: Vec<Engine> = (0..3).map(|g| e.fork(g, None)).collect();
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &shuffled, groups: &mut groups }), &[], t, [97; 32]).unwrap();
         assert!(s.duplicate, "the same person, found through stage 1");
         assert_eq!(s.close.len(), 1, "one close position: {:?}", s.close);
         let one = s.cost;
         let stranger = seal(&mut rng, 84, 84, 1);
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &stranger, &shuffled, &[], t, [98; 32]).unwrap();
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &stranger, Some(Stage1 { source: &shuffled, groups: &mut groups }), &[], t, [98; 32]).unwrap();
         assert!(!s.duplicate && s.close.is_empty(), "a stranger: nothing close ({:?})", s.close);
         let none = s.cost;
         // Enrolled since the shuffle: compared in full as recent.
         let others: Vec<Arith> = shuffled.iter().filter(|a| !a.parts.is_empty()).cloned().collect();
         let without: Vec<Arith> = others.into_iter().enumerate().filter(|(k, _)| *k != 0).map(|(_, a)| a).collect();
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, &without, &[Candidate::Shares(&enrolled[0])], t, [99; 32]).unwrap();
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &without, groups: &mut groups }), &[Candidate::Shares(&enrolled[0])], t, [99; 32]).unwrap();
         assert!(s.duplicate, "found among the recent");
         // Behind patterned lenses: stage 1 can't see the irises, so only the
         // full screen (the flagged path) catches it.
         let lenses = seal(&mut rng, 95, 80, 1);
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &lenses, &shuffled, &[], t, [101; 32]).unwrap();
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &lenses, Some(Stage1 { source: &shuffled, groups: &mut groups }), &[], t, [101; 32]).unwrap();
         assert!(!s.duplicate && s.close.is_empty(), "lenses pass the two-stage screen: the residual risk");
         let all: Vec<Candidate> = enrolled.iter().map(Candidate::Shares).collect();
         assert!(screen(&mut e, &sk, &cipher, &layout, &lenses, &all, t, [102; 32]).unwrap().duplicate, "the flagged path catches it");

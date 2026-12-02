@@ -16,12 +16,20 @@
 //! forward secrecy. Frames are `u32 length ‖ ChaCha20-Poly1305(counter
 //! nonce)`. Sends are queued to a writer thread, so no operator blocks while
 //! all three send at once.
+//!
+//! **Channels.** Every frame starts with a 2-byte channel number, and a
+//! reader thread per link sorts decrypted frames into per-channel inboxes,
+//! so concurrent groups of one job ([`Channels::open`], for
+//! `hus_sdk::mpc::rss::Engine::fork`) share the link without their
+//! messages mixing. A link that closes or fails authentication wakes every
+//! waiting receiver with an error.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -59,45 +67,96 @@ fn read_frame(s: &mut TcpStream) -> std::io::Result<Vec<u8>> {
     Ok(b)
 }
 
+/// What a link's writer thread is asked to do.
+enum Out {
+    Data(Vec<u8>),
+    /// Everything queued before this is written; then acknowledge.
+    Flush(Sender<()>),
+}
+
 struct Link {
-    tx: Option<Sender<Vec<u8>>>,
-    writer: Option<thread::JoinHandle<()>>,
-    reader: TcpStream,
-    open: ChaCha20Poly1305,
-    received: u64,
+    tx: Sender<Out>,
+}
+
+#[derive(Default)]
+struct InboxState {
+    queues: HashMap<(usize, u16), VecDeque<Vec<u8>>>,
+    closed: [bool; 3],
+}
+
+#[derive(Default)]
+struct Inbox {
+    state: Mutex<InboxState>,
+    ready: Condvar,
 }
 
 pub struct TcpNet {
-    links: Vec<Option<Link>>,
+    ch: u16,
+    writers: Vec<Option<Sender<Out>>>,
+    inbox: Arc<Inbox>,
+    /// The job's main channel flushes the links when it goes away.
+    main: bool,
     pub sent: Arc<AtomicU64>,
     pub recvd: u64,
 }
 
+/// Opens further channels on the same links.
+pub struct Channels {
+    writers: Vec<Option<Sender<Out>>>,
+    inbox: Arc<Inbox>,
+    sent: Arc<AtomicU64>,
+}
+
+impl Channels {
+    /// Channel `ch` (0 is the job's main channel).
+    pub fn open(&self, ch: u16) -> TcpNet {
+        TcpNet { ch, writers: self.writers.clone(), inbox: self.inbox.clone(), main: false, sent: self.sent.clone(), recvd: 0 }
+    }
+}
+
+impl TcpNet {
+    pub fn channels(&self) -> Channels {
+        Channels { writers: self.writers.clone(), inbox: self.inbox.clone(), sent: self.sent.clone() }
+    }
+}
+
 impl Net for TcpNet {
     fn send(&mut self, to: usize, data: Vec<u8>) {
-        self.sent.fetch_add(data.len() as u64 + 20, Ordering::Relaxed);
-        let l = self.links[to].as_ref().expect("no link to that operator");
-        l.tx.as_ref().expect("link closed").send(data).expect("link writer gone");
+        self.sent.fetch_add(data.len() as u64 + 22, Ordering::Relaxed);
+        let mut framed = Vec::with_capacity(2 + data.len());
+        framed.extend_from_slice(&self.ch.to_le_bytes());
+        framed.extend_from_slice(&data);
+        let tx = self.writers[to].as_ref().expect("no link to that operator");
+        tx.send(Out::Data(framed)).expect("link writer gone");
     }
 
     fn recv(&mut self, from: usize) -> Vec<u8> {
-        let l = self.links[from].as_mut().expect("no link to that operator");
-        let frame = read_frame(&mut l.reader).expect("link closed");
-        self.recvd += frame.len() as u64 + 4;
-        let plain = l.open.decrypt(&nonce(l.received), frame.as_ref()).expect("a frame failed authentication: link tampered with");
-        l.received += 1;
-        plain
+        let mut st = self.inbox.state.lock().unwrap();
+        loop {
+            if let Some(m) = st.queues.get_mut(&(from, self.ch)).and_then(|q| q.pop_front()) {
+                self.recvd += m.len() as u64 + 22;
+                return m;
+            }
+            if st.closed[from] {
+                panic!("link to operator {from} closed or tampered with");
+            }
+            st = self.inbox.ready.wait(st).unwrap();
+        }
     }
 }
 
 impl Drop for TcpNet {
-    /// Every queued message reaches its operator before this one goes away:
-    /// close each writer's queue and wait for it to drain.
+    /// Every message queued so far reaches its operator before the job's
+    /// main channel goes away: each writer flushes and acknowledges. (Other
+    /// channels may still hold the queues; the writers outlive them all.)
     fn drop(&mut self) {
-        for l in self.links.iter_mut().flatten() {
-            l.tx.take();
-            if let Some(h) = l.writer.take() {
-                h.join().ok();
+        if !self.main {
+            return;
+        }
+        for tx in self.writers.iter().flatten() {
+            let (ack, done) = channel();
+            if tx.send(Out::Flush(ack)).is_ok() {
+                done.recv().ok();
             }
         }
     }
@@ -124,28 +183,58 @@ fn keys(secret: [u8; 32], t: &[u8; 32], initiator: bool) -> (ChaCha20Poly1305, C
     (ChaCha20Poly1305::new(Key::from_slice(&seal)), ChaCha20Poly1305::new(Key::from_slice(&open)))
 }
 
-fn link(stream: TcpStream, seal: ChaCha20Poly1305, open: ChaCha20Poly1305) -> Link {
+fn link(stream: TcpStream, peer: usize, seal: ChaCha20Poly1305, open: ChaCha20Poly1305, inbox: Arc<Inbox>) -> Link {
     stream.set_nodelay(true).ok();
     let mut writer = stream.try_clone().expect("clone stream");
-    let (tx, rx) = channel::<Vec<u8>>();
-    let handle = thread::spawn(move || {
+    let (tx, rx) = channel::<Out>();
+    thread::spawn(move || {
         let mut sent = 0u64;
-        for msg in rx {
-            let frame = seal.encrypt(&nonce(sent), msg.as_ref()).expect("encrypt");
-            sent += 1;
-            if write_all(&mut writer, &frame).is_err() {
-                return;
+        for out in rx {
+            match out {
+                Out::Data(msg) => {
+                    let frame = seal.encrypt(&nonce(sent), msg.as_ref()).expect("encrypt");
+                    sent += 1;
+                    if write_all(&mut writer, &frame).is_err() {
+                        return;
+                    }
+                }
+                Out::Flush(ack) => {
+                    writer.flush().ok();
+                    ack.send(()).ok();
+                }
             }
         }
         writer.flush().ok();
     });
-    Link { tx: Some(tx), writer: Some(handle), reader: stream, open, received: 0 }
+    let mut reader = stream;
+    thread::spawn(move || {
+        let mut received = 0u64;
+        loop {
+            let plain = read_frame(&mut reader).ok().and_then(|f| open.decrypt(&nonce(received), f.as_ref()).ok());
+            let mut st = inbox.state.lock().unwrap();
+            match plain {
+                Some(p) if p.len() >= 2 => {
+                    received += 1;
+                    let ch = u16::from_le_bytes([p[0], p[1]]);
+                    st.queues.entry((peer, ch)).or_default().push_back(p[2..].to_vec());
+                    inbox.ready.notify_all();
+                }
+                _ => {
+                    st.closed[peer] = true;
+                    inbox.ready.notify_all();
+                    return;
+                }
+            }
+        }
+    });
+    Link { tx }
 }
 
 /// Connect to the other two members of `job` and authenticate them.
 pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, timeout: Duration) -> std::io::Result<TcpNet> {
     let mine = &members[me];
     let listener = TcpListener::bind(&mine.addr)?;
+    let inbox = Arc::new(Inbox::default());
     let mut links: Vec<Option<Link>> = (0..members.len()).map(|_| None).collect();
     let deadline = Instant::now() + timeout;
     let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::PermissionDenied, m.to_string());
@@ -176,7 +265,7 @@ pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, t
         write_all(&mut s, &signing.sign(&t).to_bytes())?;
         let shared = e.diffie_hellman(&PublicKey::from(er)).to_bytes();
         let (seal, open) = keys(shared, &t, true);
-        links[peer.index] = Some(link(s, seal, open));
+        links[peer.index] = Some(link(s, peer.index, seal, open, inbox.clone()));
     }
 
     // Accept every lower index.
@@ -207,15 +296,60 @@ pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, t
         }
         let shared = e.diffie_hellman(&PublicKey::from(ei)).to_bytes();
         let (seal, open) = keys(shared, &t, false);
-        links[i] = Some(link(s, seal, open));
+        links[i] = Some(link(s, i, seal, open, inbox.clone()));
         accepted += 1;
     }
-    Ok(TcpNet { links, sent: Arc::new(AtomicU64::new(0)), recvd: 0 })
+    let writers = links.into_iter().map(|l| l.map(|l| l.tx)).collect();
+    Ok(TcpNet { ch: 0, writers, inbox, main: true, sent: Arc::new(AtomicU64::new(0)), recvd: 0 })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channels_share_a_link_without_mixing() {
+        let keys: Vec<SigningKey> = (11..=13u8).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let members: Vec<Member> =
+            (0..3).map(|i| Member { index: i, addr: format!("127.0.0.1:{}", 9450 + i), key: keys[i].verifying_key() }).collect();
+        let hs: Vec<_> = (0..3)
+            .map(|me| {
+                let (m, k) = (members.clone(), keys[me].clone());
+                thread::spawn(move || {
+                    let mut main = connect("channels", me, &m, &k, Duration::from_secs(10)).unwrap();
+                    let chans = main.channels();
+                    // Channels 1 and 2 in their own threads, the main channel here.
+                    let workers: Vec<_> = (1..=2u16)
+                        .map(|ch| {
+                            let mut net = chans.open(ch);
+                            thread::spawn(move || {
+                                for round in 0..50u32 {
+                                    let msg = [ch.to_le_bytes().as_slice(), &(me as u32).to_le_bytes(), &round.to_le_bytes()].concat();
+                                    net.send((me + 1) % 3, msg.clone());
+                                    net.send((me + 2) % 3, msg);
+                                    for from in [(me + 1) % 3, (me + 2) % 3] {
+                                        let got = net.recv(from);
+                                        let want = [ch.to_le_bytes().as_slice(), &(from as u32).to_le_bytes(), &round.to_le_bytes()].concat();
+                                        assert_eq!(got, want, "channel {ch} round {round}");
+                                    }
+                                }
+                            })
+                        })
+                        .collect();
+                    for round in 0..50u32 {
+                        main.send((me + 1) % 3, vec![9; 1000 + round as usize]);
+                        assert_eq!(main.recv((me + 2) % 3).len(), 1000 + round as usize);
+                    }
+                    for w in workers {
+                        w.join().unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+    }
 
     #[test]
     #[ignore = "measurement"]

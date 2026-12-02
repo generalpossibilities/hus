@@ -358,3 +358,50 @@ fn a_shuffle_on_three_operators() {
         }
     }
 }
+
+#[test]
+fn forked_groups_run_concurrently_on_their_own_channels() {
+    use rand::{Rng, SeedableRng};
+    let mut rng = rand::rngs::StdRng::seed_from_u64(121);
+    let groups = 3usize;
+    let data: Vec<(Vec<u64>, Vec<u64>)> =
+        (0..groups).map(|_| ((0..50).map(|_| rng.gen_range(0..4000)).collect(), (0..50).map(|_| rng.gen_range(0..4000)).collect())).collect();
+    let shared: Vec<(Int, Int)> = data.iter().map(|(a, b)| (share_int(a, 13, &mut rng), share_int(b, 13, &mut rng))).collect();
+    // One mesh per group, handed to each operator.
+    let mut meshes: Vec<Vec<ChannelNet>> = (0..groups).map(|_| mesh()).collect();
+    let mut per_op: Vec<Vec<ChannelNet>> = (0..3).map(|_| Vec::new()).collect();
+    for m in meshes.iter_mut() {
+        for (op, net) in m.drain(..).enumerate() {
+            per_op[op].push(net);
+        }
+    }
+    let per_op = std::sync::Mutex::new(per_op);
+    let shared = std::sync::Arc::new(shared);
+    let out = run([122; 32], move |e, me| {
+        let nets: Vec<ChannelNet> = std::mem::take(&mut per_op.lock().unwrap()[me]);
+        let mut forks: Vec<Engine> = nets.into_iter().enumerate().map(|(g, n)| e.fork(g as u64, Some(Box::new(n)))).collect();
+        let shared = shared.clone();
+        std::thread::scope(|s| {
+            let hs: Vec<_> = forks
+                .iter_mut()
+                .enumerate()
+                .map(|(g, f)| {
+                    let shared = shared.clone();
+                    s.spawn(move || {
+                        f.log = Some(Vec::new());
+                        let (a, b) = &shared[g];
+                        let r = greater(f, &restrict_int(a, me), &restrict_int(b, me), 13);
+                        super::malicious::verify_then_open(f, [123; 32], &r)
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+        })
+    });
+    for per in out {
+        for (g, r) in per.into_iter().enumerate() {
+            let want: Vec<bool> = data[g].0.iter().zip(&data[g].1).map(|(a, b)| a > b).collect();
+            assert_eq!(r, Ok(want), "group {g}");
+        }
+    }
+}

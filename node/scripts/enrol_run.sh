@@ -28,7 +28,7 @@ python3 enrol_demo.py setup --sdk $SDK --registry ~/hus-066/registry/contract/ta
 
 put() { ./njd-node put store-0 chain/chain.json recs/$1.store | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
 enroll() {  # enroll <label> <commitment> [--full]
-  for i in 0 1 2; do HUS_MPC_TRACE=1 /usr/bin/time -f "maxrss %M KB" $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i shares-$i $2 4 --epoch=epoch-$i ${3:-} > enrol-$1-$i.log 2> trace-$1-$i.log & done; wait
+  for i in 0 1 2; do HUS_MPC_TRACE=1 /usr/bin/time -f "maxrss %M KB" $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i shares-$i $2 4 --epoch=epoch-$i --groups=3 ${3:-} > enrol-$1-$i.log 2> trace-$1-$i.log & done; wait
   echo "== $1"; cat enrol-$1-0.log; cut -c1-200 enrol-$1-1.log enrol-$1-2.log; grep -h "phase\|maxrss" trace-$1-0.log || true; grep -h "njd-node:" trace-$1-*.log || true
 }
 reshuffle() {
