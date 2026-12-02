@@ -17,6 +17,7 @@ mod code;
 mod encode;
 mod image;
 mod normalize;
+pub mod lens;
 pub mod reflex;
 mod segment;
 /// Synthetic biometrics, for tests and demos only (feature `synth`).

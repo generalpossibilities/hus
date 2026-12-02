@@ -143,6 +143,18 @@ const SKIN: f32 = 165.0;
 const LASH: f32 = 45.0;
 
 pub fn render(tex: &Texture, sc: &Scene) -> Vec<u8> {
+    render_with(tex, sc, None)
+}
+
+/// An eye behind a patterned contact lens: the lens's printed pattern
+/// (`tex`) is fixed to the lens, from radius `inner` pixels out to the
+/// limbus, so it doesn't stretch when the pupil changes size; the pupil
+/// shows through the clear centre.
+pub fn render_lens(tex: &Texture, sc: &Scene, inner: f32) -> Vec<u8> {
+    render_with(tex, sc, Some(inner))
+}
+
+fn render_with(tex: &Texture, sc: &Scene, lens: Option<f32>) -> Vec<u8> {
     let mut rng = Rng::new(sc.noise_seed);
     let (cp, ci) = (sc.pupil, sc.iris);
     let (dx, dy) = (ci.x - cp.x, ci.y - cp.y);
@@ -163,7 +175,10 @@ pub fn render(tex: &Texture, sc: &Scene) -> Vec<u8> {
             let (ux, uy) = if d > 1e-6 { (ex / d, ey / d) } else { (1.0, 0.0) };
             let b = ux * dx + uy * dy;
             let t = b + libm::sqrtf((b * b - dd + ci.r * ci.r).max(0.0));
-            let rho = ((d - cp.r) / (t - cp.r)).clamp(0.0, 1.0);
+            // A living iris stretches between pupil and limbus; a lens's
+            // print is fixed to the lens.
+            let from = lens.unwrap_or(cp.r);
+            let rho = ((d - from) / (t - from)).clamp(0.0, 1.0);
             let iris = tex.value(rho, libm::atan2f(ey, ex) - sc.rotation);
             let a_pupil = ((cp.r - d) / 1.5 + 0.5).clamp(0.0, 1.0);
             let a_sclera = ((d - t) / 3.0 + 0.5).clamp(0.0, 1.0);
