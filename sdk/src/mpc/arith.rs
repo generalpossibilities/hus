@@ -236,6 +236,11 @@ impl Macs {
         self.alpha.gather(&alloc::vec![0; lanes])
     }
 
+    /// The public value 1 in every lane, authenticated (its MAC is `α`).
+    pub fn one(&self, lanes: usize) -> Auth {
+        Auth { v: Arith::public(&alloc::vec![1; lanes]), m: self.alpha_lanes(lanes) }
+    }
+
     fn record(&mut self, a: &Auth) {
         self.wires.push((a.v.clone(), a.m.clone()));
     }
@@ -316,8 +321,19 @@ pub fn auth_dot_local(e: &mut Engine, macs: &mut Macs, lanes: usize, local: &(dy
     out
 }
 
-/// MACs for ring shares kept from an earlier job (stored without MACs, so
-/// each job's `α` stays fresh): `α·x` in one round, one element per value.
+/// Ring shares kept from an earlier job, as a second operand: they need no
+/// MACs. In `Σ x·y` with `y` stored, the MAC `Σ (α·x)·y` comes from `x`; a
+/// cheater who changes its copy of `y` by `δ` changes its value term by
+/// `xᵢ·δ` and its MAC term by `(αx)ᵢ·δ`, which disagree unless it knows
+/// `α`, so the check catches it. Linear functions of stored values become
+/// dot products with [`Macs::one`].
+pub fn stored(x: &Arith) -> Auth {
+    Auth { v: x.clone(), m: Arith::zero(x.lanes) }
+}
+
+/// MACs for ring shares kept from an earlier job: `α·x` in one round, one
+/// element per value. (Not needed when they are only second operands; see
+/// [`stored`].)
 /// A stored share is held by two operators, at least one honest, so a
 /// cheater's altered copy shows up as an inconsistency or a wrong product,
 /// both caught by the checks.

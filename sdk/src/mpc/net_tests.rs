@@ -268,17 +268,23 @@ fn ring_macs_on_three_operators() {
 
 #[test]
 fn a_stored_share_altered_by_one_holder_is_caught() {
-    use super::arith::{authenticate, auth_dot, Arith, Macs};
+    // Stored shares carry no MACs; they enter products only as second
+    // operands, whose MACs come from the (authenticated) first operand.
+    use super::arith::{auth_dot, auth_from_bits, stored, Arith, Macs};
     use super::malicious::verify_macs;
     use rand::{Rng, SeedableRng};
     let mut rng = rand::rngs::StdRng::seed_from_u64(91);
-    let xv: Vec<Vec<u64>> = (0..12).map(|_| (0..8).map(|_| rng.gen_range(0..2)).collect()).collect();
-    let stored: Vec<Arith> = xv.iter().map(|v| Arith::share(v, &mut rng)).collect();
-    for alter in [false, true] {
-        let stored = stored.clone();
+    let yv: Vec<Vec<u64>> = (0..6).map(|_| (0..8).map(|_| rng.gen_range(0..2)).collect()).collect();
+    let kept: Vec<Arith> = yv.iter().map(|v| Arith::share(v, &mut rng)).collect();
+    let xb: Vec<Vec<bool>> = (0..6).map(|_| (0..8).map(|_| rng.gen()).collect()).collect();
+    let fresh: Vec<Bits> = xb.iter().map(|b| Bits::share(b, &mut rng)).collect();
+    let want: Vec<u64> = (0..8).map(|l| (0..6).map(|t| xb[t][l] as u64 * yv[t][l]).sum()).collect();
+    for (alter, slot) in [(false, 0), (true, 1), (true, 2)] {
+        let (kept, fresh, want) = (kept.clone(), fresh.clone(), want.clone());
         let out = run([92; 32], move |e, me| {
             let mut macs = Macs::new(e);
-            let mut mine: Vec<Arith> = stored
+            let x = auth_from_bits(e, &mut macs, &fresh.iter().map(|b| restrict(b, me)).collect::<Vec<_>>().iter().collect::<Vec<_>>());
+            let mut mine: Vec<Arith> = kept
                 .iter()
                 .map(|a| {
                     let mut b = a.clone();
@@ -286,22 +292,21 @@ fn a_stored_share_altered_by_one_holder_is_caught() {
                     b
                 })
                 .collect();
-            // Operator 1 holds shares 1 and 2; it changes its copy of share 1
-            // (operator 0 keeps the true one).
+            // Operator 1 holds shares 1 and 2; it changes its copy of one
+            // (its partner on that share keeps the true one).
             if alter && me == 1 {
-                mine[3].parts[1][5] = mine[3].parts[1][5].wrapping_add(1);
+                mine[3].parts[slot][5] = mine[3].parts[slot][5].wrapping_add(1);
             }
-            let all = authenticate(e, &mut macs, &Arith::concat(&mine.iter().collect::<Vec<_>>()));
-            let a: Vec<_> = (0..6).map(|k| all.slice(k * 8, 8)).collect();
-            let b: Vec<_> = (6..12).map(|k| all.slice(k * 8, 8)).collect();
-            let _ = auth_dot(e, &mut macs, &a, &b);
-            verify_macs(e, &mut macs, [93; 32])
+            let y: Vec<_> = mine.iter().map(stored).collect();
+            let d = auth_dot(e, &mut macs, &x, &y);
+            let ok = verify_macs(e, &mut macs, [93; 32]);
+            (ok, d.v.reveal(e))
         });
-        for r in out {
+        for (ok, v) in out {
             if alter {
-                assert!(matches!(r, Err(Abort::Mac) | Err(Abort::Views)), "{r:?}");
+                assert!(matches!(ok, Err(Abort::Mac) | Err(Abort::Views)), "slot {slot}: {ok:?}");
             } else {
-                assert_eq!(r, Ok(()));
+                assert_eq!((ok, v), (Ok(()), want.clone()));
             }
         }
     }

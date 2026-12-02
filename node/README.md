@@ -151,6 +151,30 @@ The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
 
+## Kept shares used without MACs (2026-12-02)
+
+Kept shares only ever enter products as the second operand, so they need
+no MACs of their own: in `Σ x·y` the MAC `Σ (α·x)·y` comes from the new
+record's authenticated `x` (`hus_sdk::mpc::arith::stored`). An operator
+that changes its copy of `y` by `δ` shifts its value term by `xᵢ·δ` and
+its MAC term by `(αx)ᵢ·δ`. These disagree unless it knows `α`, so the
+check aborts (network test: either of the cheater's two shares, changed
+by 1). The stored cylinder sizes, a linear function, become dot products
+with the authenticated constant 1.
+
+That removes the per-job authentication of every enrolled person
+(1.3 MB each). On node1, same run and drills, same outcomes:
+
+| Enrolled | Sent per operator | Before |
+|---|---|---|
+| 0 | 3.3 MB | 3.3 MB |
+| 1 | 3.8 MB | 4.2 MB |
+| 2 | 4.3 MB | 5.2 MB |
+| 3 | 4.8 MB | 6.1 MB |
+
+**Each enrolled person now costs about 0.5 MB per operator**, plus about
+1 s of proof CPU.
+
 ## AND gates verified by zero-knowledge proofs (2026-12-02)
 
 The AND gates are now checked with distributed zero-knowledge proofs
@@ -299,7 +323,7 @@ gates of each phase.
   from the node registry rather than `committee.json`, and submission
   through a forwarder, since external calls on AVM must be signed by the
   account's owner. Today it's the local stand only.
-- **Matching that scales:** each enrolment costs about 0.95 MB and about
+- **Matching that scales:** each enrolment costs about 0.5 MB and about
   1 s of proof CPU per enrolled person per operator. Next:
   - two stages: screen everyone cheaply (irises and a cheap finger check),
     then run the full comparison for a few people, picked obliviously;

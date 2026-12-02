@@ -486,9 +486,15 @@ Each step is a measurable prototype on the existing servers.
    circuit size. On node1 each enrolled person now costs about 0.95 MB per
    operator, down from 3.7 MB, plus about 1 s of proof CPU.
 
+   Kept shares are now used without MACs (they are only second operands
+   of products), bringing each enrolled person to about 0.5 MB per
+   operator.
+
    Still to do: reads and submission on a network (RPC and a forwarder),
    the committee from the node registry, the upload endpoint, handing kept
-   shares over with the key, and the two-stage screen.
+   shares over with the key, and the two-stage screen (iris screen of
+   everyone after an epoch shuffle, full comparison for the closest and
+   for flagged captures).
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

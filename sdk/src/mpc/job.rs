@@ -19,7 +19,7 @@ use super::cipher::{decrypt_into_shares as body_into_shares, lowmc_keystream};
 use super::custody::{cipher_key, decrypt_into_shares, SharedSecret};
 use super::fusion::fuse;
 use super::iris::{iris_shift_counts, iris_shift_counts_ring, to_ring_irises, RingIris, SharedIris};
-use super::arith::{auth_from_bits, authenticate, Arith, Auth, Macs};
+use super::arith::{auth_from_bits, stored, Arith, Auth, Macs};
 use super::malicious::{verify_macs, verify_then_open, Abort};
 use super::mcc::{mcc_match, mcc_match_ring, or_groups, to_ring_fingers, RingFinger, SharedFinger};
 use super::rss::{Bits, Engine};
@@ -364,7 +364,9 @@ pub struct Screening {
 ///
 /// 1. decrypt the new record and any candidate given as a record into bit
 ///    shares, and convert them to authenticated ring values;
-/// 2. authenticate the stored ring shares under this job's fresh `α`;
+/// 2. use the stored ring shares as they are: they only enter products as
+///    second operands, whose MACs come from the new record
+///    ([`super::arith::stored`]);
 /// 3. compare the new person with every candidate in the same rounds
 ///    (iris counts and MCC on the ring, fusion on bits);
 /// 4. OR the candidates' decisions, check both layers (MACs, then AND
@@ -416,18 +418,12 @@ pub fn screen(
             }
         }
         let mut fresh = to_ring(e, &mut macs, layout, &templates).into_iter();
-        let stored: Vec<&Arith> = chunk.iter().filter_map(|c| if let Candidate::Shares(a) = c { Some(*a) } else { None }).collect();
-        let mut authed = Vec::new();
-        if !stored.is_empty() {
-            let all = authenticate(e, &mut macs, &Arith::concat(&stored));
-            let n = ring_values(layout);
-            authed = (0..stored.len()).map(|k| all.slice(k * n, n)).collect();
-        }
-        let mut authed = authed.into_iter();
+        // Kept shares are only ever second operands: no MACs needed
+        // (`arith::stored`).
         let flats: Vec<Auth> = chunk
             .iter()
             .map(|c| match c {
-                Candidate::Shares(_) => authed.next().unwrap(),
+                Candidate::Shares(a) => stored(a),
                 Candidate::Record(_) => {
                     let f = fresh.next().unwrap();
                     converted.push(f.v.clone());

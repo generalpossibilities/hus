@@ -18,7 +18,7 @@
 
 use alloc::vec::Vec;
 
-use super::arith::{auth_dot_local, auth_from_bits, to_int, Auth, Macs};
+use super::arith::{auth_dot, auth_dot_local, auth_from_bits, to_int, Auth, Macs};
 use super::rss::{add, and_all, at_least, bits_for, greater, mul_const_lanes, popcount, Bits, Engine, Int};
 use crate::fingerprint::mcc::{MccMatchParams, MccParams, MccTemplate};
 
@@ -229,10 +229,15 @@ pub fn mcc_match_ring(e: &mut Engine, macs: &mut Macs, pairs: &[(&RingFinger, &R
     };
     let dots = auth_dot_local(e, macs, lanes, &local);
     drop((av, am, bv));
-    // Cylinder sizes: local sums over the planes.
+    // Cylinder sizes. The new finger's are local sums of its authenticated
+    // planes; the stored finger's may carry no MACs (`arith::stored`), so
+    // they are dot products with the authenticated constant 1.
     let size = |f: &RingFinger| f.planes.iter().skip(1).fold(f.planes[0].clone(), |s, p| s.add(p));
     let sizes_a = Auth::concat(&pairs.iter().map(|(a, _)| size(a)).collect::<Vec<_>>().iter().collect::<Vec<_>>());
-    let sizes_b = Auth::concat(&pairs.iter().map(|(_, b)| size(b)).collect::<Vec<_>>().iter().collect::<Vec<_>>());
+    let b_planes: Vec<Auth> = (0..nbits).map(|t| Auth::concat(&pairs.iter().map(|(_, b)| &b.planes[t]).collect::<Vec<_>>())).collect();
+    let ones: Vec<Auth> = (0..nbits).map(|_| macs.one(n_pairs * m)).collect();
+    let sizes_b = auth_dot(e, macs, &ones, &b_planes);
+    drop((b_planes, ones));
     let idx_a: Vec<usize> = (0..lanes).map(|l| (l / (m * m)) * m + (l % (m * m)) / m).collect();
     let idx_b: Vec<usize> = (0..lanes).map(|l| (l / (m * m)) * m + l % m).collect();
     let (sa, sb) = (sizes_a.gather(&idx_a), sizes_b.gather(&idx_b));
