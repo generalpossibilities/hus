@@ -210,9 +210,29 @@ against it.
 | stranger | `new: signed`, submitted, count: 2 |
 | the Block Manager afterwards | active, 2,485 bytes, about 372,000 SHELL spent in all |
 
-Keys (on node1, in `~/njd-shellnet-demo`, mode 0600): `owner.json` (the
-registry's owner, which signs submissions), `publisher.json`, and the
-three operators' keys.
+Keys (on node1, in `~/njd-shellnet-demo`, mode 0600):
+- `owner.json`: the registry's owner, which signs submissions;
+- `publisher.json`;
+- `nr-owner.json`: the node registry's owner, which signs `advance`;
+- `wallet-*.json`: the operators' wallets;
+- the three operators' signing keys.
+
+**The node registry on Shellnet** (`scripts/shellnet_nodes.py`,
+`shellnet_nodes_run.sh`):
+
+- Deployed at `d949857b…f2e9`: committee of 3, threshold 2, 30-second
+  epochs, stakes in SHELL (ECC id 2), minimum 1,000.
+- Each operator joined through its own wallet: the SDK's example wallet,
+  over its code already published on Shellnet, with a wallet key separate
+  from the operator's signing key. The wallet sent `node.join` with the
+  signing key and a 1,000 SHELL stake.
+- `node.advance` drew epoch 1: all three, matching `committee.json` and
+  the HUS registry's committee.
+- Jobs then ran with `node_epoch: 1`: "other" `new: signed` (registry count
+  3 on Shellnet), and flagged "lenses" `refused` on the full path.
+
+The Block Manager shows a draw once its block is final, a few seconds
+after `advance`; the script waits for it.
 
 ## AVM SDK 0.6.8 (2026-12-02)
 
