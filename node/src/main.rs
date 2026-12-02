@@ -8,6 +8,9 @@
 //! njd-node match     <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
 //! njd-node seal-store <pk.bin> <out dir> [fingers]                    → enrolment records: identity ‖ record
 //! njd-node seal-station <pk.bin> <chain.json> <out dir> [fingers]   → records from the station pipeline (synthetic sessions)
+//! njd-node chain-serve <stand chain.json> [addr]                    → the chain RPC other machines' operators use
+//! njd-node serve     <store dir> <chain.json> [addr]                 → the stations' upload endpoint
+//! njd-node gc        <store dir> <chain.json> [hours]                → delete records never enrolled
 //! njd-node put       <store dir> <chain.json> <record>                 → file a record (as a phone's upload does); its commitment
 //! njd-node audit     <store dir> <chain.json>                          → is every enrolled record here and intact?
 //! njd-node revoke    <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index>
@@ -195,6 +198,24 @@ fn layout(fingers: Option<&String>) -> Res<Layout> {
     Ok(Layout { fingers: f, ..Layout::default() })
 }
 
+/// `%XX` escapes in a query value (addresses carry `:` as `%3A`).
+fn percent_decode(s: &str) -> Res<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = s.get(i + 1..i + 3).ok_or("bad escape")?;
+            out.push(u8::from_str_radix(h, 16).map_err(|_| "bad escape")?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(die)
+}
+
 /// Delete the records and kept shares of revoked enrolments; how many.
 fn prune(view: &chain::RegistryView, st: &store::Store, shares: &store::Shares) -> usize {
     view.revoked.iter().map(|rc| st.remove(rc) as usize + shares.remove(rc) as usize).sum()
@@ -352,6 +373,113 @@ fn run(args: &[String]) -> Res<Value> {
                     "record_bytes": sealed.record.len(), "seconds": t.elapsed().as_secs_f64()}));
             }
             Ok(json!({"sealed": report}))
+        }
+        Some("chain-serve") => {
+            // node1's stand behind the chain RPC, for operators on other
+            // machines (through SSH tunnels: it binds to loopback). Only the
+            // registry's enrol and revoke calls are relayed; on the AVM
+            // network this is the network's API and the forwarder.
+            let ch = chain::Chain::open(args.get(1).ok_or("chain-serve <chain.json> [listen addr]")?)?;
+            if !ch.is_stand() {
+                return Err("chain-serve needs a stand chain.json".into());
+            }
+            let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:9300");
+            let server = tiny_http::Server::http(addr).map_err(|e| e.to_string())?;
+            eprintln!("njd-node: chain rpc on {addr} for registry {}", ch.registry);
+            for mut req in server.incoming_requests() {
+                let reply = (|| -> Res<Value> {
+                    let url = req.url().to_string();
+                    match (req.method(), url.split('?').next().unwrap_or("")) {
+                        (tiny_http::Method::Get, "/state") => {
+                            let raw = url.split_once("address=").map(|x| x.1).ok_or("address=?")?;
+                            let address = percent_decode(raw.split('&').next().unwrap_or(""))?;
+                            Ok(json!({"raw_state": hex::encode(ch.raw_state(&address)?)}))
+                        }
+                        (tiny_http::Method::Post, "/call") => {
+                            let mut body = String::new();
+                            std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 1 << 20), &mut body).map_err(die)?;
+                            let v: Value = serde_json::from_str(&body).map_err(die)?;
+                            let (address, method) = (v["address"].as_str().unwrap_or(""), v["method"].as_str().unwrap_or(""));
+                            if address != ch.registry || !matches!(method, "registry.enroll" | "registry.revoke") {
+                                return Err("only the registry's enroll and revoke are relayed".into());
+                            }
+                            let b = hex::decode(v["body"].as_str().unwrap_or("")).map_err(die)?;
+                            ch.call(address, method, &b, v["block_time"].as_u64().ok_or("block_time")?)
+                        }
+                        _ => Err("not found".into()),
+                    }
+                })();
+                let (code, v) = match reply {
+                    Ok(v) => (200, v),
+                    Err(e) => (400, json!({"error": e})),
+                };
+                let _ = req.respond(tiny_http::Response::from_string(v.to_string()).with_status_code(code));
+            }
+            Ok(json!({"stopped": true}))
+        }
+        Some("serve") => {
+            // The upload endpoint stations post sealed records to (never
+            // phones directly: a node would see their IP and timing).
+            let usage = "serve <store dir> <chain.json> [listen addr]";
+            let ch = chain::Chain::open(args.get(2).ok_or(usage)?)?;
+            let st = store::Store::open(Path::new(args.get(1).ok_or(usage)?), chain::address_bytes(&ch.registry)?)?;
+            let addr = args.get(3).map(String::as_str).unwrap_or("127.0.0.1:9310");
+            let server = tiny_http::Server::http(addr).map_err(|e| e.to_string())?;
+            eprintln!("njd-node: uploads on {addr}");
+            const MAX_RECORD: u64 = 64 * 1024;
+            for mut req in server.incoming_requests() {
+                let url = req.url().to_string();
+                let reply = (|| -> Res<Value> {
+                    match (req.method(), url.as_str()) {
+                        (tiny_http::Method::Get, "/health") => Ok(json!({"ok": true})),
+                        (tiny_http::Method::Post, "/records") => {
+                            let mut b = Vec::new();
+                            std::io::Read::read_to_end(&mut std::io::Read::take(req.as_reader(), MAX_RECORD + 1), &mut b).map_err(die)?;
+                            if b.len() as u64 > MAX_RECORD {
+                                return Err("record too large".into());
+                            }
+                            // identity ‖ capture report ‖ an encrypted record of the right shape.
+                            let ok = b.len() > 32 + REPORT_BYTES
+                                && CaptureReport::from_bytes(&b[32..]).is_some()
+                                && Record::from_bytes(&b[32 + REPORT_BYTES..]).is_some();
+                            if !ok {
+                                return Err("not a sealed record".into());
+                            }
+                            Ok(json!({"commitment": hex::encode(st.put(&b)?)}))
+                        }
+                        (tiny_http::Method::Get, u) if u.starts_with("/records/") => {
+                            let c = hex32(&json!(&u["/records/".len()..]))?;
+                            Ok(json!({"held": st.get(&c).is_some()}))
+                        }
+                        _ => Err("not found".into()),
+                    }
+                })();
+                let (code, v) = match reply {
+                    Ok(v) => (200, v),
+                    Err(e) => (400, json!({"error": e})),
+                };
+                let _ = req.respond(tiny_http::Response::from_string(v.to_string()).with_status_code(code));
+            }
+            Ok(json!({"stopped": true}))
+        }
+        Some("gc") => {
+            // Records never enrolled within the limit are deleted: uploads
+            // cost disk until a job enrols them, never matching time.
+            let usage = "gc <store dir> <chain.json> [hours, default 24]";
+            let ch = chain::Chain::open(args.get(2).ok_or(usage)?)?;
+            let st = store::Store::open(Path::new(args.get(1).ok_or(usage)?), chain::address_bytes(&ch.registry)?)?;
+            let hours: u64 = args.get(3).map(|h| h.parse().map_err(die)).transpose()?.unwrap_or(24);
+            let view = ch.registry_view()?;
+            let enrolled: std::collections::HashSet<[u8; 32]> = view.active.iter().map(|a| a.2).collect();
+            let limit = std::time::Duration::from_secs(hours * 3600);
+            let now = std::time::SystemTime::now();
+            let mut deleted = 0;
+            for (c, at) in st.list() {
+                if !enrolled.contains(&c) && now.duration_since(at).unwrap_or_default() >= limit && st.remove(&c) {
+                    deleted += 1;
+                }
+            }
+            Ok(json!({"deleted": deleted, "enrolled": enrolled.len()}))
         }
         Some("put") => {
             let [dir, ch, file] = [1, 2, 3].map(|i| args.get(i).cloned().unwrap_or_default());
@@ -686,7 +814,7 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | chain-serve | serve | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
     }
 }
 

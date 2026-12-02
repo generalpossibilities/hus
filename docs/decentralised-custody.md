@@ -492,11 +492,19 @@ Each step is a measurable prototype on the existing servers.
    of products), bringing each enrolled person to about 0.5 MB per
    operator.
 
-   Still to do: reads and submission on a network (RPC and a forwarder),
-   the committee from the node registry, the upload endpoint, handing kept
-   shares over with the key, and the two-stage screen (iris screen of
-   everyone after an epoch shuffle, full comparison for the closest and
-   for flagged captures).
+   **Built since:**
+   - the two-stage screen: iris screen of shuffled positions in
+     concurrent groups, the full comparison for flagged captures and
+     audits;
+   - revocation, including within an epoch;
+   - the station pipeline;
+   - operators on different machines: node1 and a laptop, over a chain RPC
+     (`chain-serve`) and an upload endpoint (`serve`), with the same
+     outcomes as on one machine.
+
+   Still to do: the AVM network's own API and forwarder (there is no AVM
+   network yet), the committee from the node registry, handing kept shares
+   over with the key, and calibration on real scanners.
 7. **NJD storage duty**: storage contract, Merkle proofs of storage,
    erasure coding, gateway.
 8. **Enclave attestation**, and larger committees: Shamir-style sharing over

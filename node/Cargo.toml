@@ -19,6 +19,9 @@ sha2 = "0.10"
 rand = "0.8"
 serde_json = "1"
 hex = "0.4"
+# The chain RPC client and the node's small HTTP servers (chain-serve, serve).
+ureq = { version = "2.9", default-features = false, features = ["json"] }
+tiny_http = "0.12"
 # The registry's own state machine: its revoke message and Merkle tree.
 hus-registry-core = { path = "../avm/contracts/registry/core" }
 

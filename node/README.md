@@ -153,6 +153,43 @@ The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
 
+## Operators on different machines (2026-12-02)
+
+- **Chain RPC.** `chain.json` names the stand or `{"rpc": url, "registry"}`.
+  `chain-serve` puts node1's stand behind that RPC (loopback only; it
+  relays only the registry's `enroll` and `revoke`), standing in for the
+  AVM network's API and the forwarder until there is a network.
+- **Uploads.** `serve` is the stations' endpoint: `POST /records` takes a
+  sealed record (at most 64 KiB, checked for layout and report) and files
+  it under its commitment; `GET /records/<commitment>` says whether it is
+  held.
+- **Clean-up.** `gc` deletes records never enrolled within a limit
+  (24 hours by default).
+
+`scripts/net_run.sh` (on the laptop) and `scripts/net_side.sh` (on node1)
+ran operators 0 and 1 on node1 and operator 2 on the laptop, linked by SSH
+tunnels (no firewall changes). Each machine generated its own signing key,
+only public keys travelled, and a fresh DKG gave each operator its share
+where it runs. The laptop also acted as the station.
+
+| Step | Outcome on both machines | Laptop operator |
+|---|---|---|
+| DKG | same public key | 7.2 s |
+| registry read over the RPC | 0 enrolled | |
+| 7 uploads from the laptop; one garbage upload | filed; garbage refused (`not a sealed record`) | |
+| stored, stranger, other | `new: signed`; the laptop got each record through the sync | 30–47 s |
+| returning | `refused` | 46 s |
+| reshuffle | same epoch | 11 s |
+| returning (stage 1, 2 groups, 1 close) | `refused` | 50 s |
+| lenses, flagged | `refused` on the full path | 47 s |
+| revoke index 2 | signed, submitted, pruned | 11 s |
+| person 82 again (masked in the epoch) | `new: signed` | 39 s |
+| gc | 3 never-enrolled records deleted | |
+
+The node1 operators finished each job in a few seconds; the laptop
+operator set the pace (a 2010 CPU, and about 0.7 MB/s upload for its 3–4 MB
+per job).
+
 ## Records from the station pipeline (2026-12-02)
 
 `seal-station` makes records with the station pipeline itself

@@ -3,10 +3,19 @@
 //! enrolment it submits. The records themselves live on the nodes
 //! ([`crate::store`]); the registry's commitments are their fingerprints.
 //!
-//! The only backend here is the local AVM stand (`avm-local-stand`, SDK
-//! 0.6.6), which runs on node1. On a network, reads go to an RPC endpoint
-//! and the enrolment goes through a forwarder (external calls are
-//! owner-signed on AVM); the layouts below stay the same.
+//! Two backends, chosen by `chain.json`:
+//!
+//! - **the local AVM stand** (`avm-local-stand`, SDK 0.6.6) on this machine:
+//!   `{"stand_bin", "state", "profile", "registry"}`;
+//! - **an RPC endpoint**: `{"rpc": "http://host:port", "registry"}`. Today
+//!   that is `njd-node chain-serve` in front of node1's stand, so operators
+//!   on other machines share one chain; on the AVM network it becomes the
+//!   network's API for reads and the forwarder for submissions (external
+//!   calls are owner-signed on AVM). The layouts below stay the same.
+//!
+//! RPC: `GET /state?address=…` → `{"raw_state": hex}`;
+//! `POST /call` `{"address", "method", "body": hex, "block_time"}` → the
+//! stand's result.
 
 use std::process::Command;
 
@@ -15,11 +24,14 @@ use sha2::{Digest, Sha256};
 
 type Res<T> = Result<T, String>;
 
-/// `chain.json`: `{"stand_bin", "state", "profile", "registry"}`.
+enum Backend {
+    Stand { bin: String, state: String, profile: String },
+    Rpc { url: String },
+}
+
+/// `chain.json`: the stand's files, or an RPC URL; and the registry.
 pub struct Chain {
-    bin: String,
-    state: String,
-    profile: String,
+    backend: Backend,
     pub registry: String,
 }
 // Registry layout (avm/contracts/registry/core).
@@ -142,16 +154,28 @@ impl Chain {
     pub fn open(path: &str) -> Res<Self> {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let s = |k: &str| v[k].as_str().map(str::to_string).ok_or(format!("chain.json: {k}"));
-        Ok(Chain { bin: s("stand_bin")?, state: s("state")?, profile: s("profile")?, registry: s("registry")? })
+        let backend = match v["rpc"].as_str() {
+            Some(url) => Backend::Rpc { url: url.trim_end_matches('/').to_string() },
+            None => Backend::Stand { bin: s("stand_bin")?, state: s("state")?, profile: s("profile")? },
+        };
+        Ok(Chain { backend, registry: s("registry")? })
+    }
+
+    /// Whether this is a stand on this machine (what `chain-serve` serves).
+    pub fn is_stand(&self) -> bool {
+        matches!(self.backend, Backend::Stand { .. })
     }
 
     /// One stand command. The stand takes an exclusive lease on its state
     /// file, so operators sharing it (all three on one machine) wait their turn.
     fn stand(&self, args: &[&str]) -> Res<Value> {
+        let Backend::Stand { bin, state, profile } = &self.backend else {
+            return Err("not a stand backend".into());
+        };
         for attempt in 0.. {
-            let out = Command::new(&self.bin)
+            let out = Command::new(bin)
                 .arg(args[0])
-                .args(["--state", &self.state, "--wasmtime-profile", &self.profile])
+                .args(["--state", state, "--wasmtime-profile", profile])
                 .args(&args[1..])
                 .output()
                 .map_err(|e| e.to_string())?;
@@ -169,8 +193,37 @@ impl Chain {
     }
 
     pub fn raw_state(&self, address: &str) -> Res<Vec<u8>> {
-        let v = self.stand(&["inspect", "--account", address])?;
+        let v = match &self.backend {
+            Backend::Stand { .. } => self.stand(&["inspect", "--account", address])?,
+            Backend::Rpc { url } => ureq::get(&format!("{url}/state"))
+                .query("address", address)
+                .call()
+                .map_err(|e| format!("chain rpc: {e}"))?
+                .into_json()
+                .map_err(|e| format!("chain rpc: {e}"))?,
+        };
         hex::decode(v["raw_state"].as_str().ok_or("no raw_state")?).map_err(|e| e.to_string())
+    }
+
+    /// A call to `method` of `address` with a byte body: through the stand
+    /// (as the owner identity) or the RPC endpoint.
+    pub fn call(&self, address: &str, method: &str, body: &[u8], block_time: u64) -> Res<Value> {
+        match &self.backend {
+            Backend::Stand { .. } => {
+                let t = block_time.to_string();
+                let (c, x) = ((block_time - 1).to_string(), (block_time + 3600).to_string());
+                let args = serde_json::to_string(&format!("0x{}", hex::encode(body))).unwrap();
+                self.stand(&[
+                    "call", "--address", address, "--method", method, "--args-json", &args, "--identity", "package-owner",
+                    "--extra-currencies", "", "--block-time", &t, "--created-at", &c, "--expire-at", &x, "--fuel-fee-shells", "1100",
+                ])
+            }
+            Backend::Rpc { url } => ureq::post(&format!("{url}/call"))
+                .send_json(serde_json::json!({"address": address, "method": method, "body": hex::encode(body), "block_time": block_time}))
+                .map_err(|e| format!("chain rpc: {e}"))?
+                .into_json()
+                .map_err(|e| format!("chain rpc: {e}")),
+        }
     }
 
     /// The registry's next index and the (identity, record commitment)
@@ -185,27 +238,13 @@ impl Chain {
 
     /// Submit a revocation: `index ‖ 20 siblings ‖ signatures`.
     pub fn submit_revoke(&self, body: &[u8], block_time: u64) -> Res<Value> {
-        let t = block_time.to_string();
-        let (c, x) = ((block_time - 1).to_string(), (block_time + 3600).to_string());
-        let args = serde_json::to_string(&format!("0x{}", hex::encode(body))).unwrap();
-        self.stand(&[
-            "call", "--address", &self.registry, "--method", "registry.revoke", "--args-json", &args,
-            "--identity", "package-owner", "--extra-currencies", "", "--block-time", &t, "--created-at", &c,
-            "--expire-at", &x, "--fuel-fee-shells", "1100",
-        ])
+        self.call(&self.registry, "registry.revoke", body, block_time)
     }
 
     /// Submit an enrolment (on the stand, signed by the registry's owner
     /// identity; on a network, through a forwarder).
     pub fn submit_enroll(&self, body: &[u8], block_time: u64) -> Res<Value> {
-        let t = block_time.to_string();
-        let (c, x) = ((block_time - 1).to_string(), (block_time + 3600).to_string());
-        let args = serde_json::to_string(&format!("0x{}", hex::encode(body))).unwrap();
-        self.stand(&[
-            "call", "--address", &self.registry, "--method", "registry.enroll", "--args-json", &args,
-            "--identity", "package-owner", "--extra-currencies", "", "--block-time", &t, "--created-at", &c,
-            "--expire-at", &x, "--fuel-fee-shells", "1100",
-        ])
+        self.call(&self.registry, "registry.enroll", body, block_time)
     }
 }
 

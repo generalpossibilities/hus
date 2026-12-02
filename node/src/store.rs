@@ -40,6 +40,18 @@ impl Store {
         record_commitment(&self.registry, record)
     }
 
+    /// Every record held, with when it was filed.
+    pub fn list(&self) -> Vec<([u8; 32], std::time::SystemTime)> {
+        let Ok(rd) = fs::read_dir(&self.dir) else { return Vec::new() };
+        rd.flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let c: [u8; 32] = hex::decode(name.strip_suffix(".rec")?).ok()?.try_into().ok()?;
+                Some((c, e.metadata().ok()?.modified().ok()?))
+            })
+            .collect()
+    }
+
     /// Delete the record filed under `commitment` (a revoked enrolment).
     pub fn remove(&self, commitment: &[u8; 32]) -> bool {
         fs::remove_file(self.path(commitment)).is_ok()
