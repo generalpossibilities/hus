@@ -59,6 +59,9 @@ pub struct Sealed {
     /// `identity ‖ capture report ‖ encrypted record`, as the nodes store it.
     pub record: Vec<u8>,
     pub commitment: [u8; 32],
+    /// For the device attestation and the agent's signature
+    /// ([`station_challenge`]).
+    pub challenge: [u8; 32],
     pub report: CaptureReport,
     /// Stays on the phone (for the agent's screen), never uploaded.
     pub signals: CaptureSignals,
@@ -80,6 +83,21 @@ pub enum StationError {
 /// Frames tried for each eye's enrolment code: every this-many-th usable
 /// frame (a session has a few hundred).
 const CODE_SAMPLE_EVERY: usize = 12;
+
+/// What the station's device attestation, and the supervising agent's
+/// signature, must carry for a record: `SHA-256("HUS-STATION-v1" ‖ registry
+/// ‖ record commitment)`. The commitment covers the identity, the capture
+/// report and the sealed record, so one genuine attestation can't vouch for
+/// another record, report or registry. Nodes refuse to match a record
+/// without it (`njd-node`, `admission`).
+pub fn station_challenge(registry: &[u8; 64], record_commitment: &[u8; 32]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"HUS-STATION-v1");
+    h.update(registry);
+    h.update(record_commitment);
+    h.finalize().into()
+}
 
 /// `SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)`.
 pub fn record_commitment(registry: &[u8; 64], record: &[u8]) -> [u8; 32] {
@@ -189,7 +207,8 @@ pub fn seal_enrolment(
     record.extend(report.to_bytes());
     record.extend(sealed.to_bytes());
     let commitment = record_commitment(registry, &record);
-    Ok(Sealed { record, commitment, report, signals })
+    let challenge = station_challenge(registry, &commitment);
+    Ok(Sealed { record, commitment, challenge, report, signals })
 }
 
 /// Synthetic reflex sessions, for tests and demos (feature `synth`).

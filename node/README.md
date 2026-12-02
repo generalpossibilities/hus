@@ -270,6 +270,50 @@ On Shellnet (`scripts/shellnet_forwarder_run.sh`):
 | another method (`signup`) | refused |
 | the registry after the attacks | unchanged: 4 enrolled |
 
+## Admission: only vouched records are matched (2026-12-02)
+
+A record is matched, and so can be enrolled, only if the station vouched
+for it (`src/admission.rs`). The evidence carries the record's station
+challenge, `SHA-256("HUS-STATION-v1" ‖ registry ‖ record commitment)`
+(`hus_sdk::station::station_challenge`, C: `hus_station_challenge`), so it
+covers the identity, the capture report and the sealed record. It can be:
+
+- a **device attestation** from the attested HUS app (`hus_attest`:
+  Android key attestation, or Apple App Attest);
+- the **supervising agent's** Ed25519 signature, with a key on the
+  registry's list.
+
+The registry's admission policy (`--admission=<policy.json>`) says which
+are required, and at least one always is. **Every operator checks the
+evidence itself before matching**, so one corrupt operator can't get an
+unvouched record enrolled: the registry needs two signatures.
+
+- **Uploads:** `serve` takes bundles
+  (`{"record", "attestation", "agent"}`) and refuses unvouched ones at the
+  door.
+- **Evidence travels with the record:** `<commitment>.att` in the store,
+  shared in the enrolment job.
+- **Tools:** `vouch` is the agent's tool for signing a record's challenge,
+  and `fetch-revocations` keeps Google's Android revocation list fresh.
+
+This fixes the critical gap found in the internal review: before it,
+anyone who could build a well-formed record could enrol made-up people
+without limit.
+
+On Shellnet (`scripts/shellnet_admission_run.sh`, the policy listing one
+agent):
+
+| Record | Outcome on all three operators |
+|---|---|
+| no evidence | `refused: not admitted (no agent signature)` |
+| signed by an agent not on the list | `refused: not admitted (the agent isn't on this registry's list)` |
+| a newcomer, vouched | `new: signed`, registry count 6 |
+| returning, vouched | admitted, then `refused: already registered` |
+| uploads: no evidence / unlisted agent / vouched | refused / refused / filed |
+
+The full stand demo (`scripts/enrol_run.sh`, every record vouched) gave the
+same outcomes as before.
+
 ## A hand-over on Shellnet (2026-12-02)
 
 `scripts/shellnet_handover_run.sh`, with the forwarder service running:

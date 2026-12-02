@@ -23,9 +23,11 @@ import json
 a=[m['key'] for m in json.load(open('committee.json'))['members']]; b=[m['key'] for m in json.load(open('committee-nr.json'))['members']]
 print('   committee.json matches the node registry:', a==b)"
 enroll() {
-  for i in 0 1 2; do $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i shares-$i $2 4 --audit=0 > enrol-$1-$i.log 2>&1 & done; wait
+  for i in 0 1 2; do $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i shares-$i $2 4 --audit=0 --admission=admission.json > enrol-$1-$i.log 2>&1 & done; wait
   echo "== $1: $(cut -c1-330 enrol-$1-0.log)"; grep -h "njd-node:" enrol-$1-*.log || true
 }
-put() { ./njd-node put store-0 chain/chain.json recs/$1.store | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
+for k in agent; do [ -f $k.json ] || ./njd-node keygen $k.json > /dev/null; done
+python3 -c "import json;print(json.dumps({'agents': [json.load(open('agent.json'))['public']], 'require_agent': True}))" > admission.json
+put() { ./njd-node vouch recs/$1.store chain/chain.json agent.json recs/$1.att > /dev/null; ./njd-node put store-0 chain/chain.json recs/$1.store recs/$1.att | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
 enroll other $(put other)
 enroll lenses $(put lenses)

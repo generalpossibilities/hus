@@ -26,10 +26,12 @@ $N seal-store out/pk.bin recs 4 | tee seal.log
 rm -rf chain store-0 store-1 store-2 shares-0 shares-1 shares-2 epoch-0 epoch-1 epoch-2
 python3 enrol_demo.py setup --sdk $SDK --registry ~/hus-066/registry/contract/target/avm --committee committee.json --out chain
 
-put() { ./njd-node put store-0 chain/chain.json recs/$1.store | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
+for k in agent; do [ -f $k.json ] || ./njd-node keygen $k.json > /dev/null; done
+python3 -c "import json;print(json.dumps({'agents': [json.load(open('agent.json'))['public']], 'require_agent': True}))" > admission.json
+put() { ./njd-node vouch recs/$1.store chain/chain.json agent.json recs/$1.att > /dev/null; ./njd-node put store-0 chain/chain.json recs/$1.store recs/$1.att | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
 enroll() {  # enroll <label> <commitment> [flags…]; audits off unless a flag sets them
   local extra="${*:3}"
-  for i in 0 1 2; do HUS_MPC_TRACE=1 /usr/bin/time -f "maxrss %M KB" $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i shares-$i $2 4 --epoch=epoch-$i --groups=3 $extra --audit=0 > enrol-$1-$i.log 2> trace-$1-$i.log & done; wait
+  for i in 0 1 2; do HUS_MPC_TRACE=1 /usr/bin/time -f "maxrss %M KB" $N enroll committee.json $i key$i.json out/share-$i.bin chain/chain.json store-$i shares-$i $2 4 --epoch=epoch-$i --groups=3 $extra --audit=0 --admission=admission.json > enrol-$1-$i.log 2> trace-$1-$i.log & done; wait
   echo "== $1"; cat enrol-$1-0.log; cut -c1-200 enrol-$1-1.log enrol-$1-2.log; grep -h "phase\|maxrss" trace-$1-0.log || true; grep -h "njd-node:" trace-$1-*.log || true
 }
 reshuffle() {

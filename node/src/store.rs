@@ -52,8 +52,19 @@ impl Store {
             .collect()
     }
 
+    /// The evidence vouching for a record (`admission`), beside it.
+    pub fn put_evidence(&self, commitment: &[u8; 32], evidence: &serde_json::Value) -> Res<()> {
+        let path = self.dir.join(format!("{}.att", hex::encode(commitment)));
+        fs::write(path, evidence.to_string()).map_err(|e| e.to_string())
+    }
+
+    pub fn evidence(&self, commitment: &[u8; 32]) -> Option<serde_json::Value> {
+        serde_json::from_slice(&fs::read(self.dir.join(format!("{}.att", hex::encode(commitment)))).ok()?).ok()
+    }
+
     /// Delete the record filed under `commitment` (a revoked enrolment).
     pub fn remove(&self, commitment: &[u8; 32]) -> bool {
+        let _ = fs::remove_file(self.dir.join(format!("{}.att", hex::encode(commitment))));
         fs::remove_file(self.path(commitment)).is_ok()
     }
 

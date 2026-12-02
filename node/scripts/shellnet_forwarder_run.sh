@@ -17,9 +17,11 @@ json.dump({'shellnet': {'node': s['node'], 'reader': s['reader']}, 'registry': c
            'node_registry': c.get('node_registry'), 'forwarder': 'http://127.0.0.1:9320'}, open('chain-ops.json', 'w'), indent=1)
 PY
 echo "   the operators' chain.json names an owner key: $(grep -c owner_key chain-ops.json || true)"
-put() { ./njd-node put store-0 chain-ops.json recs/$1.store | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
+for k in agent; do [ -f $k.json ] || ./njd-node keygen $k.json > /dev/null; done
+python3 -c "import json;print(json.dumps({'agents': [json.load(open('agent.json'))['public']], 'require_agent': True}))" > admission.json
+put() { ./njd-node vouch recs/$1.store chain-ops.json agent.json recs/$1.att > /dev/null; ./njd-node put store-0 chain-ops.json recs/$1.store recs/$1.att | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
 enroll() {
-  for i in 0 1 2; do $N enroll committee.json $i key$i.json out/share-$i.bin chain-ops.json store-$i shares-$i $2 4 --audit=0 > enrol-$1-$i.log 2>&1 & done; wait
+  for i in 0 1 2; do $N enroll committee.json $i key$i.json out/share-$i.bin chain-ops.json store-$i shares-$i $2 4 --audit=0 --admission=admission.json > enrol-$1-$i.log 2>&1 & done; wait
   echo "== $1: $(python3 -c "import json;d=json.load(open('enrol-$1-0.log'));print(d.get('outcome'), 'submitted:', d.get('submitted'), 'count after:', d.get('registry_count_after'))")"
   grep -h "njd-node:" enrol-$1-*.log || true
 }

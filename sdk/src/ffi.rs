@@ -661,3 +661,20 @@ pub extern "C" fn hus_station_seal(
         }
     }
 }
+
+/// The challenge the station's device attestation and the agent's
+/// signature must carry for a record: `station::station_challenge`.
+/// `registry` 64 bytes, `commitment` 32 bytes, `out` a caller's 32-byte
+/// buffer. Returns 0, or -1 on a null pointer.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_station_challenge(registry: *const u8, commitment: *const u8, out: *mut u8) -> i32 {
+    if registry.is_null() || commitment.is_null() || out.is_null() {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let (r, c) = unsafe { (core::slice::from_raw_parts(registry, 64), core::slice::from_raw_parts(commitment, 32)) };
+    let ch = crate::station::station_challenge(r.try_into().unwrap(), c.try_into().unwrap());
+    unsafe { core::ptr::copy_nonoverlapping(ch.as_ptr(), out, 32) };
+    0
+}

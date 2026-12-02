@@ -12,14 +12,16 @@
 //! njd-node committee-from <chain.json> <addresses.json> <job> <out> → committee.json from the node registry's committee
 //! njd-node forwarder <chain.json with the owner key> [addr]         → relays committee-signed registry calls
 //! njd-node chain-serve <stand chain.json> [addr]                    → the chain RPC other machines' operators use
-//! njd-node serve     <store dir> <chain.json> [addr]                 → the stations' upload endpoint
+//! njd-node serve     <store dir> <chain.json> <policy.json> [addr]   → the stations' upload endpoint (vouched records only)
+//! njd-node fetch-revocations <out file>                             → Google's Android attestation revocation list
 //! njd-node gc        <store dir> <chain.json> [hours]                → delete records never enrolled
-//! njd-node put       <store dir> <chain.json> <record>                 → file a record (as a phone's upload does); its commitment
+//! njd-node vouch     <record> <chain.json> <agent key> <out>          → an agent's evidence for a record
+//! njd-node put       <store dir> <chain.json> <record> [evidence.json] → file a record (as an upload does); its commitment
 //! njd-node audit     <store dir> <chain.json>                          → is every enrolled record here and intact?
 //! njd-node revoke    <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index>
 //! njd-node reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]
 //! njd-node enroll    <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers]
-//!                    [--epoch=<epoch dir>] [--full] [--groups=N] [--audit=N]
+//!                    --admission=<policy.json> [--epoch=<epoch dir>] [--full] [--groups=N] [--audit=N]
 //! ```
 //!
 //! `enroll` is the committee's job for one new record, named by its
@@ -46,6 +48,7 @@
 //! `committee.json`: `{"job": "...", "members": [{"index": 0, "addr": "host:port", "key": "<Ed25519 hex>"}, ...]}`
 //! (in a deployment, the node registry's current committee).
 
+mod admission;
 mod chain;
 mod forwarder;
 mod net;
@@ -221,6 +224,23 @@ fn percent_decode(s: &str) -> Res<String> {
     String::from_utf8(out).map_err(die)
 }
 
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+/// The demo sealers' evidence: the agent's signature over the record's
+/// station challenge (`--agent=<key.json>`, with `--chain=` for the registry).
+fn demo_evidence(args: &[String], record: &[u8]) -> Res<Option<Value>> {
+    let Some(agent) = args.iter().find_map(|a| a.strip_prefix("--agent=")) else { return Ok(None) };
+    let chain_path = args.iter().find_map(|a| a.strip_prefix("--chain=")).ok_or("--agent needs --chain=<chain.json>")?;
+    let ch = chain::Chain::open(chain_path)?;
+    let registry = chain::address_bytes(&ch.registry)?;
+    let key = signing_key(agent)?;
+    let ch_c = hus_sdk::station::station_challenge(&registry, &chain::record_commitment(&registry, record));
+    let sig = ed25519_dalek::Signer::sign(&key, &ch_c).to_bytes();
+    Ok(Some(admission::evidence_json(None, Some((&key.verifying_key().to_bytes(), &sig)))))
+}
+
 /// A job runs only with this epoch's committee: `committee.json` must list
 /// the node registry's committee (when the chain names one) and the HUS
 /// registry's, in the same order (operator index = signature index), and
@@ -332,6 +352,7 @@ fn run(args: &[String]) -> Res<Value> {
                 ("late", 83, 83, 0, 0),
                 ("late-again", 83, 83, 1, 0),
                 ("other-again", 82, 82, 0, 0),
+                ("newcomer", 84, 84, 0, 0),
             ];
             let mut sizes = 0;
             for (name, eyes, id, visit, reasons) in people {
@@ -345,6 +366,9 @@ fn run(args: &[String]) -> Res<Value> {
                 bytes.extend(rec.to_bytes());
                 sizes = bytes.len();
                 fs::write(out.join(format!("{name}.store")), &bytes).map_err(die)?;
+                if let Some(ev) = demo_evidence(args, &bytes)? {
+                    fs::write(out.join(format!("{name}.att")), ev.to_string()).map_err(die)?;
+                }
             }
             Ok(json!({"records": people.iter().map(|p| p.0).collect::<Vec<_>>(), "record_bytes": sizes, "fingers": lay.fingers}))
         }
@@ -394,6 +418,9 @@ fn run(args: &[String]) -> Res<Value> {
                 let sealed = seal_enrolment(&input, &lay, &identity, &registry, &pk, &cipher, &mut rand::rngs::OsRng)
                     .map_err(|e| format!("{name}: {e:?}"))?;
                 fs::write(out.join(format!("{name}.store")), &sealed.record).map_err(die)?;
+                if let Some(ev) = demo_evidence(args, &sealed.record)? {
+                    fs::write(out.join(format!("{name}.att")), ev.to_string()).map_err(die)?;
+                }
                 report.push(json!({"name": name, "reasons": sealed.report.reasons, "commitment": hex::encode(sealed.commitment),
                     "record_bytes": sealed.record.len(), "seconds": t.elapsed().as_secs_f64()}));
             }
@@ -680,33 +707,45 @@ fn run(args: &[String]) -> Res<Value> {
         }
         Some("serve") => {
             // The upload endpoint stations post sealed records to (never
-            // phones directly: a node would see their IP and timing).
-            let usage = "serve <store dir> <chain.json> [listen addr]";
+            // phones directly: a node would see their IP and timing). Only
+            // records the station vouched for are filed (src/admission.rs).
+            let usage = "serve <store dir> <chain.json> <admission policy.json> [listen addr]";
             let ch = chain::Chain::open(args.get(2).ok_or(usage)?)?;
-            let st = store::Store::open(Path::new(args.get(1).ok_or(usage)?), chain::address_bytes(&ch.registry)?)?;
-            let addr = args.get(3).map(String::as_str).unwrap_or("127.0.0.1:9310");
+            let registry = chain::address_bytes(&ch.registry)?;
+            let st = store::Store::open(Path::new(args.get(1).ok_or(usage)?), registry)?;
+            let policy = admission::Policy::open(Path::new(args.get(3).ok_or(usage)?))?;
+            let addr = args.get(4).map(String::as_str).unwrap_or("127.0.0.1:9310");
             let server = tiny_http::Server::http(addr).map_err(|e| e.to_string())?;
             eprintln!("njd-node: uploads on {addr}");
-            const MAX_RECORD: u64 = 64 * 1024;
+            const MAX_BUNDLE: u64 = 256 * 1024;
             for mut req in server.incoming_requests() {
                 let url = req.url().to_string();
                 let reply = (|| -> Res<Value> {
                     match (req.method(), url.as_str()) {
                         (tiny_http::Method::Get, "/health") => Ok(json!({"ok": true})),
                         (tiny_http::Method::Post, "/records") => {
+                            // {"record": hex, "attestation": …, "agent": …}
                             let mut b = Vec::new();
-                            std::io::Read::read_to_end(&mut std::io::Read::take(req.as_reader(), MAX_RECORD + 1), &mut b).map_err(die)?;
-                            if b.len() as u64 > MAX_RECORD {
-                                return Err("record too large".into());
+                            std::io::Read::read_to_end(&mut std::io::Read::take(req.as_reader(), MAX_BUNDLE + 1), &mut b).map_err(die)?;
+                            if b.len() as u64 > MAX_BUNDLE {
+                                return Err("bundle too large".into());
                             }
+                            let bundle: Value = serde_json::from_slice(&b).map_err(|_| "not a bundle (JSON with record, attestation, agent)")?;
+                            let record = hex::decode(bundle["record"].as_str().unwrap_or("")).map_err(|_| "record must be hex")?;
                             // identity ‖ capture report ‖ an encrypted record of the right shape.
-                            let ok = b.len() > 32 + REPORT_BYTES
-                                && CaptureReport::from_bytes(&b[32..]).is_some()
-                                && Record::from_bytes(&b[32 + REPORT_BYTES..]).is_some();
+                            let ok = record.len() > 32 + REPORT_BYTES
+                                && CaptureReport::from_bytes(&record[32..]).is_some()
+                                && Record::from_bytes(&record[32 + REPORT_BYTES..]).is_some();
                             if !ok {
                                 return Err("not a sealed record".into());
                             }
-                            Ok(json!({"commitment": hex::encode(st.put(&b)?)}))
+                            let c = st.commitment(&record);
+                            let evidence = json!({"attestation": bundle["attestation"], "agent": bundle["agent"]});
+                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+                            let vouched = admission::admit(&policy, &registry, &c, Some(&evidence), now).map_err(|e| format!("not admitted: {e}"))?;
+                            st.put(&record)?;
+                            st.put_evidence(&c, &evidence)?;
+                            Ok(json!({"commitment": hex::encode(c), "vouched": vouched}))
                         }
                         (tiny_http::Method::Get, u) if u.starts_with("/records/") => {
                             let c = hex32(&json!(&u["/records/".len()..]))?;
@@ -722,6 +761,20 @@ fn run(args: &[String]) -> Res<Value> {
                 let _ = req.respond(tiny_http::Response::from_string(v.to_string()).with_status_code(code));
             }
             Ok(json!({"stopped": true}))
+        }
+        Some("fetch-revocations") => {
+            // Google's Android attestation revocation list, for the admission
+            // policy's revocations_file (its age is bounded by the policy).
+            let out = args.get(1).ok_or("fetch-revocations <out file>")?;
+            let r = std::process::Command::new("curl")
+                .args(["-sSf", "--max-time", "60", "-o", out, "https://android.googleapis.com/attestation/status"])
+                .status()
+                .map_err(die)?;
+            if !r.success() {
+                return Err("could not fetch the revocation list".into());
+            }
+            let n = read_json(out)?["entries"].as_object().map(|e| e.len()).unwrap_or(0);
+            Ok(json!({"saved": out, "entries": n}))
         }
         Some("gc") => {
             // Records never enrolled within the limit are deleted: uploads
@@ -742,11 +795,24 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(json!({"deleted": deleted, "enrolled": enrolled.len()}))
         }
+        Some("vouch") => {
+            // An agent vouches for a record: its signature over the record's
+            // station challenge, as evidence for admission (src/admission.rs).
+            let usage = "vouch <record> <chain.json> <agent key.json> <out evidence.json>";
+            let record = fs::read(args.get(1).ok_or(usage)?).map_err(die)?;
+            let a = [format!("--agent={}", args.get(3).ok_or(usage)?), format!("--chain={}", args.get(2).ok_or(usage)?)];
+            let ev = demo_evidence(&a, &record)?.expect("agent given");
+            fs::write(args.get(4).ok_or(usage)?, ev.to_string()).map_err(die)?;
+            Ok(json!({"vouched_by": ev["agent"]["key"]}))
+        }
         Some("put") => {
-            let [dir, ch, file] = [1, 2, 3].map(|i| args.get(i).cloned().unwrap_or_default());
+            let [dir, ch, file, ev] = [1, 2, 3, 4].map(|i| args.get(i).cloned().unwrap_or_default());
             let ch = chain::Chain::open(&ch)?;
             let st = store::Store::open(Path::new(&dir), chain::address_bytes(&ch.registry)?)?;
             let c = st.put(&fs::read(&file).map_err(die)?)?;
+            if !ev.is_empty() {
+                st.put_evidence(&c, &read_json(&ev)?)?;
+            }
             Ok(json!({"commitment": hex::encode(c)}))
         }
         Some("audit") => {
@@ -896,6 +962,9 @@ fn run(args: &[String]) -> Res<Value> {
             let shares = store::Shares::open(Path::new(&args[7]))?;
             let new_c = hex32(&json!(args[8]))?;
             let lay = layout(args.get(9).filter(|a| !a.starts_with("--")))?;
+            let policy = admission::Policy::open(Path::new(
+                args.iter().find_map(|a| a.strip_prefix("--admission=")).ok_or("enroll needs --admission=<policy.json>")?,
+            ))?;
             let t = Instant::now();
 
             // 1. The chain: who is enrolled, and the next index. Records and
@@ -953,6 +1022,27 @@ fn run(args: &[String]) -> Res<Value> {
             };
             let (new_raw, new_rec) = load(&new_c)?;
             let identity: [u8; 32] = new_raw[..32].try_into().unwrap();
+            // Admission: the station must have vouched for the new record.
+            // Operators share the evidence they hold (it proves itself), and
+            // each checks it before any matching.
+            let mine_ev = st.evidence(&new_c).map(|v| v.to_string()).unwrap_or_default();
+            let [evp, evn] = e.broadcast(mine_ev.clone().into_bytes());
+            let offered: Vec<Value> =
+                [mine_ev.into_bytes(), evp, evn].iter().filter(|b| !b.is_empty()).filter_map(|b| serde_json::from_slice(b).ok()).collect();
+            // The first that verifies; failing that, the first offered, so
+            // the refusal says why it failed.
+            let evidence = offered
+                .iter()
+                .find(|v| admission::admit(&policy, &registry, &new_c, Some(v), now_secs()).is_ok())
+                .or(offered.first())
+                .cloned();
+            let vouched = match admission::admit(&policy, &registry, &new_c, evidence.as_ref(), now_secs()) {
+                Ok(v) => v,
+                Err(why) => return Ok(json!({"operator": me, "outcome": format!("refused: not admitted ({why})")})),
+            };
+            if let Some(ev) = &evidence {
+                st.put_evidence(&new_c, ev)?; // it verified: it vouches here too
+            }
             if enrolled.iter().any(|(id, _)| *id == identity) {
                 return Ok(json!({"operator": me, "outcome": "identity already enrolled"}));
             }
@@ -1042,7 +1132,7 @@ fn run(args: &[String]) -> Res<Value> {
             for (rc, a) in reconverted.iter().zip(&s.converted) {
                 shares.save(rc, me, &tag(rc), a)?;
             }
-            let summary = json!({"node_epoch": node_epoch, "report_reasons": report.map(|r| r.reasons), "revoked_in_epoch": epoch_revoked.len(), "pruned": pruned, "audited": audited, "stage1_positions": positions, "stage1_groups": if positions > 0 { groups_n } else { 0 }, "close": s.close.len(), "recent": enrolled.len(), "full": full,
+            let summary = json!({"vouched": vouched, "node_epoch": node_epoch, "report_reasons": report.map(|r| r.reasons), "revoked_in_epoch": epoch_revoked.len(), "pruned": pruned, "audited": audited, "stage1_positions": positions, "stage1_groups": if positions > 0 { groups_n } else { 0 }, "close": s.close.len(), "recent": enrolled.len(), "full": full,
                 "from_kept_shares": kept.len(), "converted": recs.len() + 1, "records_received": received, "and_gates": s.cost.and_gates});
             if s.duplicate {
                 return Ok(json!({"operator": me, "outcome": "refused: already registered", "job": summary,
@@ -1079,7 +1169,7 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | committee-from | handover | forwarder | chain-serve | serve | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | vouch | committee-from | handover | forwarder | chain-serve | serve | fetch-revocations | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
     }
 }
 

@@ -19,7 +19,9 @@ import json, sys
 keys = json.loads(sys.argv[1]) + [sys.argv[2]]
 print(json.dumps({"job": "cross-machine-demo-1", "members": [{"index": i, "addr": f"127.0.0.1:{9200+i}", "key": k} for i, k in enumerate(keys)]}))
 PY
-scp -q committee.json njd-cloud:/tmp/njd-net-committee.json && NS committee > /dev/null
+$B keygen agent.json > /dev/null
+python3 -c "import json;print(json.dumps({'agents': [json.load(open('agent.json'))['public']], 'require_agent': True}))" > admission.json
+scp -q committee.json njd-cloud:/tmp/njd-net-committee.json && scp -q admission.json njd-cloud:/tmp/njd-net-admission.json && NS committee > /dev/null
 
 op2() {  # op2 <log> <args…>: operator 2 here, in the background
   local log=$1; shift
@@ -39,14 +41,16 @@ echo "== the station seals records here and uploads them to node1"
 $B seal-store out/pk.bin recs 4 > /dev/null
 declare -A C
 for n in stored returning lenses stranger other other-again late; do
-  C[$n]=$(curl -s --data-binary @recs/$n.store http://127.0.0.1:9310/records | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])")
+  $B vouch recs/$n.store chain.json agent.json recs/$n.att > /dev/null
+  C[$n]=$(python3 -c "import json;print(json.dumps({'record': open('recs/$n.store','rb').read().hex(), **json.load(open('recs/$n.att'))}))" \
+    | curl -s --data-binary @- http://127.0.0.1:9310/records | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])")
 done
-echo "   uploaded 7; a bad upload: $(head -c 9000 /dev/urandom | curl -s --data-binary @- http://127.0.0.1:9310/records)"
+echo "   uploaded 7 vouched bundles; an unvouched one: $(python3 -c "import json;print(json.dumps({'record': open('recs/late.store','rb').read().hex(), 'attestation': None, 'agent': None}))" | curl -s --data-binary @- http://127.0.0.1:9310/records)"
 
 E() {  # E <label> <commitment> [flags…]
   local label=$1 c=$2; shift 2
   echo "== $label"
-  op2 e-$label enroll committee.json 2 key2.json out/share-2.bin chain.json store-2 shares-2 $c 4 --epoch=epoch-2 --groups=2 "$@" --audit=0
+  op2 e-$label enroll committee.json 2 key2.json out/share-2.bin chain.json store-2 shares-2 $c 4 --epoch=epoch-2 --groups=2 "$@" --audit=0 --admission=admission.json
   R=$(NS enroll $label $c "$@"); wait $OP2; show "$R" e-$label
 }
 E stored ${C[stored]}

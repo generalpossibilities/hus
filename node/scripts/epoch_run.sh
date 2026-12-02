@@ -28,10 +28,12 @@ for i in 0 1 2; do $N dkg committee.json $(idx $i) key$i.json out > dkg-$i.log 2
 cut -c1-160 dkg-0.log
 $N seal-store out/pk.bin recs 4 > /dev/null
 
-put() { ./njd-node put store-0 chain/chain.json recs/$1.store | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
+for k in agent; do [ -f $k.json ] || ./njd-node keygen $k.json > /dev/null; done
+python3 -c "import json;print(json.dumps({'agents': [json.load(open('agent.json'))['public']], 'require_agent': True}))" > admission.json
+put() { ./njd-node vouch recs/$1.store chain/chain.json agent.json recs/$1.att > /dev/null; ./njd-node put store-0 chain/chain.json recs/$1.store recs/$1.att | python3 -c "import json,sys;print(json.load(sys.stdin)['commitment'])"; }
 enroll() {  # enroll <label> <commitment> <committee file> <share dir> <key numbers…>
   local label=$1 c=$2 cf=$3 sd=$4; shift 4
-  for i in "$@"; do $N enroll $cf $(idx $i $cf) key$i.json $sd/share-$(idx $i $cf).bin chain/chain.json store-$i shares-$i $c 4 --audit=0 \
+  for i in "$@"; do $N enroll $cf $(idx $i $cf) key$i.json $sd/share-$(idx $i $cf).bin chain/chain.json store-$i shares-$i $c 4 --audit=0 --admission=admission.json \
     > enrol-$label-$i.log 2>&1 & done; wait
   echo "== $label"; for i in "$@"; do echo "   key$i: $(cut -c1-230 enrol-$label-$i.log)"; done
 }
