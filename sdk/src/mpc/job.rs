@@ -18,9 +18,11 @@ use alloc::vec::Vec;
 use super::cipher::{decrypt_into_shares as body_into_shares, lowmc_keystream};
 use super::custody::{cipher_key, decrypt_into_shares, SharedSecret};
 use super::fusion::fuse;
-use super::iris::{iris_shift_counts, iris_shift_counts_ring, to_ring_irises, RingIris, SharedIris};
+use super::iris::{iris_counts_auth, iris_shift_counts, iris_shift_counts_ring, to_ring_irises, RingIris, SharedIris};
+use crate::iris::MIN_COMPARED_BITS;
+use super::arith::to_int;
 use super::arith::{auth_from_bits, stored, Arith, Auth, Macs};
-use super::malicious::{verify_macs, verify_then_open, Abort};
+use super::malicious::{check_macs, verify_macs, verify_then_open, Abort};
 use super::mcc::{mcc_match, mcc_match_ring, or_groups, to_ring_fingers, RingFinger, SharedFinger};
 use super::rss::{Bits, Engine};
 use crate::cipher::lowmc::LowMc;
@@ -343,6 +345,7 @@ fn ring_parts(layout: &Layout, flat: &Auth) -> (Vec<RingIris>, Vec<RingFinger>) 
 /// A stored person to compare against: ring shares kept from an earlier
 /// job, or the encrypted record when there are none (or they can't be
 /// used), to be converted now.
+#[derive(Clone, Copy)]
 pub enum Candidate<'a> {
     Shares(&'a Arith),
     Record(&'a Record),
@@ -356,7 +359,56 @@ pub struct Screening {
     pub new_shares: Arith,
     /// Ring shares of the candidates given as records, in their order.
     pub converted: Vec<Arith>,
+    /// Positions of the shuffled store that stage 1 found close (opened:
+    /// anonymous positions, not registry entries). Empty without a store.
+    pub close: Vec<usize>,
     pub cost: JobCost,
+}
+
+/// Stage 1's test, for one eye pairing at one shift: at least
+/// [`MIN_COMPARED_BITS`] bits compared and a raw distance below 3/8, i.e.
+/// `3n − 8d − 1 ≥ 0`. Fusion counts iris evidence only up to a normalized
+/// distance of 0.34, which with at most 2,048 bits is a raw distance of at
+/// most 0.3525, so every pairing fusion could count passes, with margin.
+pub const STAGE1_NUM: u64 = 3;
+pub const STAGE1_DEN: u64 = 8;
+/// Positions screened per batch in stage 1.
+pub const STAGE1_CHUNK: usize = 64;
+
+fn sub_coin(coin: &[u8; 32], what: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest([b"HUS-JOB-COIN/".as_slice(), what, coin].concat()).into()
+}
+
+/// Stage 1: one shared bit per shuffled position, "some eye pairing is
+/// close at some shift" ([`STAGE1_NUM`]/[`STAGE1_DEN`]). The counts are dot
+/// products on the ring (stored irises as second operands, no MACs
+/// needed); only the two signs per lane go back to bits.
+fn iris_screen(e: &mut Engine, macs: &mut Macs, layout: &Layout, ni: &[RingIris], shuffled: &[Arith]) -> Bits {
+    let mut out = Vec::new();
+    for chunk in shuffled.chunks(STAGE1_CHUNK) {
+        let flats: Vec<Auth> = chunk.iter().map(stored).collect();
+        let parts: Vec<Vec<RingIris>> = flats.iter().map(|f| ring_parts(layout, f).0).collect();
+        let mut pairs = Vec::with_capacity(4 * chunk.len());
+        for si in &parts {
+            for i in 0..2 {
+                for j in 0..2 {
+                    pairs.push((&ni[i], &si[j]));
+                }
+            }
+        }
+        let (both, shifts) = iris_counts_auth(e, macs, &pairs, DEFAULT_MAX_SHIFT, 2);
+        let lanes = both.lanes() / 2;
+        let (d, n) = (both.slice(0, lanes), both.slice(lanes, lanes));
+        let close = n.scale(STAGE1_NUM).sub(&d.scale(STAGE1_DEN)).add_const(macs, u64::MAX);
+        let enough = n.add_const(macs, (MIN_COMPARED_BITS as u64).wrapping_neg());
+        // |3n|, |8d| ≤ 8·2048 < 2¹⁵: 16 bits hold both signs.
+        let int = to_int(e, &Arith::concat(&[&close.v, &enough.v]), 16);
+        let sign = &int.planes[15];
+        let ok = e.and(&sign.slice(0, lanes).not(), &sign.slice(lanes, lanes).not());
+        out.push(or_groups(e, &ok, 4 * shifts));
+    }
+    Bits::concat(&out.iter().collect::<Vec<_>>())
 }
 
 /// The committee's whole decision for a new record against every stored
@@ -384,6 +436,37 @@ pub fn screen(
     threshold: u32,
     coin: [u8; 32],
 ) -> Result<Screening, Abort> {
+    screen_epoch(e, sk, cipher, layout, new, &[], candidates, threshold, coin)
+}
+
+/// The two-stage screen:
+///
+/// 1. decrypt and convert the new record, as in [`screen`];
+/// 2. **stage 1** over `shuffled`, the epoch's shuffled store
+///    ([`super::shuffle`]): an iris test per position ([`iris_screen`]);
+///    check the MACs (keeping `α`, [`check_macs`]) and the AND gates, then
+///    open which positions are close. Positions are anonymous: the
+///    operators learn how many are close and, within an epoch, whether two
+///    attempts were close to the same one, never which registry entry;
+/// 3. **stage 2**: the full comparison, as in [`screen`], against the close
+///    positions and every `recent` candidate (enrolled since the shuffle),
+///    and one bit opened.
+///
+/// A duplicate whose irises are hidden (patterned lenses) passes stage 1
+/// unseen unless it is in `recent`: flagged captures must go through
+/// [`screen`] against everyone.
+#[allow(clippy::too_many_arguments)]
+pub fn screen_epoch(
+    e: &mut Engine,
+    sk: &SharedSecret,
+    cipher: &LowMc,
+    layout: &Layout,
+    new: &Record,
+    shuffled: &[Arith],
+    recent: &[Candidate],
+    threshold: u32,
+    coin: [u8; 32],
+) -> Result<Screening, Abort> {
     let (g0, r0, s0) = (e.and_gates, e.rounds, e.sent_bits);
     let trace = std::env::var_os("HUS_MPC_TRACE").is_some();
     let mut mark = (std::time::Instant::now(), e.and_gates, e.sent_bits);
@@ -407,7 +490,24 @@ pub fn screen(
     phase(e, "new record");
     let (ni, nf) = ring_parts(layout, &new_flat);
 
-    // 2–3. Candidates in chunks, so memory doesn't grow with the registry.
+    // Stage 1 over the shuffled store.
+    let mut close = Vec::new();
+    if !shuffled.is_empty() {
+        let bits = iris_screen(e, &mut macs, layout, &ni, shuffled);
+        phase(e, "stage 1");
+        check_macs(e, &mut macs, sub_coin(&coin, b"stage1-macs"))?;
+        super::dzk::verify_gates(e, sub_coin(&coin, b"stage1-gates"))?;
+        let opened = super::dzk::open_checked(e, &bits)?;
+        e.log = Some(Vec::new());
+        close = (0..shuffled.len()).filter(|&k| opened[k]).collect();
+        phase(e, "stage 1 open");
+    }
+    let mut all: Vec<Candidate> = close.iter().map(|&k| Candidate::Shares(&shuffled[k])).collect();
+    all.extend_from_slice(recent);
+    let candidates = &all[..];
+
+    // Stage 2 (or the only stage): candidates in chunks, so memory doesn't
+    // grow with the registry.
     let mut converted = Vec::new();
     let mut verdicts = Vec::new();
     for chunk in candidates.chunks(SCREEN_CHUNK) {
@@ -467,6 +567,7 @@ pub fn screen(
         duplicate: opened[0],
         new_shares: new_flat.v,
         converted,
+        close,
         cost: JobCost { and_gates: e.and_gates - g0, rounds: e.rounds - r0, sent_bits: e.sent_bits - s0 },
     })
 }
@@ -549,6 +650,98 @@ mod tests {
     use rand::SeedableRng;
 
     use super::demo_template as template;
+
+    #[test]
+    #[ignore = "measurement; run with --nocapture"]
+    fn stage1_cost_per_position() {
+        let layout = Layout::default();
+        let cipher = LowMc::prototype(25);
+        let mut e = Engine::new([110; 32]);
+        let (pk, sk) = super::super::custody::dkg(&mut e, &[111; 32], &[[112; 32], [113; 32], [114; 32]]);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(115);
+        let t = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
+        let r = Record::seal(&pk, &cipher, &template(&layout, 81, 81, 0), &mut rng);
+        let one = screen(&mut e, &sk, &cipher, &layout, &r, &[], t, [116; 32]).unwrap().new_shares;
+        let probe = Record::seal(&pk, &cipher, &template(&layout, 85, 85, 1), &mut rng);
+        let mut prev: Option<(u64, u64, f64)> = None;
+        for n in [64usize, 320] {
+            let store = vec![one.clone(); n];
+            let t0 = std::time::Instant::now();
+            let s = screen_epoch(&mut e, &sk, &cipher, &layout, &probe, &store, &[], t, [117; 32]).unwrap();
+            let secs = t0.elapsed().as_secs_f64();
+            assert!(!s.duplicate && s.close.is_empty());
+            if let Some((b, g, t)) = prev {
+                let k = (n - 64) as f64;
+                std::println!(
+                    "stage 1 per position, 4 fingers: {:.2} KiB per operator, {:.0} ANDs, {:.1} ms (simulating all three operators)",
+                    (s.cost.sent_bits - b) as f64 / 8.0 / 1024.0 / 3.0 / k,
+                    (s.cost.and_gates - g) as f64 / k,
+                    (secs - t) * 1000.0 / k
+                );
+            }
+            prev = Some((s.cost.sent_bits, s.cost.and_gates, secs));
+        }
+    }
+
+    #[test]
+    fn the_two_stage_screen() {
+        use super::super::arith::Macs;
+        use super::super::malicious::verify_macs;
+        use super::super::shuffle::shuffle_block;
+        let layout = Layout { fingers: 2, ..Layout::default() };
+        let cipher = LowMc::prototype(25);
+        let mut e = Engine::new([90; 32]);
+        let (pk, sk) = super::super::custody::dkg(&mut e, &[91; 32], &[[92; 32], [93; 32], [94; 32]]);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(95);
+        let t = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
+        let seal = |rng: &mut rand::rngs::StdRng, eyes, id, visit| Record::seal(&pk, &cipher, &template(&layout, eyes, id, visit), rng);
+        let keep = |a: &Arith| -> Arith {
+            let mut b = a.clone();
+            b.parts.iter_mut().for_each(|p| p.iter_mut().for_each(|v| *v &= 0xffff));
+            b
+        };
+        // Four enrolled people, their kept shares shuffled for the epoch.
+        let enrolled: Vec<Arith> = [80u64, 81, 82, 83]
+            .iter()
+            .enumerate()
+            .map(|(k, &id)| {
+                let r = seal(&mut rng, id, id, 0);
+                keep(&screen(&mut e, &sk, &cipher, &layout, &r, &[], t, [100 + k as u8; 32]).unwrap().new_shares)
+            })
+            .collect();
+        let mut macs = Macs::new(&mut e);
+        let shuffled: Vec<Arith> = shuffle_block(&mut e, &mut macs, &enrolled, b"test epoch", 0).iter().map(keep).collect();
+        verify_macs(&mut e, &mut macs, [96; 32]).unwrap();
+
+        let again = seal(&mut rng, 80, 80, 1);
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, &shuffled, &[], t, [97; 32]).unwrap();
+        assert!(s.duplicate, "the same person, found through stage 1");
+        assert_eq!(s.close.len(), 1, "one close position: {:?}", s.close);
+        let one = s.cost;
+        let stranger = seal(&mut rng, 84, 84, 1);
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &stranger, &shuffled, &[], t, [98; 32]).unwrap();
+        assert!(!s.duplicate && s.close.is_empty(), "a stranger: nothing close ({:?})", s.close);
+        let none = s.cost;
+        // Enrolled since the shuffle: compared in full as recent.
+        let others: Vec<Arith> = shuffled.iter().filter(|a| !a.parts.is_empty()).cloned().collect();
+        let without: Vec<Arith> = others.into_iter().enumerate().filter(|(k, _)| *k != 0).map(|(_, a)| a).collect();
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, &without, &[Candidate::Shares(&enrolled[0])], t, [99; 32]).unwrap();
+        assert!(s.duplicate, "found among the recent");
+        // Behind patterned lenses: stage 1 can't see the irises, so only the
+        // full screen (the flagged path) catches it.
+        let lenses = seal(&mut rng, 95, 80, 1);
+        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &lenses, &shuffled, &[], t, [101; 32]).unwrap();
+        assert!(!s.duplicate && s.close.is_empty(), "lenses pass the two-stage screen: the residual risk");
+        let all: Vec<Candidate> = enrolled.iter().map(Candidate::Shares).collect();
+        assert!(screen(&mut e, &sk, &cipher, &layout, &lenses, &all, t, [102; 32]).unwrap().duplicate, "the flagged path catches it");
+        std::println!(
+            "two-stage, 4 shuffled positions, 2 fingers: nothing close {} KiB, {} ANDs; one close {} KiB, {} ANDs (all three operators)",
+            none.sent_bits / 8 / 1024,
+            none.and_gates,
+            one.sent_bits / 8 / 1024,
+            one.and_gates
+        );
+    }
 
     #[test]
     fn a_simulated_committee_matches_records_from_the_chain() {

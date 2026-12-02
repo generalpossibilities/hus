@@ -22,7 +22,8 @@ njd-node match <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec
 njd-node seal-store <pk.bin> <out> [fingers]                 enrolment records: identity ‖ record
 njd-node put <store dir> <chain.json> <record>               file a record (an upload); prints its commitment
 njd-node audit <store dir> <chain.json>                      is every enrolled record held and intact?
-njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers]
+njd-node reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]
+njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers] [--epoch=<dir>] [--full]
 ```
 
 `committee.json` lists the three members:
@@ -150,6 +151,59 @@ irises and 4 fingers; records are 8,684 bytes.
 The stand lets one process at a time hold its state, so operators that
 share one wait their turn. On a network each operator reads through its own
 RPC endpoint.
+
+## The two-stage screen (2026-12-02)
+
+- **`reshuffle`** starts an epoch. It converts any enrolled record whose
+  kept shares the operators don't all agree on, then shuffles everyone's
+  shares obliviously (`hus_sdk::mpc::shuffle`, MAC-checked). Each operator
+  writes `<epoch dir>`: the positions' shares, plus `epoch.json`, which
+  lists the members sorted by commitment (who is in the epoch, not where).
+- **`enroll --epoch=<dir>`** uses the epoch only if all three operators
+  hold the same one and every member is still enrolled.
+  - **Stage 1** screens every shuffled position by iris (raw distance
+    below 3/8 at some shift, for some eye pairing) and opens which
+    positions are close.
+  - **Stage 2** compares the close positions, plus everyone enrolled since
+    the shuffle ("recent"), in full, and opens one bit.
+- **`--full`** is for captures the agent station flags (odd liveness or
+  lens checks). It ignores the epoch and compares with everyone in full.
+
+**What the operators learn:** how many positions are close, and within an
+epoch, whether two attempts were close to the same anonymous position.
+Never which registry entry. People enrolled since the shuffle are compared
+in full with nothing opened, because their positions would be known.
+
+**Accepted residual:** a duplicate behind patterned lenses that the
+station doesn't flag isn't close in stage 1, so it enrols. Only `--full`
+catches it.
+
+On node1 (4 fingers), operator 0's figures:
+
+| Job | Path | Outcome | Sent per operator |
+|---|---|---|---|
+| stored, stranger, other | full (no epoch yet) | `new: signed` | 3.3–4.3 MB |
+| returning | full | `refused` | 3.8 MB |
+| reshuffle, 3 people | | shuffled | 6.9 MB |
+| returning | stage 1: 3 positions, 1 close | `refused` | 3.8 MB |
+| lenses, flagged | `--full`, 3 people | `refused` | 4.8 MB |
+| late (new after the shuffle) | stage 1, nothing close | `new: signed` | 3.3 MB |
+| late again | recent pool | `refused` | 3.8 MB |
+| lenses, not flagged | stage 1, nothing close | `new: signed` (the residual) | 3.8 MB |
+| returning, after the heal drill | stage 1 + recent | `refused` | 4.8 MB |
+| returning, record lost everywhere | | stopped | |
+
+**Costs:**
+
+- **Stage 1:** about 4 KB, 15,600 AND gates and 10 ms of CPU per stored
+  person per operator (measured over 256 positions on node1).
+- **Full comparison:** about 0.5 MB per person.
+- **Reshuffle:** about 2.3 MB per stored person per operator per epoch.
+
+A million people would mean about 4 GB and about 3 CPU-hours per operator
+per enrolment for stage 1, split across cores and groups. With 6 cores
+that's about 30 minutes; with 100 groups on their own committees, under a
+minute.
 
 ## Kept shares used without MACs (2026-12-02)
 
@@ -325,8 +379,10 @@ gates of each phase.
   account's owner. Today it's the local stand only.
 - **Matching that scales:** each enrolment costs about 0.5 MB and about
   1 s of proof CPU per enrolled person per operator. Next:
-  - two stages: screen everyone cheaply (irises and a cheap finger check),
-    then run the full comparison for a few people, picked obliviously;
+  - groups screened in parallel (by cores, then by committees), with
+    their results combined in shares;
+  - the agent station's flag for `--full`, and revocation inside an
+    epoch;
   - faster proofs: the first round from the bit log, and threads;
   - hand kept shares over to a new committee, and refresh them, with the
     key.

@@ -251,6 +251,40 @@ fn open_ring_agreed(e: &mut Engine, a: &Arith) -> Result<Vec<u64>, Abort> {
 }
 
 /// Check the MAC of every ring product recorded in `macs` (and forget
+/// them) **without opening `α`**, so the same key and every authenticated
+/// value stay usable afterwards. A random shared `s` and its MAC `α·s` are
+/// made first, *before* the coin, so a cheater can't fit an error to the
+/// coefficients. Then `u = s + Σ r·z` is opened (uniform, thanks to `s`)
+/// and `(α·s + Σ r·(α·z)) − α·u`, computed locally from the shares of `α`,
+/// must open to zero.
+pub fn check_macs(e: &mut Engine, macs: &mut Macs, coin: [u8; 32]) -> Result<(), Abort> {
+    let wires = core::mem::take(&mut macs.wires);
+    let s = Arith { lanes: 1, parts: e.random_ring(1) };
+    let ms = super::arith::mul(e, macs.alpha(), &s);
+    let coin = fresh_coin(e, coin)?;
+    let mut h = Sha256::new();
+    h.update(b"HUS-MPC-MACS-KEEP");
+    h.update(coin);
+    let mut stream = <rand::rngs::StdRng as rand::SeedableRng>::from_seed(h.finalize().into());
+    let (mut u, mut w) = (s, ms);
+    for (z, m) in wires {
+        for l in 0..z.lanes {
+            let r = rand::RngCore::next_u64(&mut stream);
+            for i in 0..3 {
+                u.parts[i][0] = u.parts[i][0].wrapping_add(r.wrapping_mul(z.parts[i][l]));
+                w.parts[i][0] = w.parts[i][0].wrapping_add(r.wrapping_mul(m.parts[i][l]));
+            }
+        }
+    }
+    let uo = open_ring_agreed(e, &u)?[0];
+    let t = w.sub(&macs.alpha().scale(uo));
+    if open_ring_agreed(e, &t)?[0] != 0 {
+        return Err(Abort::Mac);
+    }
+    Ok(())
+}
+
+/// Check the MAC of every ring product recorded in `macs` (and forget
 /// them). A coin drawn now gives each value-and-lane a random coefficient
 /// `r`; each operator sums `u = Σ r·z` and `w = Σ r·(α·z)` locally; `α` is
 /// opened, then `w − α·u`, which must be zero for every operator.

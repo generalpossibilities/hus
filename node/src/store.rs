@@ -132,6 +132,74 @@ impl Shares {
     }
 }
 
+/// An epoch's shuffled store (`njd-node reshuffle`): this operator's ring
+/// shares of every member, at positions no operator can map back to the
+/// registry (`hus_sdk::mpc::shuffle`). `epoch.json` names the epoch (`tag`)
+/// and its members **sorted by commitment**, so the file says who is in
+/// the epoch but not where; `pos-…` are the positions' shares, secret like
+/// every share file.
+pub struct Epoch {
+    dir: PathBuf,
+    pub tag: [u8; 32],
+    pub members: Vec<[u8; 32]>,
+}
+
+fn position_key(k: usize) -> [u8; 32] {
+    let mut c = [0u8; 32];
+    c[..8].copy_from_slice(&(k as u64).to_le_bytes());
+    c[8..16].copy_from_slice(b"position");
+    c
+}
+
+impl Epoch {
+    /// The epoch in `dir`, if there is a readable one.
+    pub fn open(dir: &Path) -> Option<Epoch> {
+        let v: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("epoch.json")).ok()?).ok()?;
+        let hex32 = |s: &serde_json::Value| -> Option<[u8; 32]> { hex::decode(s.as_str()?).ok()?.try_into().ok() };
+        let tag = hex32(&v["tag"])?;
+        let members = v["members"].as_array()?.iter().map(hex32).collect::<Option<Vec<_>>>()?;
+        Some(Epoch { dir: dir.to_path_buf(), tag, members })
+    }
+
+    /// The shuffled positions, all of this epoch.
+    pub fn load(&self, me: usize, lanes: usize) -> Res<Vec<hus_sdk::mpc::arith::Arith>> {
+        let sh = Shares::open(&self.dir)?;
+        (0..self.members.len())
+            .map(|k| {
+                let key = position_key(k);
+                if sh.tag(&key, me, lanes) != self.tag {
+                    return Err(format!("epoch position {k} is missing or from another epoch"));
+                }
+                sh.load(&key, me, lanes).ok_or_else(|| format!("epoch position {k} unreadable"))
+            })
+            .collect()
+    }
+
+    /// Write a new epoch into `dir`, replacing the old one only once the
+    /// new one is complete.
+    pub fn write(dir: &Path, me: usize, tag: &[u8; 32], members: &[[u8; 32]], positions: &[hus_sdk::mpc::arith::Arith]) -> Res<()> {
+        let new = dir.with_extension("new");
+        let old = dir.with_extension("old");
+        let _ = fs::remove_dir_all(&new);
+        let sh = Shares::open(&new)?;
+        for (k, a) in positions.iter().enumerate() {
+            sh.save(&position_key(k), me, tag, a)?;
+        }
+        let mut sorted = members.to_vec();
+        sorted.sort();
+        let v = serde_json::json!({"tag": hex::encode(tag), "count": sorted.len(),
+            "members": sorted.iter().map(hex::encode).collect::<Vec<_>>()});
+        fs::write(new.join("epoch.json"), v.to_string()).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&old);
+        if dir.exists() {
+            fs::rename(dir, &old).map_err(|e| e.to_string())?;
+        }
+        fs::rename(&new, dir).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&old);
+        Ok(())
+    }
+}
+
 /// Who sends which record, given what each operator lacks: for every
 /// record someone lacks, the lowest-indexed operator that has it.
 /// `lacks[i][k]` is whether operator `i` lacks record `k`. Returns, per

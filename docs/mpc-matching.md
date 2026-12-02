@@ -195,6 +195,26 @@ operands of products, so the new record's MACs cover them
   4-finger record per operator per epoch. At a million people that is
   2.3 TB per operator per epoch, or about 23 GB for a group of 10,000.
 
+**Step 3 (built): the two stages** (`screen_epoch` in
+`sdk/src/mpc/job.rs`):
+
+- **Stage 1 test:** at least 300 bits compared and `3n − 8d − 1 ≥ 0` (raw
+  distance below 3/8) for some eye pairing at some shift. Fusion counts
+  iris evidence only up to a normalised 0.34, which with at most 2,048
+  bits is a raw distance of 0.3525, so nothing fusion could count is
+  dropped. The test is linear on the ring, and only two signs per lane go
+  back to bits.
+- **Before opening the close positions,** the MACs are checked without
+  revealing `α` (`check_macs`: a random authenticated mask made before the
+  coin), and the AND gates are proved. The new record's shares stay usable
+  for stage 2.
+- **Measured:** about 4 KB, 15,600 AND gates and 10 ms per stored person
+  per operator. The full comparison is about 0.5 MB.
+- **Tests:** a returning person is found through exactly one close
+  position; a stranger has none; someone enrolled since the shuffle is
+  caught in the recent pool; lenses pass the two-stage screen and are
+  caught by the full one. The same held on node1 (`node/README.md`).
+
 ## How the rounds came down
 
 | Step | MCC rounds | Whole decision |

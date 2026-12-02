@@ -119,6 +119,24 @@ pub fn iris_shift_counts_ring(
     max_shift: usize,
     step: usize,
 ) -> IrisCounts {
+    let n = pairs[0].0.rows * pairs[0].0.row_bits;
+    let (both, shifts) = iris_counts_auth(e, macs, pairs, max_shift, step);
+    let lanes = both.lanes() / 2;
+    let int = to_int(e, &both.v, bits_for(n as u64) + 1);
+    IrisCounts { shifts, diff: int.slice(0, lanes), count: int.slice(lanes, lanes) }
+}
+
+/// The counts of [`iris_shift_counts_ring`] still on the ring,
+/// authenticated: lanes `(pair, shift)` of `diff`, then the same of
+/// `count`; and the number of shifts. The second iris of each pair may be
+/// stored shares without MACs ([`super::arith::stored`]).
+pub fn iris_counts_auth(
+    e: &mut Engine,
+    macs: &mut Macs,
+    pairs: &[(&RingIris, &RingIris)],
+    max_shift: usize,
+    step: usize,
+) -> (Auth, usize) {
     let (rows, row_bits) = (pairs[0].0.rows, pairs[0].0.row_bits);
     let n = rows * row_bits;
     let ms = max_shift.min(row_bits / step / 2);
@@ -157,9 +175,8 @@ pub fn iris_shift_counts_ring(
         }
         z
     };
-    let both = auth_dot_local(e, macs, 2 * lanes, &local);
-    let int = to_int(e, &both.v, bits_for(n as u64) + 1);
-    IrisCounts { shifts, diff: int.slice(0, lanes), count: int.slice(lanes, lanes) }
+    let _ = n;
+    (auth_dot_local(e, macs, 2 * lanes, &local), shifts)
 }
 
 #[cfg(test)]

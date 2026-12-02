@@ -9,7 +9,9 @@
 //! njd-node seal-store <pk.bin> <out dir> [fingers]                    → enrolment records: identity ‖ record
 //! njd-node put       <store dir> <chain.json> <record>                 → file a record (as a phone's upload does); its commitment
 //! njd-node audit     <store dir> <chain.json>                          → is every enrolled record here and intact?
+//! njd-node reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]
 //! njd-node enroll    <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers]
+//!                    [--epoch=<epoch dir>] [--full]
 //! ```
 //!
 //! `enroll` is the committee's job for one new record, named by its
@@ -49,8 +51,11 @@ use hus_sdk::cipher::lowmc::LowMc;
 use hus_sdk::fusion::{threshold, DEFAULT_FALSE_REFUSAL_EXP};
 use hus_sdk::lattice::saber::{PublicKey, L, N};
 use hus_sdk::mpc::custody::{dkg, ArithShares, SharedSecret};
-use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, ring_values, screen, Candidate, Layout, Record};
+use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, ring_values, screen, screen_epoch, Candidate, Layout, Record};
+use hus_sdk::mpc::arith::{Arith, Macs};
+use hus_sdk::mpc::malicious::verify_macs;
 use hus_sdk::mpc::rss::{Engine, Net};
+use hus_sdk::mpc::shuffle::shuffle_block;
 use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -264,7 +269,15 @@ fn run(args: &[String]) -> Res<Value> {
             let lay = layout(args.get(3))?;
             let cipher = LowMc::prototype(25);
             fs::create_dir_all(out).map_err(die)?;
-            let people = [("stored", 80, 80, 0), ("returning", 80, 80, 1), ("lenses", 95, 80, 1), ("stranger", 81, 81, 1), ("other", 82, 82, 1)];
+            let people = [
+                ("stored", 80, 80, 0),
+                ("returning", 80, 80, 1),
+                ("lenses", 95, 80, 1),
+                ("stranger", 81, 81, 1),
+                ("other", 82, 82, 1),
+                ("late", 83, 83, 0),
+                ("late-again", 83, 83, 1),
+            ];
             let mut sizes = 0;
             for (name, eyes, id, visit) in people {
                 // The identity commitment, a canonical nonzero field element.
@@ -293,6 +306,65 @@ fn run(args: &[String]) -> Res<Value> {
             let missing: Vec<String> = enrolled.iter().filter(|(_, c)| st.get(c).is_none()).map(|(_, c)| hex::encode(c)).collect();
             Ok(json!({"enrolled": enrolled.len(), "held": enrolled.len() - missing.len(), "missing": missing}))
         }
+        Some("reshuffle") => {
+            if args.len() < 9 {
+                return Err("reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]".into());
+            }
+            let (c, me) = (committee(&args[1])?, args[2].parse::<usize>().map_err(die)?);
+            let key = signing_key(&args[3])?;
+            let sk = share_from(me, &fs::read(&args[4]).map_err(die)?)?;
+            let ch = chain::Chain::open(&args[5])?;
+            let st = store::Store::open(Path::new(&args[6]), chain::address_bytes(&ch.registry)?)?;
+            let shares = store::Shares::open(Path::new(&args[7]))?;
+            let lay = layout(args.get(9))?;
+            let lanes = ring_values(&lay);
+            let t = Instant::now();
+            let (_, enrolled) = ch.registry_enrolments()?;
+            let (mut e, sent) = join(&c, me, &key)?;
+            // Kept shares all three agree on; the rest are converted first.
+            let tags: Vec<[u8; 32]> = enrolled.iter().map(|(_, rc)| shares.tag(rc, me, lanes)).collect();
+            let [tp, tn] = e.broadcast(tags.concat());
+            if tp.len() != 32 * tags.len() || tn.len() != 32 * tags.len() {
+                return Err("bad share tags message".into());
+            }
+            let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
+            let mut converted = 0;
+            for (k, (_, rc)) in enrolled.iter().enumerate() {
+                if tags[k] != [0; 32] && tp[32 * k..32 * k + 32] == tags[k] && tn[32 * k..32 * k + 32] == tags[k] {
+                    continue;
+                }
+                let raw = st.get(rc).ok_or_else(|| format!("record {} is missing here; sync records first", hex::encode(rc)))?;
+                let rec = Record::from_bytes(raw.get(32..).ok_or("short record")?).ok_or("bad record")?;
+                let jc = coin(&mut e)?;
+                let s = screen(&mut e, &sk, &LowMc::prototype(25), &lay, &rec, &[], th, jc).map_err(|a| format!("aborted: {a:?}"))?;
+                let tag: [u8; 32] = Sha256::digest([b"NJD-HUS-SHARES-v1".as_slice(), &jc, rc].concat()).into();
+                shares.save(rc, me, &tag, &s.new_shares)?;
+                converted += 1;
+            }
+            let kept: Vec<Arith> = enrolled.iter().map(|(_, rc)| shares.load(rc, me, lanes).ok_or("share file vanished")).collect::<Result<_, _>>()?;
+            // The shuffle, a block of columns at a time, one MAC check at the end.
+            let label = coin(&mut e)?;
+            let mut macs = Macs::new(&mut e);
+            let mut parts: Vec<Vec<Arith>> = vec![Vec::new(); kept.len()];
+            const BLOCK: usize = 4096;
+            for (b, off) in (0..lanes).step_by(BLOCK).enumerate() {
+                let len = BLOCK.min(lanes - off);
+                let block: Vec<Arith> = kept.iter().map(|a| a.slice(off, len)).collect();
+                for (k, out) in shuffle_block(&mut e, &mut macs, &block, &label, b as u64).into_iter().enumerate() {
+                    parts[k].push(out);
+                }
+            }
+            if let Err(a) = verify_macs(&mut e, &mut macs, label) {
+                return Ok(json!({"operator": me, "outcome": format!("aborted: {a:?}")}));
+            }
+            let positions: Vec<Arith> = parts.iter().map(|p| Arith::concat(&p.iter().collect::<Vec<_>>())).collect();
+            let tag: [u8; 32] = Sha256::digest([b"NJD-HUS-EPOCH-v1".as_slice(), &label].concat()).into();
+            let members: Vec<[u8; 32]> = enrolled.iter().map(|(_, rc)| *rc).collect();
+            store::Epoch::write(Path::new(&args[8]), me, &tag, &members, &positions)?;
+            Ok(json!({"operator": me, "outcome": "shuffled", "positions": positions.len(), "converted_first": converted,
+                "epoch": hex::encode(&tag[..8]), "seconds": t.elapsed().as_secs_f64(),
+                "bytes_sent": sent.load(std::sync::atomic::Ordering::Relaxed)}))
+        }
         Some("enroll") => {
             if args.len() < 9 {
                 return Err("enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers]".into());
@@ -305,7 +377,7 @@ fn run(args: &[String]) -> Res<Value> {
             let st = store::Store::open(Path::new(&args[6]), registry)?;
             let shares = store::Shares::open(Path::new(&args[7]))?;
             let new_c = hex32(&json!(args[8]))?;
-            let lay = layout(args.get(9))?;
+            let lay = layout(args.get(9).filter(|a| !a.starts_with("--")))?;
             let t = Instant::now();
 
             // 1. The chain: who is enrolled, and the next index.
@@ -366,6 +438,24 @@ fn run(args: &[String]) -> Res<Value> {
             // operators hold the same sharing (same tag); the rest are
             // converted again from their records, by everyone.
             let lanes = ring_values(&lay);
+            // The epoch's shuffled store, if all three operators hold the same
+            // one and all its members are still enrolled; flagged captures
+            // (`--full`) are compared with everyone in full instead.
+            let full = args.iter().any(|a| a == "--full");
+            let epoch_dir = args.iter().find_map(|a| a.strip_prefix("--epoch=")).map(Path::new);
+            let epoch = if full { None } else { epoch_dir.and_then(store::Epoch::open) };
+            let mine_tag = epoch.as_ref().map(|ep| ep.tag).unwrap_or([0; 32]);
+            let [ep, en] = e.broadcast(mine_tag.to_vec());
+            let all_enrolled: std::collections::HashSet<[u8; 32]> = enrolled.iter().map(|(_, rc)| *rc).collect();
+            let epoch = epoch.filter(|x| {
+                mine_tag != [0; 32] && ep == mine_tag && en == mine_tag && x.members.iter().all(|m| all_enrolled.contains(m))
+            });
+            let (shuffled, in_epoch) = match &epoch {
+                Some(x) => (x.load(me, lanes)?, x.members.iter().copied().collect::<std::collections::HashSet<_>>()),
+                None => (Vec::new(), std::collections::HashSet::new()),
+            };
+            // Everyone else enrolled is "recent": compared in full.
+            let enrolled: Vec<([u8; 32], [u8; 32])> = enrolled.iter().filter(|(_, rc)| !in_epoch.contains(rc)).copied().collect();
             let tags: Vec<[u8; 32]> = enrolled.iter().map(|(_, rc)| shares.tag(rc, me, lanes)).collect();
             let [tp, tn] = e.broadcast(tags.concat());
             if tp.len() != 32 * tags.len() || tn.len() != 32 * tags.len() {
@@ -388,7 +478,7 @@ fn run(args: &[String]) -> Res<Value> {
 
             let base = coin(&mut e)?;
             let th = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
-            let s = match screen(&mut e, &sk, &LowMc::prototype(25), &lay, &new_rec, &candidates, th, base) {
+            let s = match screen_epoch(&mut e, &sk, &LowMc::prototype(25), &lay, &new_rec, &shuffled, &candidates, th, base) {
                 Ok(s) => s,
                 Err(abort) => return Ok(json!({"operator": me, "outcome": format!("aborted: {abort:?}")})),
             };
@@ -398,8 +488,8 @@ fn run(args: &[String]) -> Res<Value> {
             for (rc, a) in reconverted.iter().zip(&s.converted) {
                 shares.save(rc, me, &tag(rc), a)?;
             }
-            let summary = json!({"compared": enrolled.len(), "from_kept_shares": kept.len(), "converted": recs.len() + 1,
-                "records_received": received, "and_gates": s.cost.and_gates});
+            let summary = json!({"stage1_positions": shuffled.len(), "close": s.close.len(), "recent": enrolled.len(), "full": full,
+                "from_kept_shares": kept.len(), "converted": recs.len() + 1, "records_received": received, "and_gates": s.cost.and_gates});
             if s.duplicate {
                 return Ok(json!({"operator": me, "outcome": "refused: already registered", "job": summary,
                     "seconds": t.elapsed().as_secs_f64(), "bytes_sent": sent.load(std::sync::atomic::Ordering::Relaxed)}));
@@ -435,7 +525,7 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | put | audit | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | put | audit | reshuffle | enroll (see the source header)".into()),
     }
 }
 

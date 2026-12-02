@@ -74,10 +74,6 @@ fn lerp(a: &V6, b: &V6, r: u64) -> V6 {
     core::array::from_fn(|i| a[i] ^ mul(r, a[i] ^ b[i]))
 }
 
-fn xor6(a: &V6, b: &V6) -> V6 {
-    core::array::from_fn(|i| a[i] ^ b[i])
-}
-
 /// A degree-2 polynomial given at 0, 1 and ω, evaluated at `r`.
 struct Lagrange {
     d0: u64,
