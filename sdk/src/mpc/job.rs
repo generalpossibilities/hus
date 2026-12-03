@@ -116,6 +116,13 @@ impl Record {
         out
     }
 
+    /// A record whose body is exactly `layout`'s template: what a job takes
+    /// before any MPC runs. A body of another layout would fail mid-job or
+    /// leave bytes unmatched.
+    pub fn from_bytes_for(b: &[u8], layout: &Layout) -> Option<Self> {
+        Self::from_bytes(b).filter(|r| r.body.len() == layout.bytes())
+    }
+
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
         if b.len() < CIPHERTEXT_BYTES + 12 {
             return None;
@@ -179,13 +186,13 @@ pub fn match_records(
 ) -> Result<(bool, JobCost), Abort> {
     let (g0, r0, s0) = (e.and_gates, e.rounds, e.sent_bits);
     // HUS_MPC_TRACE=1: time and gates per phase, on stderr.
-    let trace = std::env::var_os("HUS_MPC_TRACE").is_some();
-    let mut mark = (std::time::Instant::now(), e.and_gates, e.rounds);
+    let trace = trace::on();
+    let mut mark = (trace::Clock::now(), e.and_gates, e.rounds);
     let mut phase = |e: &Engine, name: &str| {
         if trace {
-            eprintln!("phase {name:<10} {:>7.2} s {:>11} ANDs {:>4} rounds", mark.0.elapsed().as_secs_f64(), e.and_gates - mark.1, e.rounds - mark.2);
+            trace::line(&alloc::format!("phase {name:<10} {:>7.2} s {:>11} ANDs {:>4} rounds", mark.0.secs(), e.and_gates - mark.1, e.rounds - mark.2));
         }
-        mark = (std::time::Instant::now(), e.and_gates, e.rounds);
+        mark = (trace::Clock::now(), e.and_gates, e.rounds);
     };
     e.log = Some(Vec::new());
     let st = open_record(e, sk, cipher, stored).ok_or(Abort::Gate)?;
@@ -238,18 +245,18 @@ pub fn match_records_ring(
     coin: [u8; 32],
 ) -> Result<(bool, JobCost), Abort> {
     let (g0, r0, s0) = (e.and_gates, e.rounds, e.sent_bits);
-    let trace = std::env::var_os("HUS_MPC_TRACE").is_some();
-    let mut mark = (std::time::Instant::now(), e.and_gates, e.sent_bits);
+    let trace = trace::on();
+    let mut mark = (trace::Clock::now(), e.and_gates, e.sent_bits);
     let mut phase = |e: &Engine, name: &str| {
         if trace {
-            eprintln!(
+            trace::line(&alloc::format!(
                 "phase {name:<10} {:>7.2} s {:>11} ANDs {:>9} KiB",
-                mark.0.elapsed().as_secs_f64(),
+                mark.0.secs(),
                 e.and_gates - mark.1,
                 (e.sent_bits - mark.2) / 8 / 1024
-            );
+            ));
         }
-        mark = (std::time::Instant::now(), e.and_gates, e.sent_bits);
+        mark = (trace::Clock::now(), e.and_gates, e.sent_bits);
     };
     e.log = Some(Vec::new());
     let mut macs = Macs::new(e);
@@ -616,18 +623,18 @@ pub fn screen_epoch(
     coin: [u8; 32],
 ) -> Result<Screening, Abort> {
     let (g0, r0, s0) = (e.and_gates, e.rounds, e.sent_bits);
-    let trace = std::env::var_os("HUS_MPC_TRACE").is_some();
-    let mut mark = (std::time::Instant::now(), e.and_gates, e.sent_bits);
+    let trace = trace::on();
+    let mut mark = (trace::Clock::now(), e.and_gates, e.sent_bits);
     let mut phase = |e: &Engine, name: &str| {
         if trace {
-            eprintln!(
+            trace::line(&alloc::format!(
                 "phase {name:<12} {:>7.2} s {:>11} ANDs {:>9} KiB",
-                mark.0.elapsed().as_secs_f64(),
+                mark.0.secs(),
                 e.and_gates - mark.1,
                 (e.sent_bits - mark.2) / 8 / 1024
-            );
+            ));
         }
-        mark = (std::time::Instant::now(), e.and_gates, e.sent_bits);
+        mark = (trace::Clock::now(), e.and_gates, e.sent_bits);
     };
     e.log = Some(Vec::new());
     let mut macs = Macs::new(e);
@@ -650,33 +657,31 @@ pub fn screen_epoch(
         assert!(st.revoked.len() <= MAX_REVOKED_PER_EPOCH, "too many revocations for one epoch; reshuffle");
         let revoked_tags: Vec<[bool; TAG_BITS]> = st.revoked.iter().map(member_tag).collect();
         let rt = &revoked_tags;
-        let results: Vec<Result<Vec<usize>, Abort>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = st.groups[..g]
-                .iter_mut()
-                .enumerate()
-                .map(|(i, ge)| {
-                    let (lo, hi) = ((i * per).min(n), ((i + 1) * per).min(n));
-                    let m = macs.sibling();
-                    let src = st.source;
-                    let gc = sub_coin(&coin, &(i as u64).to_le_bytes());
-                    scope.spawn(move || {
-                        let before = (ge.and_gates, ge.rounds, ge.sent_bits);
-                        let r = stage1_group(ge, m, layout, ni_ref, src, lo..hi, rt, gc);
-                        (r, (ge.and_gates - before.0, ge.rounds - before.1, ge.sent_bits - before.2))
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    let (r, (a, b, c)) = h.join().expect("a stage-1 group panicked");
-                    g_gates += a;
-                    g_rounds = g_rounds.max(b);
-                    g_sent += c;
-                    r
-                })
-                .collect()
-        });
+        type GroupRun<'a> = alloc::boxed::Box<dyn FnOnce() -> (Result<Vec<usize>, Abort>, (u64, u64, u64)) + Send + 'a>;
+        let jobs: Vec<GroupRun> = st.groups[..g]
+            .iter_mut()
+            .enumerate()
+            .map(|(i, ge)| {
+                let (lo, hi) = ((i * per).min(n), ((i + 1) * per).min(n));
+                let m = macs.sibling();
+                let src = st.source;
+                let gc = sub_coin(&coin, &(i as u64).to_le_bytes());
+                alloc::boxed::Box::new(move || {
+                    let before = (ge.and_gates, ge.rounds, ge.sent_bits);
+                    let r = stage1_group(ge, m, layout, ni_ref, src, lo..hi, rt, gc);
+                    (r, (ge.and_gates - before.0, ge.rounds - before.1, ge.sent_bits - before.2))
+                }) as GroupRun
+            })
+            .collect();
+        let results: Vec<Result<Vec<usize>, Abort>> = run_all(jobs)
+            .into_iter()
+            .map(|(r, (a, b, c))| {
+                g_gates += a;
+                g_rounds = g_rounds.max(b);
+                g_sent += c;
+                r
+            })
+            .collect();
         for r in results {
             close.extend(r?);
         }
@@ -845,6 +850,62 @@ pub fn demo_template(layout: &Layout, eyes: u64, id: u64, visit: u64) -> Vec<u8>
     encode_template(layout, &irises, &fingers)
 }
 
+/// Run the groups' jobs: concurrently with std, one after another without
+/// (every operator runs them in the same order, so they still pair up).
+fn run_all<T: Send>(jobs: Vec<alloc::boxed::Box<dyn FnOnce() -> T + Send + '_>>) -> Vec<T> {
+    #[cfg(feature = "std")]
+    {
+        std::thread::scope(|s| {
+            let hs: Vec<_> = jobs.into_iter().map(|j| s.spawn(j)).collect();
+            hs.into_iter().map(|h| h.join().expect("a stage-1 group panicked")).collect()
+        })
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        jobs.into_iter().map(|j| j()).collect()
+    }
+}
+
+/// HUS_MPC_TRACE=1: time and gates per phase, on stderr (std builds only).
+mod trace {
+    #[cfg(feature = "std")]
+    pub fn on() -> bool {
+        std::env::var_os("HUS_MPC_TRACE").is_some()
+    }
+    #[cfg(not(feature = "std"))]
+    pub fn on() -> bool {
+        false
+    }
+    #[cfg(feature = "std")]
+    pub struct Clock(std::time::Instant);
+    #[cfg(not(feature = "std"))]
+    pub struct Clock;
+    impl Clock {
+        #[cfg(feature = "std")]
+        pub fn now() -> Self {
+            Clock(std::time::Instant::now())
+        }
+        #[cfg(not(feature = "std"))]
+        pub fn now() -> Self {
+            Clock
+        }
+        #[cfg(feature = "std")]
+        pub fn secs(&self) -> f64 {
+            self.0.elapsed().as_secs_f64()
+        }
+        #[cfg(not(feature = "std"))]
+        pub fn secs(&self) -> f64 {
+            0.0
+        }
+    }
+    #[cfg(feature = "std")]
+    pub fn line(s: &str) {
+        std::eprintln!("{s}");
+    }
+    #[cfg(not(feature = "std"))]
+    pub fn line(_: &str) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -981,6 +1042,16 @@ mod tests {
         let again = Record::seal(&pk, &cipher, &template(&layout, 80, 80, 1), &mut rng);
         let stranger = Record::seal(&pk, &cipher, &template(&layout, 81, 81, 1), &mut rng);
         assert_eq!(Record::from_bytes(&again.to_bytes()).unwrap(), again);
+        // Only a body of the job's layout is taken.
+        let lay = Layout::default();
+        let fit = Record { capsule: vec![0; CIPHERTEXT_BYTES], nonce: [0; 12], body: vec![0; lay.bytes()] };
+        assert!(Record::from_bytes_for(&fit.to_bytes(), &lay).is_some());
+        for n in [lay.bytes() - 1, lay.bytes() + 1] {
+            let off = Record { body: vec![0; n], ..fit.clone() };
+            assert!(Record::from_bytes(&off.to_bytes()).is_some() && Record::from_bytes_for(&off.to_bytes(), &lay).is_none());
+        }
+        let three = Layout { fingers: 3, ..Layout::default() };
+        assert!(Record::from_bytes_for(&fit.to_bytes(), &three).is_none(), "a four-finger record in a three-finger registry");
         let t = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
         let (dup, cost) = match_records(&mut e, &sk, &cipher, &layout, &stored, &again, t, [76; 32]).unwrap();
         assert!(dup, "the same person");

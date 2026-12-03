@@ -41,7 +41,7 @@ reshuffle() {
 audit() { for i in 0 1 2; do echo "audit store-$i: $(./njd-node audit store-$i chain/chain.json)"; done; }
 
 declare -A C
-for name in stored returning poor lenses lenses-audited lenses-missed lenses-retry stranger other late late-again other-again other-scan withheld; do C[$name]=$(put $name); done
+for name in stored returning poor lenses lenses-audited lenses-missed lenses-retry stranger other late late-again other-again other-scan withheld stalled racer; do C[$name]=$(put $name); done
 
 echo "-- before any epoch: everyone compared in full"
 for name in stored returning stranger other; do enroll $name ${C[$name]}; done
@@ -70,11 +70,21 @@ remove() {  # remove <label> <index> <request.json>
   echo "== remove $1: $(python3 -c "import json;d=json.load(open('rm-$1-0.log'));print(d.get('outcome'), '|', d.get('detail', ''), '| still compared', d.get('still_compared', '-'))" 2>/dev/null || cut -c1-200 rm-$1-0.log)"
   for i in 1 2; do echo "   op$i: $(python3 -c "import json;print(json.load(open('rm-$1-$i.log')).get('outcome'))" 2>/dev/null || cut -c1-160 rm-$1-$i.log)"; done
 }
-echo '{"kind": "self", "scan": "'${C[poor]}'"}' > req-wrong-scan.json
-echo "-- someone else's scan (person 80) asks to remove person 82's slot: refused"
+consent() { ./njd-node consent chain/chain.json agent.json "$@" > /dev/null; }  # <index> <scan record> <valid s> <out> [--for-index=N]
+consent $(index_of other) recs/poor.store 600 req-wrong-scan.json
+echo "-- someone else's scan (person 80), with a consent, asks to remove person 82's slot: refused"
 remove wrong-scan $(index_of other) req-wrong-scan.json
-echo "-- person 82 removes their own slot with a fresh scan"
-echo '{"kind": "self", "scan": "'${C[other-scan]}'"}' > req-self.json
+echo "-- person 82's fresh scan without a consent for the removal (its enrolment evidence doesn't count): refused"
+echo '{"kind": "self", "scan": "'${C[other-scan]}'", "expires": '$(( $(date +%s) + 600 ))'}' > req-no-consent.json
+remove no-consent $(index_of other) req-no-consent.json
+echo "-- a consent signed for another slot: refused"
+consent $(index_of other) recs/other-scan.store 600 req-other-slot.json --for-index=0
+remove other-slot $(index_of other) req-other-slot.json
+echo "-- an expired consent: refused"
+consent $(index_of other) recs/other-scan.store -10 req-expired.json
+remove expired $(index_of other) req-expired.json
+echo "-- person 82 removes their own slot: a fresh scan and a consent for this slot, signed at the station"
+consent $(index_of other) recs/other-scan.store 600 req-self.json
 remove self $(index_of other) req-self.json
 ls store-0/${C[other]}.rec store-0/${C[other]}.removal | sed 's/^/   kept: /'
 echo "-- person 82 again, under another account: refused, the removed slot still matches"
@@ -96,6 +106,14 @@ audit
 echo "-- operator 0 signs but withholds the submission: operator 1 submits from its own wallet after its turn (60 s)"
 NJD_DRILL_WITHHOLD=0 enroll withheld ${C[withheld]}
 for i in 0 1 2; do echo "   op$i: $(python3 -c "import json;d=json.load(open('enrol-withheld-$i.log'));print(d.get('submitted'), '|', d.get('submitted_by'), '| count after', d.get('registry_count_after'))")"; done
+
+echo "-- every operator signs 'stalled' and withholds it: its slot stays bound to it"
+NJD_DRILL_WITHHOLD=all enroll stalled ${C[stalled]}
+echo "-- another record for that slot: no operator signs the slot twice; the stalled enrolment is submitted instead"
+enroll racer ${C[racer]}
+echo "-- the other record again: it gets the next slot"
+enroll racer-again ${C[racer]}
+for i in 0 1 2; do ls store-$i/sign-*.bound | wc -l | sed "s/^/   op$i slots bound: /"; done
 
 echo "-- records sealed by the station pipeline: reflex, iris codes, lens check, report, encryption"
 ./njd-node seal-station out/pk.bin chain/chain.json recs 4 | tee station.log

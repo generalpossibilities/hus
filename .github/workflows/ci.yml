@@ -39,5 +39,22 @@ jobs:
       - name: Audit
         run: cargo audit
 
-      - name: Test SDK (lib)
-        run: cargo test --lib -p hus-sdk
+      - name: Test SDK (lib and integration)
+        run: cargo test -p hus-sdk
+
+      - name: Test node and device attestation
+        # The node's transport tests open loopback sockets.
+        run: cargo test -p njd-node -p hus-attest
+
+      - name: Test AVM contract cores
+        run: |
+          cargo test --manifest-path avm/contracts/registry/core/Cargo.toml
+          cargo test --manifest-path avm/contracts/node-registry/core/Cargo.toml
+          cargo test --manifest-path avm/contracts/record-store/core/Cargo.toml
+
+      - name: Test membership circuit
+        run: cargo test --release --manifest-path circuits/Cargo.toml
+
+      # The AVM stand runs (avm/contracts/*/scripts/stand.py, a wallet
+      # delivering every call) need the AVM SDK, which isn't on GitHub's
+      # runners: they run on the stand host.

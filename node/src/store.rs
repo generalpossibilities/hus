@@ -86,6 +86,52 @@ impl Store {
         let _ = fs::remove_file(self.dir.join(format!("{}.attempt", hex::encode(commitment))));
     }
 
+    /// Bind this node's enrolment signature for slot `index` to one
+    /// enrolment (identity ‖ record), for good, before the signature leaves.
+    /// The contract slashes a node for two different signed enrolments on
+    /// one slot, landed or not, so a second, different one is never signed.
+    /// `Ok(Ok(()))`: bound now, or already to this same enrolment (an
+    /// identical retry). `Ok(Err(other))`: bound to another enrolment.
+    /// Creation is exclusive, so concurrent jobs can't both win.
+    pub fn bind_slot(&self, index: u32, identity: &[u8; 32], record: &[u8; 32]) -> Res<Result<(), [u8; 64]>> {
+        let path = self.dir.join(format!("sign-{index}.bound"));
+        let mut payload = [0u8; 64];
+        payload[..32].copy_from_slice(identity);
+        payload[32..].copy_from_slice(record);
+        // Written whole to a unique temporary file, then linked into place:
+        // the link is atomic and fails if the slot is already bound, so no
+        // job ever sees a half-written binding.
+        let tmp = self.dir.join(format!(".sign-{index}.{}.{:?}.tmp", std::process::id(), std::thread::current().id()));
+        {
+            let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            f.write_all(&payload).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+        }
+        let linked = fs::hard_link(&tmp, &path);
+        let _ = fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => {
+                crate::secret::sync_dir(&path)?;
+                Ok(Ok(()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let had = fs::read(&path).map_err(|e| e.to_string())?;
+                let other = <[u8; 64]>::try_from(had.as_slice()).map_err(|_| format!("{}: not a slot binding", path.display()))?;
+                Ok(if other == payload { Ok(()) } else { Err(other) })
+            }
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// The fully signed enrolment body for slot `index`, kept so any operator
+    /// can get a stalled one on chain instead of signing the slot again.
+    pub fn put_slot_body(&self, index: u32, body: &[u8]) -> Res<()> {
+        crate::secret::write_0600(&self.dir.join(format!("sign-{index}.body")), body)
+    }
+
+    pub fn slot_body(&self, index: u32) -> Option<Vec<u8>> {
+        fs::read(self.dir.join(format!("sign-{index}.body"))).ok()
+    }
+
     /// Delete the record filed under `commitment` (a revoked enrolment).
     pub fn remove(&self, commitment: &[u8; 32]) -> bool {
         let _ = fs::remove_file(self.dir.join(format!("{}.att", hex::encode(commitment))));
@@ -96,11 +142,14 @@ impl Store {
     pub fn put(&self, record: &[u8]) -> Res<[u8; 32]> {
         let c = self.commitment(record);
         let path = self.path(&c);
-        if !path.exists() {
-            let tmp = self.dir.join(format!(".{}.tmp", hex::encode(c)));
+        // Skipped only if the copy here is intact: a damaged one is replaced,
+        // atomically, by this verified copy (its commitment is its name).
+        if self.get(&c).is_none() {
+            let tmp = self.dir.join(format!(".{}.{}.{:?}.tmp", hex::encode(c), std::process::id(), std::thread::current().id()));
             let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
             f.write_all(record).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
             fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+            crate::secret::sync_dir(&path)?;
         }
         Ok(c)
     }
@@ -195,11 +244,6 @@ impl Shares {
         rd.flatten()
             .filter_map(|e| hex::decode(e.file_name().to_str()?.strip_suffix(".sh")?).ok()?.try_into().ok())
             .collect()
-    }
-
-    /// Delete this operator's shares for `commitment` (a revoked enrolment).
-    pub fn remove(&self, commitment: &[u8; 32]) -> bool {
-        fs::remove_file(self.path(commitment)).is_ok()
     }
 
     /// The tag of the sharing held for `commitment`, or zeros if none (or
@@ -457,5 +501,49 @@ mod tests {
         assert_eq!(from_bitmap(&bitmap(&lacks[2]), 4).unwrap(), lacks[2]);
         let items = vec![(0, vec![1, 2, 3]), (5, vec![])];
         assert_eq!(unpack_records(&pack_records(&items)).unwrap(), items);
+    }
+
+    #[test]
+    fn a_slot_is_signed_for_one_enrolment_only() {
+        let dir = std::env::temp_dir().join(format!("njd-bind-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let st = Store::open(&dir, [3; 64]).unwrap();
+        assert_eq!(st.bind_slot(7, &[1; 32], &[2; 32]).unwrap(), Ok(()));
+        assert_eq!(st.bind_slot(7, &[1; 32], &[2; 32]).unwrap(), Ok(()), "an identical retry");
+        let mut other = [0u8; 64];
+        other[..32].fill(1);
+        other[32..].fill(2);
+        assert_eq!(st.bind_slot(7, &[1; 32], &[9; 32]).unwrap(), Err(other), "another record");
+        assert_eq!(st.bind_slot(8, &[1; 32], &[9; 32]).unwrap(), Ok(()), "another slot");
+        // Racing jobs: exactly one record wins slot 9.
+        let wins: usize = std::thread::scope(|sc| {
+            let hs: Vec<_> = (0..8u8).map(|k| sc.spawn({ let st = &st; move || st.bind_slot(9, &[k; 32], &[k; 32]).unwrap().is_ok() })).collect();
+            hs.into_iter().map(|h| h.join().unwrap() as usize).sum()
+        });
+        assert_eq!(wins, 1);
+        assert!(fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no temporary files left");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_record_is_repaired_by_a_verified_copy() {
+        let dir = tmp("repair");
+        let st = Store::open(&dir, [3; 64]).unwrap();
+        let rec = vec![7u8; 300];
+        let c = st.put(&rec).unwrap();
+        let mut bad = rec.clone();
+        bad[10] ^= 1;
+        fs::write(st.path(&c), &bad).unwrap();
+        assert!(st.get(&c).is_none(), "damaged counts as missing");
+        // Two healthy peers' copies arriving at once both leave it intact.
+        std::thread::scope(|sc| {
+            for _ in 0..4 {
+                sc.spawn(|| st.put_expected(&c, &rec).unwrap());
+            }
+        });
+        assert_eq!(st.get(&c), Some(rec.clone()));
+        assert!(st.put_expected(&c, &bad).is_err(), "a wrong copy is refused");
+        assert_eq!(st.get(&c), Some(rec));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

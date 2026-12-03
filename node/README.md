@@ -420,7 +420,7 @@ forwarder restarted on it and answers; the backup is in
 - both contracts rebuild with identical WASM hashes;
 - the epoch demo gives the same results.
 
-## The hand-over between committees (2026-12-02)
+## The hand-over between committees (2026-12-02; staged since 2026-12-03, see above)
 
 `handover` moves the registry key's shares and every kept template share
 from the old committee to the new one, without either secret ever being
@@ -525,6 +525,96 @@ On node1:
 For all three, the station's commitment equals the one the nodes compute
 when filing the record. Sealing took about 27 s per record, almost all of
 it rendering the synthetic frames, which a real scanner supplies.
+
+## An external audit's findings, fixed (2026-12-03)
+
+An external audit of `ea21309` raised thirteen findings. These are fixed,
+each with a regression test or a drill on node1:
+
+- **The incoming committee is checked before any share moves.** Every party
+  to a `handover` checks the new committee file against the node registry's
+  election: its keys in drawn order, the epoch it was made for (past the
+  outgoing committee's), and a 2-of-3 committee. A hand-over needs
+  `node_registry` in `chain.json`. The rotation's threshold comes from the
+  election. Drill: a reordered list, a list for another epoch, and a new
+  key share aimed at the old one's path are all refused before a link
+  opens.
+- **The hand-over is staged; custody is never at risk.**
+  1. Incoming shares go to `<share dir>.staged` and `<new share>.staged`,
+     and are synced to disk.
+  2. Each incoming operator confirms durable storage to every outgoing one,
+     and the old committee signs the rotation only after every
+     confirmation.
+  3. Old shares are retired and staging made live only once the exact
+     rotation is on chain: these keys in this order, this threshold, and
+     the nonce moved on.
+
+  A plan file (`<share dir>.handover.json`) makes this resumable:
+  `handover-finish <plan>` reports **done**, **pending** (old shares kept),
+  or **abandoned** (the registry moved to another committee: staging
+  discarded, old shares kept), and is safe to rerun after a crash at any
+  step. Drill:
+  - every outgoing operator withholds the rotation: all four parties report
+    pending, the 3 old key shares and the 3 staged ones are all kept, and
+    `handover-finish` says pending;
+  - the hand-over rerun lands: done, no plans or staging left, and jobs
+    under the new committee work.
+- **A submission counts only its own effect.** `submit_in_turn` and
+  `Chain::call` check the call's intent on the registry's state:
+  - the enrolment at its index;
+  - the slot removed;
+  - exactly the new committee, with the nonce moved on.
+
+  Before, any change to the state counted as success, and a failed read
+  looked like a change. An enrolment not on chain keeps its attempt marker.
+- **One signature per slot, ever.** Before an operator's enrolment signature
+  leaves, the slot is bound to that enrolment in the record store
+  (`sign-<index>.bound`). The file is written whole, then hard-linked into
+  place, so the link is exclusive and atomic. Signing happens only while the
+  slot is still the registry's next. The fully signed body is kept
+  (`sign-<index>.body`).
+  - If any operator has the slot bound to another enrolment, nobody signs,
+    and that enrolment's body is submitted instead, which frees the next
+    slot.
+  - Drill: every operator signs "stalled" (slot 6) and withholds it. A
+    different record for slot 6 is signed by no one. Operator 0 submits the
+    stalled enrolment, and it lands. The other record then gets slot 7.
+- **Self-removal needs a consent for that slot.** The request carries the
+  fresh scan, an expiry of at most a day, and the station's attestation or
+  an agent's signature over `hus_sdk::station::self_removal_challenge`
+  (registry, slot, its record, the scan, the expiry).
+  - Drill: refused without a consent (the scan's enrolment evidence doesn't
+    count), refused with a consent for another slot, refused with an
+    expired consent; with a valid one, removed.
+- **Distinct committee keys** (the registry and record-store contracts),
+  and **no committee below its size** (the node registry keeps the current
+  holders on a shortfall). See the contracts' READMEs.
+- **A damaged record is repaired.** `put` skips a record only if the copy
+  here is intact; otherwise the verified copy replaces it atomically.
+- **Records of another layout are refused** at upload (`serve --fingers=N`)
+  and before any MPC: the body must be exactly the layout's template.
+- **Transport bounds** (`src/net.rs`):
+  - Only the lower-indexed members' hosts may open a handshake: 8 at a time
+    per host and 32 in all. Initiators retry until the job's deadline.
+  - Authenticated frames are capped at 256 MiB, and a peer's unread queue
+    at 1 GiB.
+  - A receive waits at most `NJD_RECV_TIMEOUT` (600 s), and writes time out.
+  - A closed link or a timeout ends the job as `{"outcome": "aborted: …"}`
+    with exit status 2.
+- **Builds and CI.** The SDK builds for `wasm32-unknown-unknown` without
+  default features again: the MPC job's trace and threads are std-only. CI
+  now also runs the node, attestation, contract-core and circuit suites.
+  The registry's stand test sends every positive call from a wallet and
+  checks its effect on the registry's state.
+- **Published guarantees corrected.** Any two of the three operators can
+  reconstruct, and the fast path reveals how many stored records were close
+  (`docs/security.md` §3.2).
+
+**Still open:**
+- the membership verifier's public test setup (a ceremony and a new
+  registry are needed);
+- scanner provenance at the station (needs the station hardware);
+- chunking very large transfers (hand-over deals grow with the registry).
 
 ## No one holds a key over the registries (2026-12-03)
 

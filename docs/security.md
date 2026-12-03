@@ -1,6 +1,6 @@
 # HUS Security Model
 
-> **Note.** Sections 3 and 5.2 describe the current design ([enrollment.md](enrollment.md)); the rest of this threat model was written for the earlier design and is being revised.
+> **Note.** Sections 3, 4.3 and 5.2 describe the current design ([enrollment.md](enrollment.md)); the rest of this threat model was written for the earlier design and is being revised.
 
 ## 1. Threat Model
 
@@ -37,12 +37,50 @@ chain is itself sensitive.
 The scanners plug into the user's own phone; codes are computed there and the
 images discarded. Nothing else ever receives an image.
 
-### 3.2 Codes leave only as secret shares
+### 3.2 Codes leave only as secret shares: who can reconstruct
 
-The template (both irises, four fingers) is XOR-shared among k independent
-operators. One operator, or any k − 1 together, learn nothing about it. Matching by
-multi-party computation reveals only match / no match. This relies on the operators
-not all colluding.
+The template (both irises, four fingers) is sealed on the phone under a key that
+only the matching committee's threshold key can open, and only into shares. The
+committee is **three operators using replicated secret sharing**: the secret is
+split into three parts, and each operator holds two of them.
+
+- **One operator alone learns nothing** about a template or the registry key.
+- **Any two operators together can reconstruct everything**: the registry key,
+  so every sealed record, and every kept share. The guarantee is one
+  honest-but-curious or faulty operator out of three, not "all but one".
+
+So the privacy of every enrolled person rests on no two committee operators
+colluding, being compromised together, or sharing an administrator, a cloud
+account or a backup. Operators must be run by independent parties. Each one's
+administration, hosting and backups must be separate, and a backup must never
+hold another operator's shares. A hand-over re-shares to the next committee,
+which defends against old shares being combined later only if the leaving
+operators really delete theirs.
+
+### 3.2.1 What matching reveals to the operators
+
+A match outputs one opened bit, "already registered or not", but the screening
+path reveals more than that:
+
+- **The fast path** compares the new record's irises with the epoch's shuffled
+  store. It opens **which shuffled positions were close**. The operators learn
+  how many stored records were close. Within one epoch, they also learn whether
+  two attempts were close to the same position. They never learn which registry
+  entry a position is. The shuffle is redone each epoch, so positions don't
+  link across epochs.
+- **Records enrolled since the last shuffle**, and every close position, get the
+  full comparison (irises and fingers fused). Only the final bit is opened.
+- **Flagged captures** (a missing finger, hidden irises) and a random 1-in-20
+  audit go through the full comparison against everyone. The operators see
+  that a full comparison ran.
+- The operators see the time, the size and the outcome of every job.
+
+### 3.2.2 What is kept after removal
+
+Removing a slot never deletes the person's record or its shares: the slot is
+still compared against, so a removed person can't enrol again (an app may still
+hold their earlier pass). Removal stops the slot's membership proofs and nothing
+more. Records and shares stay with the operators for the registry's lifetime.
 
 ### 3.3 Only commitments on chain
 
@@ -67,7 +105,12 @@ Poseidon is preimage-resistant. Given $C$, it is infeasible to recover $V_{obf}$
 
 ### 4.3 Proof Soundness
 
-With Groth16 on BN254 (Powers of Tau trusted setup), a malicious prover cannot forge a valid proof for a false statement assuming the hardness of the discrete log problem in the random oracle model.
+Membership proofs are Halo2 with KZG on BN254. **The verifier built into the
+current registry uses a local test setup with a public seed**, so anyone could
+forge a proof against it. It is fit for test data only. A production registry
+needs parameters from an authenticated setup ceremony, with published circuit,
+parameter and artifact digests. Because the registry can't be upgraded, that
+means deploying a new registry.
 
 ---
 

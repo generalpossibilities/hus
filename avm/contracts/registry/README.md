@@ -76,12 +76,27 @@ splitting a registry across accounts comes later.
 
 ## Status
 
-- `scripts/stand.py` passes on the SDK 0.6.5 and 0.6.6 local stands with the
-  same FUEL: enroll 27–28M, signup 265–266M, revoke 53–54M (message cap
-  1,031,871,955). Under 0.6.6 an account may hold 4 MiB of data instead of 1 MiB.
+- `scripts/stand.py` (2026-12-03, SDK 0.6.8 stand) sends every call from an
+  operator's wallet and checks its status and its effect on the registry's
+  state. All 23 checks pass:
+  - the owner slot is zero, and an external call is refused even from the
+    deployer;
+  - enrolments, the Merkle root, the refusals (one signature, a replayed
+    index, a duplicate), a sign-up with the Halo2 proof verified on chain
+    (a forged signal and a reused nullifier refused), and a revocation;
+  - rotation: refused to a committee listing a key twice; to a new
+    committee, after which the old committee is refused and the new one
+    enrols.
+
+  FUEL forwarded by the wallet: enroll 27–28M, signup 265–266M, revoke
+  53–54M, rotate under 1M. These are the same as the earlier external-call
+  measurements on SDK 0.6.5 and 0.6.6 (message cap 1,031,871,955).
 
 - The embedded verifying key is the k = 13 membership circuit from a **local test
-  setup**. Production keys must come from the Hermez Powers of Tau.
+  setup with a public seed**: anyone could forge a proof against it, so it is fit
+  for test data only. Production parameters must come from an authenticated
+  ceremony, with published circuit, parameter and artifact digests. The registry
+  can't be upgraded, so that means deploying a new registry.
 - Who runs the committee is not decided yet (it needs at least 3 independent
   operators).
 

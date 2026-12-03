@@ -23,6 +23,14 @@
 //! `hus_sdk::mpc::rss::Engine::fork`) share the link without their
 //! messages mixing. A link that closes or fails authentication wakes every
 //! waiting receiver with an error.
+//!
+//! **Bounds.** Only the committee's lower-indexed members' hosts may open a
+//! handshake, a few at a time per host and in all; initiators retry until
+//! the job's deadline, so a flood delays a real peer but can't lock it out.
+//! An authenticated frame is at most [`MAX_FRAME`], a peer's unread queue at
+//! most [`MAX_QUEUED`] bytes (more closes the link), a receive waits at most
+//! the job's receive timeout, and a write that stalls fails. A closed link
+//! or a timeout aborts the job (a panic `njd-node` reports as `aborted`).
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -59,8 +67,23 @@ fn write_all(s: &mut TcpStream, b: &[u8]) -> std::io::Result<()> {
     s.write_all(b)
 }
 
+/// The largest frame an authenticated peer may send.
+pub const MAX_FRAME: usize = 256 << 20;
+/// The most a peer may have queued, unread, before its link is closed.
+pub const MAX_QUEUED: usize = 1 << 30;
+/// Handshakes in progress at once, per host and in all.
+const MAX_HANDSHAKES_PER_HOST: usize = 8;
+const MAX_HANDSHAKES: usize = 32;
+/// How long a write to a peer may stall.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long a receive waits for a peer (`NJD_RECV_TIMEOUT` seconds; 600).
+fn recv_timeout() -> Duration {
+    Duration::from_secs(std::env::var("NJD_RECV_TIMEOUT").ok().and_then(|v| v.parse().ok()).unwrap_or(600))
+}
+
 fn read_frame(s: &mut TcpStream) -> std::io::Result<Vec<u8>> {
-    read_frame_max(s, u32::MAX as usize)
+    read_frame_max(s, MAX_FRAME)
 }
 
 /// A frame of at most `max` bytes: before a peer has authenticated, its
@@ -70,7 +93,7 @@ fn read_frame_max(s: &mut TcpStream, max: usize) -> std::io::Result<Vec<u8>> {
     s.read_exact(&mut len)?;
     let n = u32::from_le_bytes(len) as usize;
     if n > max {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "handshake frame too long"));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "frame too long"));
     }
     let mut b = vec![0u8; n];
     s.read_exact(&mut b)?;
@@ -94,6 +117,8 @@ struct Link {
 #[derive(Default)]
 struct InboxState {
     queues: HashMap<(usize, u16), VecDeque<Vec<u8>>>,
+    /// Unread bytes per peer.
+    queued: HashMap<usize, usize>,
     closed: std::collections::HashSet<usize>,
 }
 
@@ -111,6 +136,7 @@ pub struct TcpNet {
     main: bool,
     pub sent: Arc<AtomicU64>,
     pub recvd: u64,
+    pub recv_timeout: Duration,
 }
 
 /// Opens further channels on the same links.
@@ -123,7 +149,7 @@ pub struct Channels {
 impl Channels {
     /// Channel `ch` (0 is the job's main channel).
     pub fn open(&self, ch: u16) -> TcpNet {
-        TcpNet { ch, writers: self.writers.clone(), inbox: self.inbox.clone(), main: false, sent: self.sent.clone(), recvd: 0 }
+        TcpNet { ch, writers: self.writers.clone(), inbox: self.inbox.clone(), main: false, sent: self.sent.clone(), recvd: 0, recv_timeout: recv_timeout() }
     }
 }
 
@@ -140,20 +166,30 @@ impl Net for TcpNet {
         framed.extend_from_slice(&self.ch.to_le_bytes());
         framed.extend_from_slice(&data);
         let tx = self.writers[to].as_ref().expect("no link to that operator");
-        tx.send(Out::Data(framed)).expect("link writer gone");
+        if tx.send(Out::Data(framed)).is_err() {
+            panic!("link to operator {to} closed");
+        }
     }
 
     fn recv(&mut self, from: usize) -> Vec<u8> {
-        let mut st = self.inbox.state.lock().unwrap();
+        let deadline = Instant::now() + self.recv_timeout;
+        let mut st = self.inbox.state.lock().unwrap_or_else(|p| p.into_inner());
         loop {
             if let Some(m) = st.queues.get_mut(&(from, self.ch)).and_then(|q| q.pop_front()) {
+                if let Some(q) = st.queued.get_mut(&from) {
+                    *q = q.saturating_sub(m.len());
+                }
                 self.recvd += m.len() as u64 + 22;
                 return m;
             }
             if st.closed.contains(&from) {
                 panic!("link to operator {from} closed or tampered with");
             }
-            st = self.inbox.ready.wait(st).unwrap();
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                panic!("operator {from} sent nothing for {} s", self.recv_timeout.as_secs());
+            }
+            st = self.inbox.ready.wait_timeout(st, left).unwrap_or_else(|p| p.into_inner()).0;
         }
     }
 }
@@ -227,6 +263,7 @@ fn keys(secret: [u8; 32], t: &[u8; 32], initiator: bool) -> (ChaCha20Poly1305, C
 
 fn link(stream: TcpStream, peer: usize, seal: ChaCha20Poly1305, open: ChaCha20Poly1305, inbox: Arc<Inbox>) -> Link {
     stream.set_nodelay(true).ok();
+    stream.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
     let mut writer = stream.try_clone().expect("clone stream");
     let (tx, rx) = channel::<Out>();
     thread::spawn(move || {
@@ -253,11 +290,12 @@ fn link(stream: TcpStream, peer: usize, seal: ChaCha20Poly1305, open: ChaCha20Po
         let mut received = 0u64;
         loop {
             let plain = read_frame(&mut reader).ok().and_then(|f| open.decrypt(&nonce(received), f.as_ref()).ok());
-            let mut st = inbox.state.lock().unwrap();
+            let mut st = inbox.state.lock().unwrap_or_else(|p| p.into_inner());
             match plain {
-                Some(p) if p.len() >= 2 => {
+                Some(p) if p.len() >= 2 && st.queued.get(&peer).copied().unwrap_or(0) + p.len() <= MAX_QUEUED => {
                     received += 1;
                     let ch = u16::from_le_bytes([p[0], p[1]]);
+                    *st.queued.entry(peer).or_default() += p.len() - 2;
                     st.queues.entry((peer, ch)).or_default().push_back(p[2..].to_vec());
                     inbox.ready.notify_all();
                 }
@@ -272,6 +310,32 @@ fn link(stream: TcpStream, peer: usize, seal: ChaCha20Poly1305, open: ChaCha20Po
     Link { tx }
 }
 
+/// The initiator's side of one handshake with `peer`.
+fn initiate(job: &str, me: usize, peer: &Member, signing: &SigningKey) -> std::io::Result<(TcpStream, ChaCha20Poly1305, ChaCha20Poly1305)> {
+    let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::PermissionDenied, m.to_string());
+    let mut s = TcpStream::connect(&peer.addr)?;
+    s.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    let e = EphemeralSecret::random_from_rng(rand::rngs::OsRng);
+    let ei = PublicKey::from(&e).to_bytes();
+    let mut hello = vec![me as u8];
+    hello.extend_from_slice(&ei);
+    write_all(&mut s, &hello)?;
+    let reply = read_frame_max(&mut s, 1 + 32 + 64)?;
+    if reply.len() != 1 + 32 + 64 || reply[0] as usize != peer.index {
+        return Err(bad("unexpected handshake reply"));
+    }
+    let er: [u8; 32] = reply[1..33].try_into().unwrap();
+    let t = transcript(job, me, peer.index, &ei, &er);
+    peer.key
+        .verify_strict(&t, &Signature::from_bytes(reply[33..97].try_into().unwrap()))
+        .map_err(|_| bad("a peer failed to prove its key"))?;
+    write_all(&mut s, &signing.sign(&t).to_bytes())?;
+    s.set_read_timeout(None)?;
+    let shared = e.diffie_hellman(&PublicKey::from(er)).to_bytes();
+    let (seal, open) = keys(shared, &t, true);
+    Ok((s, seal, open))
+}
+
 /// Connect to the other two members of `job` and authenticate them.
 pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, timeout: Duration) -> std::io::Result<TcpNet> {
     let mine = &members[me];
@@ -279,36 +343,17 @@ pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, t
     let inbox = Arc::new(Inbox::default());
     let mut links: Vec<Option<Link>> = (0..members.len()).map(|_| None).collect();
     let deadline = Instant::now() + timeout;
-    let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::PermissionDenied, m.to_string());
 
-    // Initiate to every higher index.
+    // Initiate to every higher index, retrying until the deadline (a peer
+    // busy with a flood of strangers' handshakes frees up).
     for peer in members.iter().filter(|m| m.index > me) {
-        let mut s = loop {
-            match TcpStream::connect(&peer.addr) {
-                Ok(s) => break s,
+        let (s, seal, open) = loop {
+            match initiate(job, me, peer, signing) {
+                Ok(x) => break x,
                 Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(300)),
                 Err(e) => return Err(e),
             }
         };
-        s.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-        let e = EphemeralSecret::random_from_rng(rand::rngs::OsRng);
-        let ei = PublicKey::from(&e).to_bytes();
-        let mut hello = vec![me as u8];
-        hello.extend_from_slice(&ei);
-        write_all(&mut s, &hello)?;
-        let reply = read_frame_max(&mut s, 1 + 32 + 64)?;
-        if reply.len() != 1 + 32 + 64 || reply[0] as usize != peer.index {
-            return Err(bad("unexpected handshake reply"));
-        }
-        let er: [u8; 32] = reply[1..33].try_into().unwrap();
-        let t = transcript(job, me, peer.index, &ei, &er);
-        peer.key
-            .verify_strict(&t, &Signature::from_bytes(reply[33..97].try_into().unwrap()))
-            .map_err(|_| bad("a peer failed to prove its key"))?;
-        write_all(&mut s, &signing.sign(&t).to_bytes())?;
-        s.set_read_timeout(None)?;
-        let shared = e.diffie_hellman(&PublicKey::from(er)).to_bytes();
-        let (seal, open) = keys(shared, &t, true);
         links[peer.index] = Some(link(s, peer.index, seal, open, inbox.clone()));
     }
 
@@ -317,6 +362,14 @@ pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, t
     // dropped without delaying anyone else; accepting goes on until the
     // job's deadline.
     let lower = members.iter().filter(|m| m.index < me).count();
+    // The hosts the lower-indexed members connect from.
+    let hosts: std::collections::HashSet<std::net::IpAddr> = members
+        .iter()
+        .filter(|m| m.index < me)
+        .flat_map(|m| std::net::ToSocketAddrs::to_socket_addrs(&m.addr).into_iter().flatten())
+        .map(|a| a.ip())
+        .collect();
+    let pending: Arc<Mutex<HashMap<std::net::IpAddr, usize>>> = Arc::default();
     listener.set_nonblocking(true)?;
     let (done_tx, done_rx) = channel::<(usize, TcpStream, ChaCha20Poly1305, ChaCha20Poly1305)>();
     let mut accepted = 0;
@@ -325,10 +378,26 @@ pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, t
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the lower-indexed operators didn't all connect"));
         }
         match listener.accept() {
-            Ok((s, _)) => {
-                let (job, members, signing, tx) = (job.to_string(), members.to_vec(), signing.clone(), done_tx.clone());
+            Ok((s, from)) => {
+                // Strangers' hosts are dropped at once; members' hosts get a
+                // few handshakes at a time.
+                let ip = from.ip();
+                {
+                    let mut p = pending.lock().unwrap_or_else(|p| p.into_inner());
+                    let total: usize = p.values().sum();
+                    let here = p.entry(ip).or_default();
+                    if !hosts.contains(&ip) || *here >= MAX_HANDSHAKES_PER_HOST || total >= MAX_HANDSHAKES {
+                        continue;
+                    }
+                    *here += 1;
+                }
+                let (job, members, signing, tx, pending) = (job.to_string(), members.to_vec(), signing.clone(), done_tx.clone(), pending.clone());
                 thread::spawn(move || {
-                    if let Some(r) = accept_one(s, &job, me, &members, &signing) {
+                    let r = accept_one(s, &job, me, &members, &signing);
+                    if let Some(n) = pending.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&ip) {
+                        *n -= 1;
+                    }
+                    if let Some(r) = r {
                         let _ = tx.send(r);
                     }
                 });
@@ -344,7 +413,7 @@ pub fn connect(job: &str, me: usize, members: &[Member], signing: &SigningKey, t
         }
     }
     let writers = links.into_iter().map(|l| l.map(|l| l.tx)).collect();
-    Ok(TcpNet { ch: 0, writers, inbox, main: true, sent: Arc::new(AtomicU64::new(0)), recvd: 0 })
+    Ok(TcpNet { ch: 0, writers, inbox, main: true, sent: Arc::new(AtomicU64::new(0)), recvd: 0, recv_timeout: recv_timeout() })
 }
 
 #[cfg(test)]
@@ -363,7 +432,9 @@ mod tests {
         thread::sleep(Duration::from_millis(300));
         let mut huge = TcpStream::connect(&members[2].addr).unwrap();
         huge.write_all(&u32::MAX.to_le_bytes()).unwrap();
-        let _silent = TcpStream::connect(&members[2].addr).unwrap();
+        // And a flood of silent connections, more than the handshake caps:
+        // the real operators retry until a slot frees.
+        let _silent: Vec<TcpStream> = (0..40).filter_map(|_| TcpStream::connect(&members[2].addr).ok()).collect();
         let hs: Vec<_> = (0..2)
             .map(|me| {
                 let (m, k) = (members.clone(), keys[me].clone());
@@ -374,6 +445,31 @@ mod tests {
             h.join().unwrap().unwrap();
         }
         acceptor.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_silent_peer_aborts_the_receive_at_its_deadline() {
+        let keys: Vec<SigningKey> = (31..=33u8).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let members: Vec<Member> =
+            (0..3).map(|i| Member { index: i, addr: format!("127.0.0.1:{}", 9480 + i), key: keys[i].verifying_key() }).collect();
+        let hs: Vec<_> = (0..3)
+            .map(|me| {
+                let (m, k) = (members.clone(), keys[me].clone());
+                thread::spawn(move || {
+                    let mut net = connect("silent", me, &m, &k, Duration::from_secs(10)).unwrap();
+                    net.recv_timeout = Duration::from_millis(500);
+                    if me == 0 {
+                        // Nobody sends to operator 0: its receive gives up.
+                        let t = Instant::now();
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.recv(1)));
+                        assert!(r.is_err() && t.elapsed() < Duration::from_secs(5));
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
     }
 
     #[test]

@@ -41,7 +41,7 @@ unsafe fn clmul_hw(a: u64, b: u64) -> (u64, u64) {
     (lo, hi)
 }
 
-#[cfg(not(all(target_arch = "x86_64", target_feature = "pclmulqdq")))]
+#[cfg(all(target_arch = "x86_64", not(target_feature = "pclmulqdq")))]
 #[inline]
 fn has_clmul() -> bool {
     #[cfg(all(target_arch = "x86_64", feature = "std"))]

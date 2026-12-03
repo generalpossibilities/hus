@@ -14,9 +14,10 @@ with a public seed and stored on chain), which is kept only for history.
   and the images are discarded. The phone keeps only its owner's template,
   encrypted, for holder checks.
 - **The codes do leave, but only as secret shares**, one per independent matching
-  operator (`sdk/src/record.rs`). One operator, or any group missing one share,
-  learns nothing about them. Matching uses multi-party computation, which reveals
-  only match / no match.
+  operator (`sdk/src/record.rs`). The committee is three operators, each holding
+  two of three parts: one operator alone learns nothing, but **any two together
+  can reconstruct**. Matching uses multi-party computation; it opens one
+  match / no-match bit, plus what screening reveals (`docs/security.md` §3.2.1).
 - **The chain stores only commitments**: the person's identity commitment and a
   commitment to their record shares. No biometric code, transformed or not, is
   ever stored on chain.
@@ -126,12 +127,13 @@ records across registries and learn that the same person is in app A and app B.
   across two apps then needs the operators of both apps to collude.
 - Operators keep one store per registry and compare a new record only with the
   store of the registry its challenge names. A comparison across registries isn't
-  part of the protocol, and with XOR shares it needs every operator's share, so one
-  honest operator refusing blocks it.
+  part of the protocol. It needs two of a registry's three operators, so two
+  honest operators refusing block it.
 - Every enrolment is shared afresh, so a person's shares in two registries never
   resemble each other.
-- What remains: if every operator of both apps colludes, they can link the person,
-  which is the same collusion that would expose the biometric codes themselves.
+- What remains: if two operators of each app's committee collude, they can link
+  the person. That is the same collusion that would expose the biometric codes
+  themselves.
 
 **One scan, several apps.** Nothing signed in one app's enrolment appears in
 another's: each slot is attested with its own fresh key and signed on its own.

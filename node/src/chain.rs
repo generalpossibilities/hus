@@ -223,6 +223,55 @@ pub fn parse_registry_view(s: &[u8]) -> Res<RegistryView> {
     Ok(RegistryView { count: u32_at(s, REG_COUNT), nonce, active, revoked, all, raw: s.to_vec() })
 }
 
+/// What a registry call is meant to do, checked on the registry's state:
+/// a submission counts as landed only when its own effect is there.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Intent {
+    /// This enrolment at this index.
+    Enroll { index: u32, identity: [u8; 32], record: [u8; 32] },
+    /// The slot holding this record, removed.
+    Revoke { index: u32, record: [u8; 32] },
+    /// Exactly this committee and threshold, with the nonce moved past `nonce`.
+    Rotate { nonce: u64, t: u8, keys: Vec<[u8; 32]> },
+}
+
+impl Intent {
+    /// The intent of `method` with `body`, against the state it was signed on.
+    pub fn of(method: &str, body: &[u8], before: &[u8]) -> Res<Intent> {
+        let view = parse_registry_view(before)?;
+        let a32 = |b: &[u8], at: usize| -> Res<[u8; 32]> { b.get(at..at + 32).and_then(|x| x.try_into().ok()).ok_or_else(|| "short body".into()) };
+        match method {
+            "registry.enroll" => Ok(Intent::Enroll { index: view.count, identity: a32(body, 0)?, record: a32(body, 32)? }),
+            "registry.revoke" => {
+                let index = u32::from_le_bytes(body.get(..4).ok_or("short body")?.try_into().unwrap());
+                let record = view.all.get(index as usize).ok_or("revoke: no such slot")?.1;
+                Ok(Intent::Revoke { index, record })
+            }
+            "registry.rotate" => {
+                let (&t, rest) = body.split_first().ok_or("short body")?;
+                let n = *rest.first().ok_or("short body")? as usize;
+                let keys = (0..n).map(|k| a32(rest, 1 + 32 * k)).collect::<Res<Vec<_>>>()?;
+                Ok(Intent::Rotate { nonce: view.nonce, t, keys })
+            }
+            m => Err(format!("no intent for {m}").into()),
+        }
+    }
+
+    /// Whether `raw` (the registry's state) shows this intent done.
+    pub fn landed(&self, raw: &[u8]) -> bool {
+        let Ok(view) = parse_registry_view(raw) else { return false };
+        match self {
+            Intent::Enroll { index, identity, record } => view.all.get(*index as usize) == Some(&(*identity, *record)),
+            Intent::Revoke { index, record } => {
+                view.all.get(*index as usize).map(|e| e.1) == Some(*record) && !view.active.iter().any(|a| a.0 == *index)
+            }
+            Intent::Rotate { nonce, t, keys } => {
+                view.nonce > *nonce && hus_registry_core::committee_of(raw).ok() == Some((*t as usize, keys.clone()))
+            }
+        }
+    }
+}
+
 /// A registry's next index and its active enrolments, from its raw state.
 pub fn parse_registry(s: &[u8]) -> Res<(u32, Vec<([u8; 32], [u8; 32])>)> {
     let v = parse_registry_view(s)?;
@@ -356,17 +405,24 @@ impl Chain {
     /// operator's wallet as an internal message (on the stand or a network),
     /// or through the RPC endpoint, which sends it with its own. Waits until
     /// the registry's state shows it, since callers read it right after.
+    /// Submit a registry call and report whether its own effect is on chain
+    /// (`Intent`): not merely some change, and a failed read is no change.
     pub fn call(&self, address: &str, method: &str, body: &[u8], block_time: u64) -> Res<Value> {
         if let Backend::Rpc { url } = &self.backend {
-            return ureq::post(&format!("{url}/call"))
+            let intent = Intent::of(method, body, &self.raw_state(address)?)?;
+            let mut v: Value = ureq::post(&format!("{url}/call"))
                 .send_json(serde_json::json!({"address": address, "method": method, "body": hex::encode(body), "block_time": block_time}))
                 .map_err(|e| format!("chain rpc: {e}"))?
                 .into_json()
-                .map_err(|e| format!("chain rpc: {e}"));
+                .map_err(|e| format!("chain rpc: {e}"))?;
+            let landed = self.raw_state(address).map(|r| intent.landed(&r)).unwrap_or(false);
+            v["applied"] = Value::Bool(landed);
+            v["status"] = Value::String(if landed { "ok" } else { "not applied" }.into());
+            return Ok(v);
         }
         let w = self.wallet.as_ref().ok_or("no wallet in chain.json: an operator submits from its own wallet")?;
         let args = wallet_send_args(address, method, body)?;
-        let before = self.raw_state(address).ok();
+        let intent = Intent::of(method, body, &self.raw_state(address)?)?;
         let mut v = match &self.backend {
             Backend::Stand { .. } => {
                 let t = block_time.to_string();
@@ -392,7 +448,7 @@ impl Chain {
         let polls = if matches!(self.backend, Backend::Shellnet { .. }) { 60 } else { 1 };
         let mut applied = false;
         for _ in 0..polls {
-            if self.raw_state(address).ok() != before {
+            if self.raw_state(address).map(|r| intent.landed(&r)).unwrap_or(false) {
                 applied = true;
                 break;
             }
@@ -519,5 +575,54 @@ mod tests {
             bad.extend_from_slice(&keys[i].sign(&msg).to_bytes());
         }
         assert!(reg::revoke(&rs, &registry, &bad, &Env).is_err());
+
+        // Intents: each call is judged by its own effect, not by any change.
+        let before = rs.clone();
+        let mut id = [0u8; 32];
+        id[0] = 40;
+        let enroll = |rs: &[u8], id: [u8; 32], rc: [u8; 32], who: [usize; 2]| {
+            let (index, _) = parse_registry(rs).unwrap();
+            let msg = enroll_message(&registry, index, &id, &rc);
+            let mut body = id.to_vec();
+            body.extend_from_slice(&rc);
+            body.push(2);
+            for i in who {
+                body.push(i as u8);
+                body.extend_from_slice(&keys[i].sign(&msg).to_bytes());
+            }
+            body
+        };
+        let mine = enroll(&before, id, [0x51; 32], [0, 1]);
+        let intent = Intent::of("registry.enroll", &mine, &before).unwrap();
+        assert!(!intent.landed(&before));
+        // Someone else's enrolment changes the state, but isn't this one.
+        let mut other_id = id;
+        other_id[0] = 41;
+        let other = enroll(&before, other_id, [0x52; 32], [1, 2]);
+        let after_other = reg::enroll(&before, &registry, &other, &Env).unwrap().apply(&before);
+        assert!(!intent.landed(&after_other), "an unrelated change is not success");
+        assert!(!intent.landed(b"garbage"), "an unreadable state is not success");
+        let after_mine = reg::enroll(&before, &registry, &mine, &Env).unwrap().apply(&before);
+        assert!(intent.landed(&after_mine));
+
+        // Rotation: exactly the new committee, with the nonce moved on.
+        let new: Vec<SigningKey> = (4..=6u8).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let new_keys: Vec<[u8; 32]> = new.iter().map(|k| k.verifying_key().to_bytes()).collect();
+        let nonce = parse_registry_view(&after_mine).unwrap().nonce;
+        let msg = reg::rotate_message(&registry, nonce, 2, &new_keys);
+        let mut body = vec![2u8, 3];
+        new_keys.iter().for_each(|k| body.extend_from_slice(k));
+        body.push(2);
+        for i in [0usize, 2] {
+            body.push(i as u8);
+            body.extend_from_slice(&keys[i].sign(&msg).to_bytes());
+        }
+        let rot = Intent::of("registry.rotate", &body, &after_mine).unwrap();
+        assert_eq!(rot, Intent::Rotate { nonce, t: 2, keys: new_keys.clone() });
+        assert!(!rot.landed(&after_mine));
+        let rotated = reg::rotate(&after_mine, &registry, &body, &Env).unwrap().apply(&after_mine);
+        assert!(rot.landed(&rotated));
+        let wrong = Intent::Rotate { nonce, t: 2, keys: vec![new_keys[1], new_keys[0], new_keys[2]] };
+        assert!(!wrong.landed(&rotated), "another order is another committee");
     }
 }

@@ -74,7 +74,30 @@ fn main() {
                 revoke.extend_from_slice(&s);
             }
             revoke.extend(sign(&keys, &[1, 2], &revoke_message(&me, 0, 3)));
+            // Rotation after the revocation (nonce 1) to a new committee,
+            // then enrolments by the new and the old committee.
+            let new: Vec<SigningKey> = (0..3u8).map(|i| SigningKey::from_bytes(&[0x61 + i; 32])).collect();
+            let rotate_body = |keys_to: &[[u8; 32]]| {
+                let mut b = vec![2u8, keys_to.len() as u8];
+                keys_to.iter().for_each(|k| b.extend_from_slice(k));
+                b.extend(sign(&keys, &[0, 1], &rotate_message(&me, 1, 2, keys_to)));
+                hex(&b)
+            };
+            let new_keys: Vec<[u8; 32]> = new.iter().map(|k| k.verifying_key().to_bytes()).collect();
+            let dup_keys = [new_keys[0], new_keys[0], new_keys[2]];
+            let enroll_by = |signers: &[SigningKey], index: u32, secret: u64| {
+                let identity = identity_commitment(&Fr::from_u64(secret));
+                let record = [secret as u8; 32];
+                let mut b = identity.to_vec();
+                b.extend_from_slice(&record);
+                b.extend(sign(signers, &[0, 1], &enroll_message(&me, index, &identity, &record)));
+                hex(&b)
+            };
             let out = serde_json::json!({
+                "rotate": rotate_body(&new_keys),
+                "rotate_duplicate_keys": rotate_body(&dup_keys),
+                "enroll_by_new_committee": enroll_by(&new, 10, 3000),
+                "enroll_by_old_committee": enroll_by(&keys, 10, 3001),
                 "enroll": enrolls,
                 "enroll_duplicate": enroll(9, 1000, &[0, 1]),
                 "enroll_one_signature": enroll(9, 2000, &[2]),

@@ -135,7 +135,21 @@ pub fn write_0600(p: &Path, data: &[u8]) -> Res<()> {
         let mut f = o.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         f.write_all(&data).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
     }
-    fs::rename(&tmp, p).map_err(|e| e.to_string())
+    fs::rename(&tmp, p).map_err(|e| e.to_string())?;
+    sync_dir(p)
+}
+
+/// Make a rename or new file in `p`'s directory durable.
+pub fn sync_dir(p: &Path) -> Res<()> {
+    #[cfg(unix)]
+    {
+        let dir = match p.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

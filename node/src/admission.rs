@@ -98,7 +98,38 @@ pub fn evidence_json(attestation: Option<&hus_attest::Attestation>, agent: Optio
 /// Check `evidence` for the record with `commitment` in `registry`; what
 /// vouched for it, or why it is refused.
 pub fn admit(policy: &Policy, registry: &[u8; 64], commitment: &[u8; 32], evidence: Option<&Value>, now: i64) -> Res<Value> {
-    let challenge = hus_sdk::station::station_challenge(registry, commitment);
+    admit_challenge(policy, &hus_sdk::station::station_challenge(registry, commitment), evidence, now)
+}
+
+/// The longest a self-removal consent may be valid for.
+pub const CONSENT_MAX_SECS: i64 = 24 * 3600;
+
+/// A person's consent to remove their own slot `index` (holding `slot`):
+/// the request names the fresh scan and an expiry, and its `consent` is the
+/// station's attestation and/or an agent's signature over
+/// `hus_sdk::station::self_removal_challenge`, checked as the registry's
+/// admission policy checks an enrolment, and at least one of them present.
+pub fn check_self_removal(policy: &Policy, registry: &[u8; 64], index: u32, slot: &[u8; 32], req: &Value, now: i64) -> Res<Value> {
+    let scan: [u8; 32] = hex::decode(req["scan"].as_str().unwrap_or("")).ok().and_then(|b| b.try_into().ok()).ok_or("scan")?;
+    let expires = req["expires"].as_i64().ok_or("a self-removal request needs \"expires\"")?;
+    if expires < now {
+        return Err("the consent has expired".into());
+    }
+    if expires > now + CONSENT_MAX_SECS {
+        return Err("a consent may be valid for a day at most".into());
+    }
+    let consent = req.get("consent").filter(|c| !c.is_null()).ok_or("no consent: a self-removal needs the station's or an agent's signature for it")?;
+    let challenge = hus_sdk::station::self_removal_challenge(registry, index, slot, &scan, expires as u64);
+    let vouched = admit_challenge(policy, &challenge, Some(consent), now).map_err(|e| format!("consent: {e}"))?;
+    if vouched.as_object().is_none_or(|o| o.is_empty()) {
+        return Err("no consent: a self-removal needs the station's or an agent's signature for it".into());
+    }
+    Ok(vouched)
+}
+
+/// Evidence over `challenge`, as the policy requires.
+fn admit_challenge(policy: &Policy, challenge: &[u8; 32], evidence: Option<&Value>, now: i64) -> Res<Value> {
+    let challenge = *challenge;
     let empty = json!({});
     let ev = evidence.unwrap_or(&empty);
     let mut vouched = json!({});
@@ -145,7 +176,7 @@ pub fn admit(policy: &Policy, registry: &[u8; 64], commitment: &[u8; 32], eviden
             VerifyingKey::from_bytes(&key)
                 .map_err(|_| "agent key")?
                 .verify_strict(&challenge, &sig)
-                .map_err(|_| "the agent's signature is for another record or registry")?;
+                .map_err(|_| "the agent's signature is for another record, registry or purpose")?;
             vouched["agent"] = json!(hex::encode(key));
         }
     }
@@ -238,6 +269,38 @@ mod tests {
         let fake = json!({"attestation": {"format": "apple-app-attest", "object": "AAAA"}, "agent": null});
         assert!(admit(&dev, &reg, &rc, Some(&fake), 1_800_000_000).is_err());
         assert!(admit(&dev, &reg, &rc, None, 0).is_err(), "no attestation");
+    }
+
+    #[test]
+    fn self_removal_needs_a_fresh_consent_for_that_slot() {
+        let agent = SigningKey::from_bytes(&[5; 32]);
+        let p = agent_policy(&[&agent]);
+        let (reg, slot, scan, now) = ([1u8; 64], [2u8; 32], [4u8; 32], 1_000_000i64);
+        let req = |index: u32, slot: &[u8; 32], expires: i64, sign_expires: i64| {
+            let ch = hus_sdk::station::self_removal_challenge(&reg, index, slot, &scan, sign_expires as u64);
+            json!({"kind": "self", "scan": hex::encode(scan), "expires": expires,
+                   "consent": evidence_json(None, Some((&agent.verifying_key().to_bytes(), &agent.sign(&ch).to_bytes())))})
+        };
+        assert!(check_self_removal(&p, &reg, 3, &slot, &req(3, &slot, now + 600, now + 600), now).is_ok());
+        // Consent for another slot index, or another slot record.
+        assert!(check_self_removal(&p, &reg, 3, &slot, &req(4, &slot, now + 600, now + 600), now).is_err());
+        assert!(check_self_removal(&p, &reg, 3, &slot, &req(3, &[7; 32], now + 600, now + 600), now).is_err());
+        // An expiry other than the signed one; expired; too long.
+        assert!(check_self_removal(&p, &reg, 3, &slot, &req(3, &slot, now + 900, now + 600), now).is_err());
+        assert!(check_self_removal(&p, &reg, 3, &slot, &req(3, &slot, now - 1, now - 1), now).is_err());
+        let long = now + CONSENT_MAX_SECS + 1;
+        assert!(check_self_removal(&p, &reg, 3, &slot, &req(3, &slot, long, long), now).is_err());
+        // The scan's enrolment evidence is not a consent to remove.
+        let enrol = evidence_json(None, Some((&agent.verifying_key().to_bytes(), &agent.sign(&hus_sdk::station::station_challenge(&reg, &scan)).to_bytes())));
+        let mut r = req(3, &slot, now + 600, now + 600);
+        r["consent"] = enrol;
+        assert!(check_self_removal(&p, &reg, 3, &slot, &r, now).is_err());
+        // No consent at all.
+        let mut r = req(3, &slot, now + 600, now + 600);
+        r["consent"] = json!({});
+        assert!(check_self_removal(&p, &reg, 3, &slot, &r, now).is_err());
+        r.as_object_mut().unwrap().remove("consent");
+        assert!(check_self_removal(&p, &reg, 3, &slot, &r, now).is_err());
     }
 
     #[test]

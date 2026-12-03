@@ -99,6 +99,25 @@ pub fn station_challenge(registry: &[u8; 64], record_commitment: &[u8; 32]) -> [
     h.finalize().into()
 }
 
+/// What the station's attestation, or the supervising agent, signs for a
+/// person to remove their own slot: `SHA-256("HUS-SELF-REMOVE-v1" ‖
+/// registry ‖ slot index ‖ the slot's record commitment ‖ the fresh scan's
+/// record commitment ‖ expiry (u64, Unix seconds))`. It names the action,
+/// the one slot and the one fresh scan, and it expires, so an enrolment's
+/// evidence ([`station_challenge`]), an old scan or a consent for another
+/// slot can't stand in for it. Nodes accept a consent valid for at most a day.
+pub fn self_removal_challenge(registry: &[u8; 64], index: u32, slot: &[u8; 32], scan: &[u8; 32], expires: u64) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"HUS-SELF-REMOVE-v1");
+    h.update(registry);
+    h.update(index.to_le_bytes());
+    h.update(slot);
+    h.update(scan);
+    h.update(expires.to_le_bytes());
+    h.finalize().into()
+}
+
 /// `SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)`.
 pub fn record_commitment(registry: &[u8; 64], record: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};

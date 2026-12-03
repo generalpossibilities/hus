@@ -18,9 +18,9 @@ Here is how it works (full protocol: [docs/enrollment.md](docs/enrollment.md)):
 
 1. **Get scanned on your own phone.** Plug approved USB scanners (a near-infrared iris camera and a fingerprint scanner) into your phone, on your own or, where an app requires it, with an enrolment agent watching. The scanners sign every capture in hardware, and a pupil light-reflex check catches prints, lenses and videos. The HUS app computes iris and fingerprint codes on the phone and discards the images. People missing a finger or an eye can still enrol, with an agent confirming. Iris and fingerprint are the only modalities HUS uses: they are the ones proven to tell apart everyone in a whole population.
 
-2. **Your codes are split into secret shares.** Each share goes to a different independent matching operator. One operator, or any group missing one share, learns nothing about your codes.
+2. **Your codes are split into secret shares.** A committee of three independent matching operators holds them, each with two of three parts. One operator alone learns nothing about your codes. Any two together could reconstruct them, so the operators must be truly independent: see [docs/security.md](docs/security.md) §3.2.
 
-3. **The operators check, in secret, whether you are already registered.** Using multi-party computation they compare your shares with everyone's and learn only "match" or "no match". If you are new, they jointly sign your enrolment.
+3. **The operators check, in secret, whether you are already registered.** Using multi-party computation they compare your shares with everyone's. They learn "match" or "no match", and how many stored records were close on the fast path (never which ones). If you are new, they jointly sign your enrolment.
 
 4. **The app's registry on the blockchain adds your credential.** It stores only a commitment to a secret that stays on your phone, never any biometric data. To open an account, your phone proves in zero knowledge that you are in the registry and gives a value unique to you and that app (a nullifier): a second account in the same app is refused, and apps can't link your accounts to each other.
 
