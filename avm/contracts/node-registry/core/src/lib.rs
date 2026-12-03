@@ -337,7 +337,9 @@ pub fn withdraw(state: &[u8], body: &[u8], c: &Call) -> Result<Update, Error> {
     let method_id = u64_at(body.get(..8).ok_or(Error::InvalidInput)?, 0);
     let mut amount = u128_at(&n, N_REWARDS);
     put128(&mut n, N_REWARDS, 0);
-    let unbonded = n[N_STATUS] == Status::Exiting as u8 && v.epoch() >= u64_at(&n, N_EXIT);
+    // A member of the current committee holds shares: its stake stays bonded
+    // until a full committee without it is drawn (a shortfall keeps it).
+    let unbonded = n[N_STATUS] == Status::Exiting as u8 && v.epoch() >= u64_at(&n, N_EXIT) && !v.committee().contains(&i);
     if unbonded {
         amount += u128_at(&n, N_STAKE);
         put128(&mut n, N_STAKE, 0);
@@ -486,8 +488,14 @@ pub fn advance(state: &[u8], c: &Call, env: &impl Env) -> Result<Update, Error> 
         .filter(|(_, n)| n[N_STATUS] == Status::Active as u8 && u128_at(n, N_STAKE) >= min)
         .map(|(i, n)| (i, u128_at(n, N_STAKE)))
         .collect();
-    let size = (v.h[O_SIZE] as usize).min(eligible.len());
-    let mut chosen = Vec::with_capacity(size);
+    // Too few eligible nodes for a full committee: no draw, the committee
+    // that holds the shares stays (an explicit shortfall, see `shortfall`).
+    // A smaller committee could fall below the threshold, or below what the
+    // nodes can run, and lowering the threshold would weaken the registry.
+    let size = v.h[O_SIZE] as usize;
+    let short = eligible.len() < size;
+    let mut chosen = if short { v.committee() } else { Vec::with_capacity(size) };
+    let size = if short { 0 } else { size };
     for k in 0..size {
         let total: u128 = eligible.iter().map(|e| e.1).sum();
         let mut d = Vec::with_capacity(36);
@@ -598,6 +606,13 @@ pub fn committee(state: &[u8]) -> Result<(u64, u8, Vec<(u32, [u8; 32], [u8; 32])
         })
         .collect();
     Ok((v.epoch(), v.h[O_T], members))
+}
+
+/// Reading: how many members the committee lacks (0 when it is full). A
+/// shortfall keeps the previous committee until enough nodes are eligible.
+pub fn shortfall(state: &[u8]) -> Result<u32, Error> {
+    let v = View::of(state)?;
+    Ok((v.h[O_SIZE] as u32).saturating_sub(v.committee().len() as u32))
 }
 
 /// Reading: a node's (status, stake, rewards).

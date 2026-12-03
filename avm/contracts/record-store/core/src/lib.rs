@@ -125,6 +125,9 @@ pub fn init(owner: &[u8; 32], data: &[u8]) -> Result<Vec<u8>, Error> {
     if n == 0 || n > MAX_COMMITTEE || t == 0 || t > n || data.len() != 78 + 32 * n || record_len == 0 || u32_at(data, 72) == 0 {
         return Err(Error::InvalidInput);
     }
+    if !distinct_keys(&data[78..]) {
+        return Err(Error::InvalidInput);
+    }
     let mut h = alloc::vec![0u8; HEADER_LEN];
     h[..32].copy_from_slice(owner);
     h[O_MAGIC..O_MAGIC + 4].copy_from_slice(&MAGIC);
@@ -162,6 +165,13 @@ pub fn append(state: &[u8], record: &[u8], env: &impl Env) -> Result<Update, Err
     slot.extend_from_slice(record);
     put32(&mut h, O_COUNT, count + 1);
     Ok(Update { header: h, writes: Vec::new(), append: slot })
+}
+
+/// Distinct, non-zero keys (a key listed twice would count
+/// as two signers).
+fn distinct_keys(keys: &[u8]) -> bool {
+    let ks: Vec<&[u8]> = keys.chunks_exact(32).collect();
+    !ks.iter().any(|k| k.iter().all(|&b| b == 0)) && (1..ks.len()).all(|i| !ks[..i].contains(&ks[i]))
 }
 
 fn check_signatures(h: &[u8], msg: &[u8], sigs: &[u8], env: &impl Env) -> Result<(), Error> {
@@ -238,7 +248,7 @@ pub fn rotate(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     }
     let epoch = u64_at(body, 0);
     let (t, n) = (body[8] as usize, body[9] as usize);
-    if n == 0 || n > MAX_COMMITTEE || t == 0 || t > n || body.len() < 10 + 32 * n {
+    if n == 0 || n > MAX_COMMITTEE || t == 0 || t > n || body.len() < 10 + 32 * n || !distinct_keys(&body[10..10 + 32 * n]) {
         return Err(Error::InvalidInput);
     }
     let keys: Vec<[u8; 32]> = body[10..10 + 32 * n].chunks_exact(32).map(|k| k.try_into().unwrap()).collect();
@@ -322,6 +332,20 @@ mod tests {
             d.extend_from_slice(key.verifying_key().as_bytes());
         }
         (init(&[1; 32], &d).unwrap(), k)
+    }
+
+    #[test]
+    fn a_committee_cannot_list_one_key_twice() {
+        let k = keys(0x60);
+        let mut d = REG.to_vec();
+        d.extend(0u32.to_le_bytes());
+        d.extend(100u32.to_le_bytes());
+        d.extend(3u32.to_le_bytes());
+        d.extend([2u8, 3]);
+        for key in [&k[0], &k[0], &k[2]] {
+            d.extend_from_slice(key.verifying_key().as_bytes());
+        }
+        assert_eq!(init(&[1; 32], &d), Err(Error::InvalidInput));
     }
 
     #[test]

@@ -196,6 +196,26 @@ fn revocation_needs_the_right_path_and_forgets_older_roots() {
 }
 
 #[test]
+fn a_committee_cannot_list_one_key_twice() {
+    // With key 0 listed at indices 0 and 1, one private key would meet a
+    // threshold of two.
+    let keys = committee(3);
+    let dup = vec![keys[0].clone(), keys[0].clone(), keys[2].clone()];
+    assert_eq!(init(&OWNER, &init_data(2, &dup)).err(), Some(Error::InvalidInput), "init");
+    let mut zero = init_data(2, &keys);
+    let at = 32 + 2;
+    zero[at..at + 32].fill(0);
+    assert_eq!(init(&OWNER, &zero).err(), Some(Error::InvalidInput), "an all-zero key");
+    // Rotation to a committee with a repeated key is refused too.
+    let s = registry(&keys, [1]);
+    let new_keys: Vec<[u8; 32]> = dup.iter().map(|k| k.verifying_key().to_bytes()).collect();
+    let mut b = vec![2u8, 3];
+    new_keys.iter().for_each(|k| b.extend_from_slice(k));
+    b.extend(sign(&keys, &[0, 1], &rotate_message(&ME, 0, 2, &new_keys)));
+    assert_eq!(rotate(&s, &ME, &b, &env()).err(), Some(Error::InvalidInput), "rotate");
+}
+
+#[test]
 fn rotation_replaces_the_committee() {
     let keys = committee(3);
     let s = registry(&keys, [1]);

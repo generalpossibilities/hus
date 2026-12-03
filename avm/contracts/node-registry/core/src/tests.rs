@@ -161,13 +161,20 @@ fn leaving_unbonds_then_withdraws_everything_once() {
     assert_eq!(withdraw(&s, &7u64.to_le_bytes(), &call(Some(1), 0, T0 + 210)), Err(Error::NothingToWithdraw));
     let s = run_epoch(s, &[], &[], T0 + 200);
     let s = run_epoch(s, &[], &[], T0 + 300); // epoch 4
+    // Only two active nodes are left: no full draw, so the committee (with
+    // node 1, still holding shares) stays, and so does its stake.
+    let (_, _, members) = committee(&s).unwrap();
+    assert!(members.iter().any(|m| m.0 == 1));
+    assert_eq!(withdraw(&s, &7u64.to_le_bytes(), &call(Some(1), 0, T0 + 410)), Err(Error::NothingToWithdraw), "bonded while a holder");
+    let s = join(&s, &join_body(3), &call(Some(3), 1_000, T0 + 401)).unwrap().apply(&s);
+    let s = run_epoch(s, &[], &[], T0 + 400); // epoch 5: a full committee without node 1
     let (_, _, members) = committee(&s).unwrap();
     assert!(members.iter().all(|m| m.0 != 1), "an exiting node isn't selected");
-    let u = withdraw(&s, &7u64.to_le_bytes(), &call(Some(1), 0, T0 + 410)).unwrap();
+    let u = withdraw(&s, &7u64.to_le_bytes(), &call(Some(1), 0, T0 + 510)).unwrap();
     assert_eq!(u.transfer.as_ref().unwrap().amount, 1_000);
     let s = u.apply(&s);
     assert_eq!(node_info(&s, 1).unwrap().0, Status::Exited as u8);
-    assert_eq!(withdraw(&s, &7u64.to_le_bytes(), &call(Some(1), 0, T0 + 410)), Err(Error::NotANode));
+    assert_eq!(withdraw(&s, &7u64.to_le_bytes(), &call(Some(1), 0, T0 + 510)), Err(Error::NotANode));
 }
 
 #[test]
@@ -196,6 +203,26 @@ fn double_signing_one_slot_is_slashed() {
     assert_eq!((fees, burned), (1_000, 1_000), "half to the pool, half burned");
     assert!(committee(&s).unwrap().2.iter().all(|m| m.0 != 1), "out of the committee at once");
     assert_eq!(slash(&s, &ev(1, &key(1), [4; 32]), &Host), Err(Error::BadEvidence), "only once");
+    assert_eq!(shortfall(&s).unwrap(), 1);
     let s = run_epoch(s, &[], &[], T0 + 100);
-    assert_eq!(committee(&s).unwrap().2.len(), 2, "never selected again");
+    let (_, _, members) = committee(&s).unwrap();
+    assert!(members.iter().all(|m| m.0 != 1), "never selected again");
+    assert_eq!(members.len(), 2, "no shrinking draw: the holders stay");
+    assert_eq!(shortfall(&s).unwrap(), 1);
+    // A new node makes a full committee possible again.
+    let s = join(&s, &join_body(3), &call(Some(3), 1_000, T0 + 201)).unwrap().apply(&s);
+    let s = run_epoch(s, &[], &[], T0 + 200);
+    assert_eq!(committee(&s).unwrap().2.len(), 3);
+    assert_eq!(shortfall(&s).unwrap(), 0);
+}
+
+#[test]
+fn too_few_nodes_never_elect_a_committee_below_its_size() {
+    // One eligible node used to become a committee of one with a
+    // threshold of two.
+    let s = with_nodes(&[1_000]);
+    let s = run_epoch(s, &[], &[], T0);
+    let (_, t, members) = committee(&s).unwrap();
+    assert_eq!((t, members.len()), (2, 0), "nothing drawn from one eligible node");
+    assert_eq!(shortfall(&s).unwrap(), 3);
 }

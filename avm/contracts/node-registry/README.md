@@ -38,7 +38,13 @@ open to any wallet. The stand test checks both.
    goes into the next epoch's pool.
 3. The fee pool is split equally among this epoch's committee.
 4. The next committee is drawn from active nodes, weighted by stake, without
-   replacement.
+   replacement. If fewer active nodes are eligible than the committee size,
+   nothing is drawn and the committee that holds the shares stays. The
+   `shortfall` reading says how many members it lacks. A committee never
+   shrinks below its size by a draw, and the threshold never drops. A member
+   that leaves stays bonded while it is still in the committee, and it can
+   withdraw its stake only after a full committee without it is drawn. Nodes
+   refuse jobs and hand-overs while there is a shortfall.
 
 **Init data:** stake currency (u32) ‖ min stake (u128) ‖ non-reveal penalty
 (u128) ‖ epoch, commit and reveal seconds (u32 each) ‖ committee size ‖

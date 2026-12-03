@@ -196,6 +196,7 @@ fn check_signatures(h: &[u8], msg: &[u8], sigs: &[u8], env: &impl Env) -> Result
         return Err(Error::InvalidInput);
     }
     let mut seen = 0u32;
+    let mut signers: Vec<&[u8; 32]> = Vec::with_capacity(count);
     for s in sigs[1..].chunks_exact(65) {
         let i = s[0] as usize;
         let key = keys.get(i).ok_or(Error::BadSignatures)?;
@@ -203,8 +204,13 @@ fn check_signatures(h: &[u8], msg: &[u8], sigs: &[u8], env: &impl Env) -> Result
             return Err(Error::BadSignatures);
         }
         seen |= 1 << i;
+        // Distinct keys, not just distinct indices (a second guard;
+        // parse_committee already refuses repeated keys).
+        if !signers.contains(&key) {
+            signers.push(key);
+        }
     }
-    if (seen.count_ones() as usize) < t {
+    if signers.len() < t {
         return Err(Error::BadSignatures);
     }
     Ok(())
@@ -253,7 +259,13 @@ fn parse_committee(b: &[u8]) -> Result<(u8, Vec<[u8; 32]>, usize), Error> {
     if t == 0 || t as usize > n || n > MAX_COMMITTEE || rest.len() < 32 * n {
         return Err(Error::InvalidInput);
     }
-    Ok((t, (0..n).map(|i| arr32(rest, 32 * i)).collect(), 2 + 32 * n))
+    let keys: Vec<[u8; 32]> = (0..n).map(|i| arr32(rest, 32 * i)).collect();
+    // Distinct, non-zero keys: one private key listed twice would count as
+    // two signers and lower the threshold.
+    if keys.iter().any(|k| *k == [0; 32]) || (1..n).any(|i| keys[..i].contains(&keys[i])) {
+        return Err(Error::InvalidInput);
+    }
+    Ok((t, keys, 2 + 32 * n))
 }
 
 fn set_committee(h: &mut [u8], t: u8, keys: &[[u8; 32]]) {

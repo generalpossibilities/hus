@@ -31,6 +31,13 @@ users' own wallets, which pay their own fees.
 
 Anyone can check the first 32 bytes of the registry's state: all zero.
 
+## Distinct committee keys
+
+`init` and `rotate` refuse a committee that lists any key twice or holds an
+all-zero key. Otherwise one private key listed at two indices would count as
+two signers. Signature checks also count distinct keys, not only distinct
+indices. The record store applies the same rule.
+
 ## How it works
 
 The matching committee (t-of-n Ed25519 keys) compares a new person's iris and

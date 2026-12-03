@@ -296,8 +296,14 @@ impl Chain {
     /// keys in drawn order; `None` without a node registry.
     pub fn node_committee(&self) -> Res<Option<(u64, u8, Vec<[u8; 32]>)>> {
         let Some(nr) = &self.node_registry else { return Ok(None) };
-        let (epoch, t, members) =
-            njd_node_registry_core::committee(&self.raw_state(nr)?).map_err(|e| format!("node registry: {e:?}"))?;
+        let raw = self.raw_state(nr)?;
+        let (epoch, t, members) = njd_node_registry_core::committee(&raw).map_err(|e| format!("node registry: {e:?}"))?;
+        // A shortfall keeps the previous holders; no job or hand-over runs on
+        // a committee short of its size.
+        let short = njd_node_registry_core::shortfall(&raw).map_err(|e| format!("node registry: {e:?}"))?;
+        if short > 0 {
+            return Err(format!("the node registry's committee is {short} member(s) short; waiting for eligible nodes").into());
+        }
         Ok(Some((epoch, t, members.into_iter().map(|m| m.1).collect())))
     }
 
