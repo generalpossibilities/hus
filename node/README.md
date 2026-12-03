@@ -7,8 +7,9 @@ Each operator is its own process, holding only its own two of the three
 shares of every value. The operators talk only over authenticated,
 encrypted links:
 
-- **Handshake:** SIGMA-style, with fresh X25519 keys, Ed25519 signatures from
-  the committee list, and HKDF traffic keys per direction.
+- **Handshake:** SIGMA-style, with a hybrid post-quantum key exchange (fresh
+  X25519 and ML-KEM-768 keys), Ed25519 signatures from the committee list,
+  and HKDF traffic keys per direction from both secrets.
 - **Frames:** ChaCha20-Poly1305.
 
 The MPC is the SDK's engine in operator mode (`Engine::party`). The circuits
@@ -295,7 +296,8 @@ On Shellnet (`scripts/shellnet_forwarder_run.sh`):
   registry state each operator read. One stale or lying reader can no
   longer make the committee compare against fewer people.
 - **The link handshake.**
-  - Frames are capped at their real sizes (33, 97 and 64 bytes) before
+  - Frames are capped at their real sizes (1,217, 1,185 and 64 bytes since
+    the hybrid handshake; 33, 97 and 64 before) before
     the peer has authenticated, so a stated 4 GB length is refused, not
     allocated.
   - Each step has a 20-second deadline.
@@ -525,6 +527,38 @@ On node1:
 For all three, the station's commitment equals the one the nodes compute
 when filing the record. Sealing took about 27 s per record, almost all of
 it rendering the synthetic frames, which a real scanner supplies.
+
+## Post-quantum links (2026-12-03)
+
+The operators' links now use a **hybrid key exchange**: X25519 and
+ML-KEM-768 (FIPS 203, the RustCrypto `ml-kem` crate). The traffic keys come
+from both secrets (HKDF over X25519 ‖ ML-KEM, salted with the transcript),
+so they stay secret if either exchange holds. This is the construction
+TLS uses as X25519MLKEM768.
+
+**Why first:** a link carries MPC messages and, during a hand-over, fresh
+shares. Someone recording the traffic today could open it once a quantum
+computer breaks X25519, and HUS keeps records for good. Recorded traffic is
+the one part of HUS where waiting doesn't help.
+
+**What changed:**
+- the initiator's hello carries an ephemeral ML-KEM-768 encapsulation key
+  (1,184 bytes);
+- the responder's reply carries the ciphertext (1,088 bytes);
+- the transcript the two Ed25519 signatures cover includes hashes of both,
+  so a man in the middle can't swap either;
+- the domain is `NJD-NODE-LINK-v2`, and a classical-only (v1) hello is
+  refused.
+
+**Not post-quantum yet:** the handshake's Ed25519 signatures. They only
+authenticate the handshake as it happens, so a recording doesn't help an
+attacker; forging one needs a quantum computer at that moment.
+
+**Results:**
+- the node suite passes;
+- link throughput is unchanged (about 0.03–0.04 s per 2.2 MB exchange; the
+  handshake adds about 2.3 KB per link);
+- the enrol and epoch demos pass on node1 with hybrid links.
 
 ## An external audit's findings, fixed (2026-12-03)
 

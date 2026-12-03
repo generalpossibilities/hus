@@ -82,6 +82,14 @@ still compared against, so a removed person can't enrol again (an app may still
 hold their earlier pass). Removal stops the slot's membership proofs and nothing
 more. Records and shares stay with the operators for the registry's lifetime.
 
+### 3.2.3 Links between operators
+
+The operators' links use a hybrid key exchange, X25519 and ML-KEM-768, with
+traffic keys derived from both. A recording of the traffic, which carries
+shares during a hand-over, can't be opened later by a quantum computer that
+breaks X25519 alone. The handshake's Ed25519 signatures are not
+post-quantum, but a recording doesn't help forge them.
+
 ### 3.3 Only commitments on chain
 
 The registry stores identity commitments (to a secret on the phone) and record

@@ -329,7 +329,7 @@ shares that no one, NJD included, can reach the threshold.
 | Data lives | operators' databases | encrypted records on the nodes and their backups, fingerprints on Acki Nacki, working shares in the current committee |
 | If operators vanish | records lost, registry stalls | next committee fetches the records and checks them against the chain |
 | Who may operate | invited parties | anyone who stakes |
-| Quantum risk | X25519-era transport | lattice threshold KEM (after migration) |
+| Quantum risk | links: hybrid X25519 + ML-KEM-768 since 2026-12-03 | lattice threshold KEM for records; post-quantum signatures and proofs still to come |
 | Per-person removal | operators can delete | a removed slot leaves the tree, but its record stays compared (no second pass); whole registries can be shredded |
 | Network metadata | phone connects to operators | uploads come from agent stations or the forwarder, never straight from phones |
 

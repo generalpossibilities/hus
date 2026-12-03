@@ -1,19 +1,26 @@
 //! Authenticated, encrypted links between the three operators of a job.
 //!
 //! Each pair of operators opens one TCP connection (the lower index
-//! connects, the higher accepts) and runs a SIGMA-style handshake:
+//! connects, the higher accepts) and runs a SIGMA-style handshake with a
+//! **hybrid post-quantum key exchange** (X25519 and ML-KEM-768, FIPS 203):
 //!
 //! ```text
-//! I → R:  index_I ‖ ephemeral X25519 key e_I
-//! R → I:  index_R ‖ e_R ‖ Ed25519 signature of R over T
+//! I → R:  index_I ‖ ephemeral X25519 key e_I ‖ ephemeral ML-KEM-768 encapsulation key k_I
+//! R → I:  index_R ‖ e_R ‖ ML-KEM ciphertext c to k_I ‖ Ed25519 signature of R over T
 //! I → R:  Ed25519 signature of I over T
-//! T = SHA-256("NJD-NODE-LINK-v1" ‖ job ‖ index_I ‖ index_R ‖ e_I ‖ e_R)
+//! T = SHA-256("NJD-NODE-LINK-v2" ‖ job ‖ index_I ‖ index_R ‖ e_I ‖ e_R ‖ SHA-256(k_I) ‖ SHA-256(c))
 //! ```
 //!
 //! Signatures are checked against the signing keys in the committee list
-//! (the node registry's). Traffic keys are HKDF-SHA-256 of the ephemeral
-//! Diffie–Hellman secret, salted with `T`, one per direction, so links have
-//! forward secrecy. Frames are `u32 length ‖ ChaCha20-Poly1305(counter
+//! (the node registry's). Traffic keys are HKDF-SHA-256 of the X25519
+//! secret followed by the ML-KEM secret, salted with `T`, one per direction:
+//! they stay secret if either exchange holds, as in TLS's X25519MLKEM768.
+//! A recording of a link's traffic (which, for a hand-over, carries
+//! shares) is not opened by a future quantum computer breaking X25519.
+//! Both key pairs are fresh per link, so links have forward secrecy. The
+//! signatures only authenticate the handshake as it happens; they are not
+//! post-quantum, and a forger would need a quantum computer during the
+//! handshake itself. Frames are `u32 length ‖ ChaCha20-Poly1305(counter
 //! nonce)`. Sends are queued to a writer thread, so no operator blocks while
 //! all three send at once.
 //!
@@ -47,7 +54,16 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use hus_sdk::mpc::rss::Net;
 use sha2::{Digest, Sha256};
+use ml_kem::kem::{Decapsulate, Encapsulate, Kem, KeyExport, TryKeyInit};
+use ml_kem::{EncapsulationKey, MlKem768};
 use x25519_dalek::{EphemeralSecret, PublicKey};
+
+/// ML-KEM-768 encapsulation key and ciphertext sizes.
+const KEM_EK: usize = 1184;
+const KEM_CT: usize = 1088;
+/// The handshake's frames: hello, reply, signature.
+const HELLO: usize = 1 + 32 + KEM_EK;
+const REPLY: usize = 1 + 32 + KEM_CT + 64;
 
 #[derive(Debug, Clone)]
 pub struct Member {
@@ -216,18 +232,21 @@ impl Drop for TcpNet {
 fn accept_one(mut s: TcpStream, job: &str, me: usize, members: &[Member], signing: &SigningKey) -> Option<(usize, TcpStream, ChaCha20Poly1305, ChaCha20Poly1305)> {
     s.set_nonblocking(false).ok()?;
     s.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).ok()?;
-    let hello = read_frame_max(&mut s, 33).ok()?;
-    if hello.len() != 33 {
+    let hello = read_frame_max(&mut s, HELLO).ok()?;
+    if hello.len() != HELLO {
         return None;
     }
     let i = hello[0] as usize;
     let peer = members.iter().find(|m| m.index == i && i < me)?;
     let ei: [u8; 32] = hello[1..33].try_into().unwrap();
+    let ek = EncapsulationKey::<MlKem768>::new_from_slice(&hello[33..]).ok()?;
+    let (ct, kem_secret) = ek.encapsulate();
     let e = EphemeralSecret::random_from_rng(rand::rngs::OsRng);
     let er = PublicKey::from(&e).to_bytes();
-    let t = transcript(job, i, me, &ei, &er);
+    let t = transcript(job, i, me, &ei, &er, &hello[33..], &ct);
     let mut reply = vec![me as u8];
     reply.extend_from_slice(&er);
+    reply.extend_from_slice(&ct);
     reply.extend_from_slice(&signing.sign(&t).to_bytes());
     write_all(&mut s, &reply).ok()?;
     let sig = read_frame_max(&mut s, 64).ok()?;
@@ -235,24 +254,30 @@ fn accept_one(mut s: TcpStream, job: &str, me: usize, members: &[Member], signin
         return None; // not who it claimed to be
     }
     s.set_read_timeout(None).ok()?;
-    let shared = e.diffie_hellman(&PublicKey::from(ei)).to_bytes();
-    let (seal, open) = keys(shared, &t, false);
+    let dh = e.diffie_hellman(&PublicKey::from(ei)).to_bytes();
+    let (seal, open) = keys(&dh, kem_secret.as_slice(), &t, false);
     Some((i, s, seal, open))
 }
 
-fn transcript(job: &str, i: usize, r: usize, ei: &[u8; 32], er: &[u8; 32]) -> [u8; 32] {
+fn transcript(job: &str, i: usize, r: usize, ei: &[u8; 32], er: &[u8; 32], kem_ek: &[u8], kem_ct: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(b"NJD-NODE-LINK-v1");
+    h.update(b"NJD-NODE-LINK-v2");
     h.update((job.len() as u32).to_le_bytes());
     h.update(job.as_bytes());
     h.update([i as u8, r as u8]);
     h.update(ei);
     h.update(er);
+    h.update(Sha256::digest(kem_ek));
+    h.update(Sha256::digest(kem_ct));
     h.finalize().into()
 }
 
-fn keys(secret: [u8; 32], t: &[u8; 32], initiator: bool) -> (ChaCha20Poly1305, ChaCha20Poly1305) {
-    let hk = Hkdf::<Sha256>::new(Some(t), &secret);
+/// Traffic keys from both exchanges' secrets: X25519 ‖ ML-KEM.
+fn keys(dh: &[u8; 32], kem: &[u8], t: &[u8; 32], initiator: bool) -> (ChaCha20Poly1305, ChaCha20Poly1305) {
+    let mut ikm = zeroize::Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(dh);
+    ikm[32..].copy_from_slice(kem);
+    let hk = Hkdf::<Sha256>::new(Some(t), &ikm[..]);
     let mut a = [0u8; 32];
     let mut b = [0u8; 32];
     hk.expand(b"initiator to responder", &mut a).unwrap();
@@ -317,22 +342,28 @@ fn initiate(job: &str, me: usize, peer: &Member, signing: &SigningKey) -> std::i
     s.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let e = EphemeralSecret::random_from_rng(rand::rngs::OsRng);
     let ei = PublicKey::from(&e).to_bytes();
+    let (dk, ek) = MlKem768::generate_keypair();
+    let ek_bytes = ek.to_bytes();
     let mut hello = vec![me as u8];
     hello.extend_from_slice(&ei);
+    hello.extend_from_slice(&ek_bytes);
     write_all(&mut s, &hello)?;
-    let reply = read_frame_max(&mut s, 1 + 32 + 64)?;
-    if reply.len() != 1 + 32 + 64 || reply[0] as usize != peer.index {
+    let reply = read_frame_max(&mut s, REPLY)?;
+    if reply.len() != REPLY || reply[0] as usize != peer.index {
         return Err(bad("unexpected handshake reply"));
     }
     let er: [u8; 32] = reply[1..33].try_into().unwrap();
-    let t = transcript(job, me, peer.index, &ei, &er);
+    let ct_bytes = &reply[33..33 + KEM_CT];
+    let t = transcript(job, me, peer.index, &ei, &er, &ek_bytes, ct_bytes);
     peer.key
-        .verify_strict(&t, &Signature::from_bytes(reply[33..97].try_into().unwrap()))
+        .verify_strict(&t, &Signature::from_bytes(reply[33 + KEM_CT..].try_into().unwrap()))
         .map_err(|_| bad("a peer failed to prove its key"))?;
+    let ct = ml_kem::Ciphertext::<MlKem768>::try_from(ct_bytes).map_err(|_| bad("bad ML-KEM ciphertext"))?;
+    let kem_secret = dk.decapsulate(&ct);
     write_all(&mut s, &signing.sign(&t).to_bytes())?;
     s.set_read_timeout(None)?;
-    let shared = e.diffie_hellman(&PublicKey::from(er)).to_bytes();
-    let (seal, open) = keys(shared, &t, true);
+    let dh = e.diffie_hellman(&PublicKey::from(er)).to_bytes();
+    let (seal, open) = keys(&dh, kem_secret.as_slice(), &t, true);
     Ok((s, seal, open))
 }
 
@@ -435,6 +466,11 @@ mod tests {
         // And a flood of silent connections, more than the handshake caps:
         // the real operators retry until a slot frees.
         let _silent: Vec<TcpStream> = (0..40).filter_map(|_| TcpStream::connect(&members[2].addr).ok()).collect();
+        // A classical-only (v1) hello, as from an old node: refused.
+        let mut old = TcpStream::connect(&members[2].addr).unwrap();
+        let mut v1 = vec![0u8];
+        v1.extend_from_slice(&[9; 32]);
+        write_all(&mut old, &v1).unwrap();
         let hs: Vec<_> = (0..2)
             .map(|me| {
                 let (m, k) = (members.clone(), keys[me].clone());
