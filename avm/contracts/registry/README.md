@@ -97,6 +97,12 @@ splitting a registry across accounts comes later.
   for test data only. Production parameters must come from an authenticated
   ceremony, with published circuit, parameter and artifact digests. The registry
   can't be upgraded, so that means deploying a new registry.
+- The alternative with no setup at all, measured 2026-12-03
+  (`../examples/stark-verify`): a zero-knowledge STARK (Plonky3, hiding FRI,
+  Keccak) verifies on AVM for 88–89 M FUEL against Halo2's 265–266 M, with
+  an 86 KB proof made in under 0.3 s. It is hash-based, so plausibly
+  post-quantum. Using it means a Poseidon2 (KoalaBear) tree in the contract
+  and a new membership circuit.
 - Who runs the committee is not decided yet (it needs at least 3 independent
   operators).
 
