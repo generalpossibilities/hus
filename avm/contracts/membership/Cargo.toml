@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "hus-membership"
+version = "0.1.0"
+edition = "2021"
+license-file = "../LICENSE.md"
+description = "HUS membership proof: a zero-knowledge STARK (Plonky3) of a Poseidon2 Merkle path with a nullifier; no trusted setup"
+publish = false
+
+[dependencies]
+p3-air = { version = "=0.9.0-rc.2", default-features = false }
+p3-uni-stark = { version = "=0.9.0-rc.2", default-features = false }
+p3-fri = { version = "=0.9.0-rc.2", default-features = false }
+p3-merkle-tree = { version = "=0.9.0-rc.2", default-features = false }
+p3-koala-bear = { version = "=0.9.0-rc.2", default-features = false }
+p3-poseidon2 = { version = "=0.9.0-rc.2", default-features = false }
+p3-poseidon2-air = { version = "=0.9.0-rc.2", default-features = false }
+p3-keccak = { version = "=0.9.0-rc.2", default-features = false }
+p3-challenger = { version = "=0.9.0-rc.2", default-features = false }
+p3-commit = { version = "=0.9.0-rc.2", default-features = false }
+p3-field = { version = "=0.9.0-rc.2", default-features = false }
+p3-matrix = { version = "=0.9.0-rc.2", default-features = false }
+p3-symmetric = { version = "=0.9.0-rc.2", default-features = false }
+p3-dft = { version = "=0.9.0-rc.2", default-features = false }
+rand = { version = "0.10.1", default-features = false, features = ["std_rng"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+rand = { version = "0.10.1", features = ["std_rng"] }

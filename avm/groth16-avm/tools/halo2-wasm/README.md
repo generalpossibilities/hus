@@ -9,7 +9,7 @@ What it takes to build for `wasm32-unknown-unknown` without imports:
 - `getrandom` with its `custom` feature and no registered source (a verifier
   never draws randomness, link-time optimization removes the path; the `js`
   feature, or registering a source, would add an import or export AVM refuses);
-- halo2-base vendored (`avm/contracts/registry/contract/vendor/halo2-base`)
+- halo2-base vendored (`avm/contracts/examples/halo2-verify/vendor/halo2-base`)
   with halo2-axiom's default features off: no `multicore` (rayon threads,
   which wasm32 without atomics can't build) and no `batch`. The arithmetic,
   and so the verifying key, is unchanged.

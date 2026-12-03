@@ -1,30 +1,15 @@
 //! HUS registry as an AVM contract. The logic is `hus-registry-core`; this
 //! crate supplies the host side: Ed25519 through the runtime's precompile,
-//! membership proofs through the halo2 verifier (KZG/SHPLONK on BN254, the
-//! key embedded in `data/`, a local **test** setup for now), and state written
-//! as patches (header + appended log) when the runtime requires them.
+//! membership proofs through the zero-knowledge STARK verifier
+//! (`hus-membership`: Plonky3, hashes only, no trusted setup), and state
+//! written as patches (header + appended log) when the runtime requires them.
 
 use avm_contract_sdk::{crypto, Contract, MessageInput, MessageOutput, StateOutputMode, StatePatch, StateUpdate};
-use halo2_base::gates::circuit::builder::BaseCircuitBuilder;
-use halo2_base::gates::circuit::BaseCircuitParams;
-use halo2_base::halo2_proofs::halo2curves::bn256::{Bn256, Fr, G1Affine};
-use halo2_base::halo2_proofs::plonk::{verify_proof, VerifyingKey};
-use halo2_base::halo2_proofs::poly::commitment::ParamsProver;
-use halo2_base::halo2_proofs::poly::kzg::commitment::{KZGCommitmentScheme, ParamsKZG};
-use halo2_base::halo2_proofs::poly::kzg::multiopen::VerifierSHPLONK;
-use halo2_base::halo2_proofs::poly::kzg::strategy::SingleStrategy;
-use halo2_base::halo2_proofs::transcript::{Blake2bRead, Challenge255, TranscriptReadBuffer};
-use halo2_base::halo2_proofs::SerdeFormat;
 use hus_registry_core as core;
 
 mod generated {
     include!(env!("AVM_CONTRACT_BINDINGS"));
 }
-
-const CONFIG: &[u8] = include_bytes!("../data/config.json");
-const VK: &[u8] = include_bytes!("../data/vk.bin");
-const VK_REPR: &[u8] = include_bytes!("../data/vk_repr.bin");
-const KZG: &[u8] = include_bytes!("../data/kzg.bin");
 
 struct Host;
 
@@ -34,54 +19,8 @@ impl core::Env for Host {
     }
 
     fn verify_membership(&self, public: &[u8; 128], proof: &[u8]) -> bool {
-        verify_membership(public, proof)
+        core::verify_proof(public, proof)
     }
-}
-
-/// Verifier-only KZG params from g[0] ‖ g2 ‖ [s]g2 (raw, 320 bytes).
-fn verifier_params(k: u32) -> Option<ParamsKZG<Bn256>> {
-    use halo2_base::halo2_proofs::halo2curves::serde::SerdeObject;
-    let (g0, g2s) = KZG.split_at(64);
-    let mut blob = Vec::with_capacity(388);
-    blob.extend_from_slice(&0u32.to_le_bytes());
-    blob.extend_from_slice(g0);
-    blob.extend_from_slice(g0);
-    blob.extend_from_slice(g2s);
-    let dummy = ParamsKZG::<Bn256>::read_custom(&mut &blob[..], SerdeFormat::RawBytesUnchecked).ok()?;
-    let g = G1Affine::from_raw_bytes_unchecked(g0);
-    Some(dummy.from_parts(k, vec![g], Some(vec![]), dummy.g2(), dummy.s_g2()))
-}
-
-fn verify_membership(public: &[u8; 128], proof: &[u8]) -> bool {
-    let Ok(config) = serde_json::from_slice::<BaseCircuitParams>(CONFIG) else { return false };
-    let k = config.k as u32;
-    let Some(repr) = VK_REPR.try_into().ok().and_then(|b| Option::<Fr>::from(Fr::from_bytes(&b))) else { return false };
-    // The key is part of this contract's code: read it unchecked, with its
-    // stored transcript representation.
-    let Ok(vk) = VerifyingKey::<G1Affine>::read_with_transcript_repr::<_, BaseCircuitBuilder<Fr>>(
-        &mut &VK[..],
-        SerdeFormat::RawBytesUnchecked,
-        config,
-        repr,
-    ) else {
-        return false;
-    };
-    let Some(params) = verifier_params(k) else { return false };
-    let mut inputs = Vec::with_capacity(4);
-    for c in public.chunks_exact(32) {
-        let Some(f) = Option::<Fr>::from(Fr::from_bytes(&c.try_into().unwrap())) else { return false };
-        inputs.push(f);
-    }
-    let strategy = SingleStrategy::new(&params);
-    let mut transcript = Blake2bRead::<_, G1Affine, Challenge255<_>>::init(proof);
-    verify_proof::<KZGCommitmentScheme<Bn256>, VerifierSHPLONK<'_, Bn256>, Challenge255<G1Affine>, _, _>(
-        params.verifier_params(),
-        &vk,
-        strategy,
-        &[&[&inputs]],
-        &mut transcript,
-    )
-    .is_ok()
 }
 
 fn status(e: core::Error) -> u32 {

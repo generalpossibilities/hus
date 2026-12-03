@@ -107,9 +107,9 @@ commitments (to the shares). No biometric code is stored on chain in any form.
 
 ### 3.4 Unlinkable accounts
 
-A sign-up reveals a Halo2 membership proof and the nullifier for that app's scope.
-The proof doesn't reveal which registration is the person's; nullifiers of
-different apps can't be linked.
+A sign-up reveals a zero-knowledge membership proof and the nullifier for
+that app's scope. The proof doesn't reveal which registration is the
+person's; nullifiers of different apps can't be linked.
 
 ## 4. Cryptographic Guarantees
 
@@ -123,12 +123,24 @@ Poseidon is preimage-resistant. Given $C$, it is infeasible to recover $V_{obf}$
 
 ### 4.3 Proof Soundness
 
-Membership proofs are Halo2 with KZG on BN254. **The verifier built into the
-current registry uses a local test setup with a public seed**, so anyone could
-forge a proof against it. It is fit for test data only. A production registry
-needs parameters from an authenticated setup ceremony, with published circuit,
-parameter and artifact digests. Because the registry can't be upgraded, that
-means deploying a new registry.
+Membership proofs are zero-knowledge STARKs (`avm/contracts/membership`):
+- Plonky3 with the hiding FRI commitment, KoalaBear field, Poseidon2 inside
+  the proof, Keccak-256 for commitments and Fiat–Shamir;
+- **no trusted setup**, so nothing can be forged by whoever ran one;
+- about 130 conjectured bits (blowup 64, 19 queries, 16 bits of grinding);
+  proven bounds are lower;
+- hashes only, so plausibly post-quantum.
+
+The registry's tree uses the same Poseidon2, so the proof and the contract
+agree on every node.
+
+This replaced the Halo2/KZG proof on 3 Dec 2026. That proof's verifier used
+a local test setup with a public seed, so anyone could forge a proof against
+it. Registries deployed with it (state version 1) are test registries only.
+
+Open: Plonky3 0.9 is a release candidate and its hiding mode is recent;
+neither is audited. The AIR's soundness tests (cheating provers whose
+permutation rows are genuine but whose links are not) are in the crate.
 
 ---
 

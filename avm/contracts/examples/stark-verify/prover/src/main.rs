@@ -35,11 +35,13 @@ fn main() {
     let log_blowup: usize = std::env::args().nth(2).map(|s| s.parse().unwrap()).unwrap_or(2);
     let queries: usize = std::env::args().nth(3).map(|s| s.parse().unwrap()).unwrap_or(50);
     let pow: usize = 16;
+    let arity: usize = std::env::args().nth(4).map(|s| s.parse().unwrap()).unwrap_or(1);
+    let final_len: usize = std::env::args().nth(5).map(|s| s.parse().unwrap()).unwrap_or(0);
     let field_hash = FieldHash::new(U64Hash::new(KeccakF {}));
     let compress = MyCompress::new(U64Hash::new(KeccakF {}));
     let val_mmcs = ValMmcs::new(field_hash, compress, 0, StdRng::seed_from_u64(1));
     let challenge_mmcs = ChallengeMmcs::new(val_mmcs.clone());
-    let fri = FriParameters { log_blowup, log_final_poly_len: 0, max_log_arity: 1, num_queries: queries,
+    let fri = FriParameters { log_blowup, log_final_poly_len: final_len, max_log_arity: arity, num_queries: queries,
         commit_proof_of_work_bits: 0, batch_proof_of_work_bits: 0, query_proof_of_work_bits: pow, mmcs: challenge_mmcs };
     let air: Air = VectorizedPoseidon2Air::new(RoundConstants::from_rng(&mut StdRng::seed_from_u64(1)));
     let t = std::time::Instant::now();
@@ -53,7 +55,7 @@ fn main() {
     let t = std::time::Instant::now();
     verify(&config, &air, &proof, &[]).expect("verify");
     let verify_ms = t.elapsed().as_secs_f64() * 1e3;
-    println!("perms {perms}, trace width {width}, log_blowup {log_blowup}, queries {queries}, pow {pow}: conjectured ~{} bits; proof {} bytes; prove {:.3} s; verify {:.2} ms",
+    println!("perms {perms}, width {width}, log_blowup {log_blowup}, queries {queries}, pow {pow}, arity 2^{arity}, final 2^{final_len}: conjectured ~{} bits; proof {} bytes; prove {:.3} s; verify {:.2} ms",
         queries * log_blowup + pow, bytes.len(), prove_s, verify_ms);
     std::fs::write(format!("proof-{perms}-{log_blowup}-{queries}.bin"), &bytes).unwrap();
     // `cargo run --release -- 128 4 28` makes ../data/proof.bin's kind.

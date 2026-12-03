@@ -3,8 +3,8 @@
 //!
 //! A registry belongs to one app (one nullifier `scope`). It keeps:
 //!
-//! - a Poseidon Merkle tree of **identity commitments** (depth 20), computed on
-//!   chain, plus the last 32 roots;
+//! - a Poseidon2 (KoalaBear) Merkle tree of **identity commitments** (depth
+//!   20), computed on chain, plus the last 32 roots;
 //! - an append-only log of enrolments (identity commitment ‖ commitment to the
 //!   person's biometric record shares), revocations and sign-ups (nullifier ‖
 //!   signal).
@@ -21,22 +21,24 @@
 //!
 //! Committee messages name the registry's own address, so a signature for one
 //! registry is useless on another.
+//!
+//! Hashes, digests and the proof are `hus-membership`'s: a digest is 8
+//! KoalaBear elements as 8 × u32 LE (32 bytes), each below the modulus.
 
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
-pub mod consts;
-pub mod field;
-pub mod poseidon;
 pub mod tree;
 
+pub use hus_membership as membership;
 use alloc::vec::Vec;
-use field::Fr;
-use poseidon::Spec;
-use tree::DEPTH;
+use hus_membership::{digest_from_bytes, digest_to_bytes};
+use tree::{Digest, DEPTH, EMPTY};
 
 pub const MAGIC: [u8; 4] = *b"HUSR";
-pub const VERSION: u8 = 1;
+/// 2: the Poseidon2 (KoalaBear) tree and the STARK proof (1 was Poseidon over
+/// BN254 with Halo2).
+pub const VERSION: u8 = 2;
 pub const MAX_COMMITTEE: usize = 16;
 pub const HISTORY: usize = 32;
 /// Log entry: tag (1) ‖ 64 bytes.
@@ -72,8 +74,8 @@ pub type Address = [u8; 64];
 pub enum Error {
     InvalidInput,
     BadState,
-    /// A field element is not below the BN254 scalar modulus, or is zero
-    /// where an identity commitment is required.
+    /// A digest element is not below the KoalaBear modulus, or a digest is
+    /// zero where an identity commitment is required.
     NotCanonical,
     BadSignatures,
     Duplicate,
@@ -91,7 +93,8 @@ pub enum Error {
 pub trait Env {
     fn ed25519_verify(&self, key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool;
     /// Verify the membership proof for `public` = root ‖ scope ‖ nullifier ‖
-    /// signal (4 × 32-byte LE field elements).
+    /// signal (4 × 32 bytes; root and nullifier are digests, scope and
+    /// signal any bytes): [`verify_proof`].
     fn verify_membership(&self, public: &[u8; 128], proof: &[u8]) -> bool;
 }
 
@@ -152,17 +155,22 @@ fn bump_entries(h: &mut [u8], by: u32) {
     h[O_ENTRIES..O_ENTRIES + 4].copy_from_slice(&n.to_le_bytes());
 }
 
-fn canonical(b: &[u8; 32]) -> Result<Fr, Error> {
-    Fr::from_le_canonical(b).ok_or(Error::NotCanonical)
+fn canonical(b: &[u8; 32]) -> Result<Digest, Error> {
+    digest_from_bytes(b).ok_or(Error::NotCanonical)
 }
 
-fn frontier(h: &[u8]) -> [Fr; DEPTH] {
-    core::array::from_fn(|i| Fr::from_le(&arr32(h, O_FRONTIER + 32 * i)))
+/// Bytes the registry wrote itself (always canonical).
+fn stored(b: &[u8; 32]) -> Digest {
+    digest_from_bytes(b).unwrap_or(EMPTY)
 }
 
-fn set_frontier(h: &mut [u8], f: &[Fr; DEPTH]) {
+fn frontier(h: &[u8]) -> [Digest; DEPTH] {
+    core::array::from_fn(|i| stored(&arr32(h, O_FRONTIER + 32 * i)))
+}
+
+fn set_frontier(h: &mut [u8], f: &[Digest; DEPTH]) {
     for (i, v) in f.iter().enumerate() {
-        h[O_FRONTIER + 32 * i..O_FRONTIER + 32 * i + 32].copy_from_slice(&v.to_le());
+        h[O_FRONTIER + 32 * i..O_FRONTIER + 32 * i + 32].copy_from_slice(&digest_to_bytes(v));
     }
 }
 
@@ -282,10 +290,10 @@ fn bump_nonce(h: &mut [u8]) {
     h[O_NONCE..O_NONCE + 8].copy_from_slice(&n.to_le_bytes());
 }
 
-/// The initial state. `init_data` = scope (32) ‖ t ‖ n ‖ n × Ed25519 key.
+/// The initial state. `init_data` = scope (32, any bytes) ‖ t ‖ n ‖ n ×
+/// Ed25519 key.
 pub fn init(owner: &[u8; 32], init_data: &[u8]) -> Result<Vec<u8>, Error> {
     let scope: [u8; 32] = init_data.get(..32).ok_or(Error::InvalidInput)?.try_into().unwrap();
-    canonical(&scope)?;
     let (t, keys, used) = parse_committee(&init_data[32..])?;
     if 32 + used != init_data.len() {
         return Err(Error::InvalidInput);
@@ -296,7 +304,7 @@ pub fn init(owner: &[u8; 32], init_data: &[u8]) -> Result<Vec<u8>, Error> {
     h[O_VERSION] = VERSION;
     h[O_SCOPE..O_SCOPE + 32].copy_from_slice(&scope);
     set_committee(&mut h, t, &keys);
-    reset_root(&mut h, &consts::ZEROS[DEPTH]);
+    reset_root(&mut h, &digest_to_bytes(&tree::zeros()[DEPTH]));
     Ok(h)
 }
 
@@ -309,7 +317,7 @@ pub fn enroll(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     let identity = arr32(body, 0);
     let record = arr32(body, 32);
     let leaf = canonical(&identity)?;
-    if leaf == Fr::ZERO {
+    if leaf == EMPTY {
         return Err(Error::NotCanonical);
     }
     let count = u32_at(&h, O_COUNT);
@@ -320,11 +328,10 @@ pub fn enroll(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     if entries(state).any(|(tag, e)| tag == TAG_ENROLL && e[..32] == identity) {
         return Err(Error::Duplicate);
     }
-    let sp = Spec::new();
     let mut f = frontier(&h);
-    let root = tree::append(&sp, &mut f, count, leaf);
+    let root = tree::append(&mut f, count, leaf);
     set_frontier(&mut h, &f);
-    set_root(&mut h, &root.to_le());
+    set_root(&mut h, &digest_to_bytes(&root));
     h[O_COUNT..O_COUNT + 4].copy_from_slice(&(count + 1).to_le_bytes());
     bump_entries(&mut h, 1);
     Ok(Update { header: h, append: entry(TAG_ENROLL, &identity, &record) })
@@ -348,21 +355,20 @@ pub fn revoke(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     }
     let nonce = u64_at(&h, O_NONCE);
     check_signatures(&h, &revoke_message(me, nonce, index), &body[PATH..], env)?;
-    let mut siblings = [Fr::ZERO; DEPTH];
+    let mut siblings = [EMPTY; DEPTH];
     for (i, s) in siblings.iter_mut().enumerate() {
         *s = canonical(&arr32(body, 4 + 32 * i))?;
     }
-    let sp = Spec::new();
-    let (old_root, _) = tree::climb(&sp, index, Fr::from_le(&current), &siblings);
-    if old_root.to_le() != arr32(&h, O_ROOT) {
+    let (old_root, _) = tree::climb(index, stored(&current), &siblings);
+    if digest_to_bytes(&old_root) != arr32(&h, O_ROOT) {
         return Err(Error::BadPath);
     }
-    let (new_root, nodes) = tree::climb(&sp, index, Fr::ZERO, &siblings);
+    let (new_root, nodes) = tree::climb(index, EMPTY, &siblings);
     let mut f = frontier(&h);
     tree::patch_frontier(&mut f, count, index, &nodes);
     set_frontier(&mut h, &f);
     // Older roots still contain the revoked leaf: forget them.
-    reset_root(&mut h, &new_root.to_le());
+    reset_root(&mut h, &digest_to_bytes(&new_root));
     bump_nonce(&mut h);
     bump_entries(&mut h, 1);
     let mut idx = [0u8; 32];
@@ -389,9 +395,9 @@ pub fn signup(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error
     }
     let public: &[u8; 128] = body[..128].try_into().unwrap();
     let (root, scope, nullifier, signal) = (arr32(public, 0), arr32(public, 32), arr32(public, 64), arr32(public, 96));
-    for v in [&root, &scope, &nullifier, &signal] {
-        canonical(v)?;
-    }
+    // Root and nullifier are digests; scope and signal any 32 bytes.
+    let _ = canonical(&root)?;
+    let _ = canonical(&nullifier)?;
     if scope != arr32(&h, O_SCOPE) {
         return Err(Error::WrongScope);
     }
@@ -447,29 +453,24 @@ pub fn scope(state: &[u8]) -> Result<[u8; 32], Error> {
 
 /// The sibling path for `index` from a list of current leaves (client side).
 pub fn path(leaves: &[[u8; 32]], index: usize) -> [[u8; 32]; DEPTH] {
-    let sp = Spec::new();
-    let mut level: Vec<Fr> = leaves.iter().map(Fr::from_le).collect();
-    let mut idx = index;
-    let mut out = [[0u8; 32]; DEPTH];
-    for (h, slot) in out.iter_mut().enumerate() {
-        *slot = level.get(idx ^ 1).copied().unwrap_or_else(|| tree::zero(h)).to_le();
-        level = level.chunks(2).map(|p| poseidon::node(&sp, &p[0], &p.get(1).copied().unwrap_or_else(|| tree::zero(h)))).collect();
-        idx >>= 1;
-    }
-    out
+    let l: Vec<Digest> = leaves.iter().map(stored).collect();
+    tree::path(&l, index).map(|d| digest_to_bytes(&d))
 }
 
 /// The root over a list of leaves (client side, and tests).
 pub fn root_of(leaves: &[[u8; 32]]) -> [u8; 32] {
-    let sp = Spec::new();
-    let mut level: Vec<Fr> = leaves.iter().map(Fr::from_le).collect();
-    for h in 0..DEPTH {
-        level = level.chunks(2).map(|p| poseidon::node(&sp, &p[0], &p.get(1).copied().unwrap_or_else(|| tree::zero(h)))).collect();
-    }
-    level.first().copied().unwrap_or_else(|| tree::zero(DEPTH)).to_le()
+    let l: Vec<Digest> = leaves.iter().map(stored).collect();
+    digest_to_bytes(&tree::root_of(&l))
 }
 
-/// identity_commitment(secret) = H(TAG_IDENTITY, secret), as the circuits.
-pub fn identity_commitment(secret: &Fr) -> [u8; 32] {
-    poseidon::hash(&Spec::new(), &[Fr::from_u64(consts::TAG_IDENTITY), *secret]).to_le()
+/// The identity commitment of `secret` (`hus_membership::identity`).
+pub fn identity_commitment(secret: &Digest) -> [u8; 32] {
+    digest_to_bytes(&hus_membership::identity(secret))
+}
+
+/// The membership check behind [`Env::verify_membership`]: `public` = root ‖
+/// scope ‖ nullifier ‖ signal, `proof` a `hus_membership` proof.
+pub fn verify_proof(public: &[u8; 128], proof: &[u8]) -> bool {
+    let p = hus_membership::Public { root: arr32(public, 0), scope: arr32(public, 32), nullifier: arr32(public, 64), signal: arr32(public, 96) };
+    hus_membership::verify(&p, proof)
 }

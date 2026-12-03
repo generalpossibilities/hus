@@ -1,11 +1,36 @@
 use ed25519_dalek::{Signer, SigningKey};
-use hus_registry_core::field::Fr;
+use hus_registry_core::membership::{self, digest_from_bytes, Digest};
 use hus_registry_core::tree::DEPTH;
 use hus_registry_core::*;
 use rand::{Rng, SeedableRng};
 
 struct TestEnv {
     proof_ok: bool,
+}
+
+/// Checks real proofs.
+struct RealEnv;
+
+impl Env for RealEnv {
+    fn ed25519_verify(&self, key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool {
+        TestEnv { proof_ok: false }.ed25519_verify(key, sig, msg)
+    }
+    fn verify_membership(&self, public: &[u8; 128], proof: &[u8]) -> bool {
+        verify_proof(public, proof)
+    }
+}
+
+/// 32 bytes holding `x` (< 2³¹) in the first element: a canonical digest.
+fn b32(x: u64) -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..4].copy_from_slice(&(x as u32).to_le_bytes());
+    b
+}
+
+fn secret(x: u64) -> Digest {
+    let mut b = b32(x);
+    b[4] = 0x5e;
+    digest_from_bytes(&b).unwrap()
 }
 
 impl Env for TestEnv {
@@ -27,7 +52,7 @@ fn committee(n: u8) -> Vec<SigningKey> {
 }
 
 fn scope() -> [u8; 32] {
-    Fr::from_u64(77).to_le()
+    [77; 32]
 }
 
 fn init_data(t: u8, keys: &[SigningKey]) -> Vec<u8> {
@@ -50,7 +75,7 @@ fn sign(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
 }
 
 fn id(secret: u64) -> [u8; 32] {
-    identity_commitment(&Fr::from_u64(secret))
+    identity_commitment(&self::secret(secret))
 }
 
 fn enroll_body(keys: &[SigningKey], who: &[u8], me: &Address, index: u32, identity: [u8; 32], record: [u8; 32]) -> Vec<u8> {
@@ -75,15 +100,31 @@ fn registry(keys: &[SigningKey], secrets: impl IntoIterator<Item = u64>) -> Vec<
 }
 
 #[test]
-fn root_matches_the_membership_proofs_tree() {
-    // circuits/examples/export_proof.rs proves membership in the tree of
-    // identity_commitment(1000..1009); its public input 0 is that root.
+fn a_real_membership_proof_signs_up_once() {
+    // The member at index 3 proves against the registry's own root.
     let keys = committee(3);
     let s = registry(&keys, 1000..1009);
-    let public = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/halo2-verify/data/public.bin")).unwrap();
-    assert_eq!(root(&s).unwrap(), public[..32]);
     assert_eq!(root(&s).unwrap(), root_of(&leaves(&s).unwrap()));
-    assert_eq!(root_of(&[]), consts::ZEROS[DEPTH]);
+    assert_eq!(root_of(&[]), membership::digest_to_bytes(&membership::zero(DEPTH)));
+    let sib = path(&leaves(&s).unwrap(), 3).map(|b| digest_from_bytes(&b).unwrap());
+    let (p, proof) = membership::prove(&secret(1003), 3, &sib, &scope(), &[42; 32], [9; 32]);
+    assert_eq!(p.root, root(&s).unwrap());
+    let mut body = [p.root, p.scope, p.nullifier, p.signal].concat();
+    body.extend_from_slice(&proof);
+    let s2 = signup(&s, &body, &RealEnv).unwrap().apply(&s);
+    assert_eq!(signups(&s2).unwrap(), vec![(p.nullifier, [42; 32])]);
+    // The same person again, with another signal: the same nullifier.
+    let (p2, proof2) = membership::prove(&secret(1003), 3, &sib, &scope(), &[43; 32], [10; 32]);
+    let mut body2 = [p2.root, p2.scope, p2.nullifier, p2.signal].concat();
+    body2.extend_from_slice(&proof2);
+    assert_eq!(signup(&s2, &body2, &RealEnv).err(), Some(Error::NullifierUsed));
+    // Another signal on the first proof is refused.
+    let mut moved = body.clone();
+    moved[96] ^= 1;
+    assert_eq!(signup(&s, &moved, &RealEnv).err(), Some(Error::InvalidProof));
+    // Someone not enrolled reaches another root, which the registry never had.
+    let (p3, _) = membership::prove(&secret(7), 3, &sib, &scope(), &[42; 32], [11; 32]);
+    assert_ne!(p3.root, root(&s).unwrap());
 }
 
 #[test]
@@ -131,8 +172,8 @@ fn enrolment_needs_t_distinct_valid_signatures_for_this_registry_and_index() {
     forged.extend_from_slice(&outsider.sign(&enroll_message(&ME, 2, &identity, &record)).to_bytes());
     assert_eq!(ok(&forged).err(), Some(Error::BadSignatures), "an outsider's signature");
     assert_eq!(ok(&enroll_body(&keys, &[0, 1], &ME, 2, id(1), record)).err(), Some(Error::Duplicate));
-    let mut big = [0xffu8; 32];
-    big[31] = 0x40;
+    let mut big = b32(5);
+    big[28..].copy_from_slice(&0x7f00_0001u32.to_le_bytes()); // the modulus itself
     assert_eq!(ok(&enroll_body(&keys, &[0, 1], &ME, 2, big, record)).err(), Some(Error::NotCanonical));
     assert_eq!(ok(&enroll_body(&keys, &[0, 1], &ME, 2, [0; 32], record)).err(), Some(Error::NotCanonical));
 }
@@ -140,8 +181,8 @@ fn enrolment_needs_t_distinct_valid_signatures_for_this_registry_and_index() {
 fn signup_body(root: [u8; 32], scope: [u8; 32], nullifier: u64, signal: u64) -> Vec<u8> {
     let mut b = root.to_vec();
     b.extend_from_slice(&scope);
-    b.extend_from_slice(&Fr::from_u64(nullifier).to_le());
-    b.extend_from_slice(&Fr::from_u64(signal).to_le());
+    b.extend_from_slice(&b32(nullifier));
+    b.extend_from_slice(&b32(signal));
     b.extend_from_slice(b"proof");
     b
 }
@@ -152,9 +193,9 @@ fn signup_checks_scope_root_nullifier_and_proof() {
     let s = registry(&keys, [1, 2, 3]);
     let r = root(&s).unwrap();
     let s2 = signup(&s, &signup_body(r, scope(), 11, 1), &env()).unwrap().apply(&s);
-    assert_eq!(signups(&s2).unwrap(), vec![(Fr::from_u64(11).to_le(), Fr::from_u64(1).to_le())]);
+    assert_eq!(signups(&s2).unwrap(), vec![(b32(11), b32(1))]);
     assert_eq!(signup(&s2, &signup_body(r, scope(), 11, 2), &env()).err(), Some(Error::NullifierUsed));
-    assert_eq!(signup(&s, &signup_body(r, Fr::from_u64(78).to_le(), 11, 1), &env()).err(), Some(Error::WrongScope));
+    assert_eq!(signup(&s, &signup_body(r, [78; 32], 11, 1), &env()).err(), Some(Error::WrongScope));
     assert_eq!(signup(&s, &signup_body([5; 32], scope(), 11, 1), &env()).err(), Some(Error::UnknownRoot));
     assert_eq!(signup(&s, &signup_body(r, scope(), 11, 1), &TestEnv { proof_ok: false }).err(), Some(Error::InvalidProof));
     // A recent root is still accepted after more enrolments.
@@ -178,7 +219,7 @@ fn revocation_needs_the_right_path_and_forgets_older_roots() {
         b
     };
     let mut wrong = path(&ls, 2);
-    wrong[3] = Fr::from_u64(1).to_le();
+    wrong[3] = b32(1);
     assert_eq!(revoke(&s, &ME, &body(2, wrong, 0), &env()).err(), Some(Error::BadPath));
     assert_eq!(revoke(&s, &ME, &body(9, path(&ls, 2), 0), &env()).err(), Some(Error::NoSuchLeaf));
     let s2 = revoke(&s, &ME, &body(2, path(&ls, 2), 0), &env()).unwrap().apply(&s);
@@ -244,7 +285,7 @@ fn init_validates_its_data_and_state_is_checked() {
     let s = init(&OWNER, &init_data(2, &keys)).unwrap();
     assert_eq!(s.len(), HEADER_LEN);
     assert_eq!(&s[..32], &OWNER);
-    assert_eq!(root(&s).unwrap(), consts::ZEROS[DEPTH]);
+    assert_eq!(root(&s).unwrap(), membership::digest_to_bytes(&membership::zero(DEPTH)));
     assert_eq!(root(&s[..100]).err(), Some(Error::BadState));
     let mut bad = s.clone();
     bad.push(1);

@@ -286,24 +286,11 @@ pub fn revoke_message(registry: &[u8; 64], nonce: u64, index: u32) -> Vec<u8> {
 /// The 20 siblings of leaf `index` (leaf upwards, 32 bytes each), as the
 /// registry's revoke checks them against its root.
 pub fn revoke_path(raw: &[u8], index: u32) -> Res<Vec<u8>> {
-    use hus_registry_core::field::Fr;
-    use hus_registry_core::poseidon::{node, Spec};
-    use hus_registry_core::tree::{zero, DEPTH};
     let leaves = hus_registry_core::leaves(raw).map_err(|e| format!("registry leaves: {e:?}"))?;
     if index as usize >= leaves.len() {
         return Err("no such leaf".into());
     }
-    let sp = Spec::new();
-    let mut level: Vec<Fr> = leaves.iter().map(Fr::from_le).collect();
-    let mut idx = index as usize;
-    let mut out = Vec::with_capacity(32 * DEPTH);
-    for h in 0..DEPTH {
-        let sib = level.get(idx ^ 1).copied().unwrap_or_else(|| zero(h));
-        out.extend_from_slice(&sib.to_le());
-        level = level.chunks(2).map(|c| node(&sp, &c[0], c.get(1).unwrap_or(&zero(h)))).collect();
-        idx >>= 1;
-    }
-    Ok(out)
+    Ok(hus_registry_core::path(&leaves, index as usize).concat())
 }
 
 impl Chain {

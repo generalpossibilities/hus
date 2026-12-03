@@ -171,10 +171,12 @@ it make the membership proof. A sold or rented credential fails this check.
 
 ## Sign-up in an app
 
-The phone proves in zero knowledge (Halo2, `circuits/src/membership.rs`) that its
-identity commitment is in the registry's tree, and gives the nullifier
-`H(TAG_NULLIFIER, s, scope)` for the app's scope, bound to the new account by the
-`signal` input. The registry verifies the proof on chain, checks the root is
+The phone proves in zero knowledge that its identity commitment is in the
+registry's tree, and gives the nullifier for the app's scope, bound to the
+new account by the `signal` input. The proof is a STARK with no trusted
+setup (`avm/contracts/membership`, made by `sdk/src/membership.rs` in about
+0.3 s, about 59 KB). The identity commitment is `P(s ‖ 2 ‖ 0⁷)` and the
+nullifier `P(s ‖ 1 ‖ scope)`, with Poseidon2 over KoalaBear. The registry verifies the proof on chain, checks the root is
 current or recent and refuses a nullifier it has already seen. Nullifiers of
 different apps can't be linked to each other or to a registration.
 
@@ -192,8 +194,6 @@ different apps can't be linked to each other or to a registration.
   gives it a new key, the old credential dies, apps count only accounts that can
   still prove membership, and one-time actions only accept credentials issued
   before they opened.
-- **Production keys** for the membership circuit must come from the Hermez Powers
-  of Tau; the current ones are from a local test setup.
 - **Thresholds** for iris and fingerprint matching, the pupil reflex and the
   scanner quota are calibrated on synthetic data only; they need real scanner
   images.

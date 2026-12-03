@@ -124,7 +124,7 @@ hus/
 │       ├── set_pk.rs                #   Upload proving key in chunks
 │       └── check_pk.rs              #   Verify uploaded PK integrity
 ├── gateway/                          # REST API gateway (axum)
-├── circuits/                         # Halo2 circuits (membership + nullifier), TVM-verifiable; own workspace
+├── circuits/                         # Halo2 circuits for TVM (earlier path; AVM registries use avm/contracts/membership); own workspace
 ├── avm/contracts/                    # Rust AVM contracts (registry); own workspace
 │   └── src/main.rs                  #   11 endpoints, auth, CORS
 ├── scripts/

@@ -63,10 +63,9 @@ Other parameters (natively, 128 rows):
 
 ## Not yet
 
-- **The membership circuit itself.** It needs the registry's tree hash
-  switched from Poseidon over BN254 to Poseidon2 over KoalaBear, so the
-  contract's tree and the proof agree; that means a new registry, which the
-  migration needs anyway.
+- ~~The membership circuit itself.~~ Built 3 Dec 2026:
+  `../../membership`, which the registry now verifies (Poseidon2 tree,
+  blowup 64 and 19 queries, 59 KB proofs).
 - **Cheaper hashing.** Keccak in plain WASM is most of the cost; the
   runtime's SHA-256 precompile, or Poseidon2 itself, may be cheaper.
 - **Library maturity.** Plonky3 0.9 is a release candidate and its hiding

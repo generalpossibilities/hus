@@ -58,7 +58,7 @@ message = "The registry state is malformed"
 [[abi.errors]]
 status_code = 3102
 name = "not_canonical"
-message = "A field element is not canonical, or an identity commitment is zero"
+message = "A digest element is not canonical, or an identity commitment is zero"
 
 [[abi.errors]]
 status_code = 3103

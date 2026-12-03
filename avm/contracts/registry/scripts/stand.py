@@ -21,7 +21,6 @@ a = p.parse_args()
 sdk = a.sdk.expanduser().resolve()
 here = Path(__file__).resolve().parents[1]
 contract, core = here / 'contract', here / 'core'
-halo2_data = here.parent / 'examples/halo2-verify/data'
 root = a.out.resolve(); root.mkdir(parents=True, exist_ok=False)
 env = os.environ.copy(); env['RUSTUP_TOOLCHAIN'] = '1.99.1'
 for name, prog in [('CARGO', 'cargo'), ('RUSTC', 'rustc')]:
@@ -68,7 +67,7 @@ dep = ['--wasm', art / 'contract.wasm', '--acab', art / 'contract.acab', '--desc
 _, q = run('deploy', *dep, '--quote-address'); address = q['address']
 run('fund-user', '--address', address, '--shells', 10**12)
 code, out = run('deploy', *dep); assert code == 0, out
-bodies = json.loads(subprocess.check_output([fixtures, 'bodies', address, str(halo2_data)], text=True))
+bodies = json.loads(subprocess.check_output([fixtures, 'bodies', address], text=True))
 
 # An operator's wallet.
 wart = wallet_src / 'target/avm'
@@ -158,12 +157,12 @@ for i in range(1, 8):
 measure('enroll (9th)', 'registry.enroll', bodies['enroll'][8], grew)
 def root_is(hexroot):
     return bytes.fromhex(hexroot) in reg_state()
-check('root after 9 = proof tree root', root_is(bodies['root_after_9']))
+check('root after 9 = the tree the proof is for', root_is(bodies['root_after_9']))
 expect('enroll with one signature (t = 2)', 'registry.enroll', bodies['enroll_one_signature'], 3103)
 expect('enroll replaying an old index', 'registry.enroll', bodies['enroll_replayed_index'], 3103)
 expect('enroll a duplicate commitment', 'registry.enroll', bodies['enroll_duplicate'], 3104)
 expect('signup with a changed signal', 'registry.signup', bodies['signup_forged_signal'], 3112)
-measure('signup (Halo2 proof verified on chain)', 'registry.signup', bodies['signup'], grew)
+measure('signup (STARK proof, about 59 KB, verified on chain)', 'registry.signup', bodies['signup'], grew)
 expect('signup again (same nullifier)', 'registry.signup', bodies['signup'], 3111)
 measure('revoke leaf 3', 'registry.revoke', bodies['revoke_3'], grew)
 expect('enroll after revoke', 'registry.enroll', bodies['enroll_after_revoke'], 0, grew)

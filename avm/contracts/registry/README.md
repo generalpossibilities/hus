@@ -6,11 +6,17 @@ hasn't signed up here before?" without ever holding biometric data.
 - **`core/`** (`hus-registry-core`): the state machine, independent of the AVM
   SDK, tested natively with real Ed25519 signatures (`cargo test --release`).
 - **`contract/`** (`hus-registry`): the AVM contract. Ed25519 through the
-  runtime's precompile, membership proofs through the halo2 verifier (vendored,
-  see `contract/vendor/README.md`), state written as patches when the runtime asks.
+  runtime's precompile, membership proofs through the zero-knowledge STARK
+  verifier (`../membership`, no trusted setup), state written as patches when
+  the runtime asks.
 - **`scripts/stand.py`**: end-to-end test and FUEL per operation on a local stand.
 - **`core/examples/fixtures.rs`**: test committee (fixed seeds, **never for real
-  use**), init data and signed call bodies.
+  use**), init data, signed call bodies and a fresh membership proof.
+
+The tree is Poseidon2 over KoalaBear, the same hash the proof uses (see
+`../membership/README.md`). A digest is 32 bytes: 8 × u32 LE, each below
+the KoalaBear modulus. State version 2. Version 1 was Poseidon over BN254
+with Halo2 proofs from a test setup.
 
 ## No owner
 
@@ -57,7 +63,7 @@ what may enter. On chain the registry keeps:
 | `registry.enroll` | identity ‖ record ‖ sigs | t-of-n over (registry address, **next index**, identity, record) | refuses duplicates; appends to the tree (frontier: no path needed) |
 | `registry.revoke` | index ‖ 20 siblings ‖ sigs | t-of-n over (address, operation counter, index) | checks the path against the root, zeroes the leaf, **forgets older roots** |
 | `registry.rotate` | t ‖ n ‖ keys ‖ sigs | t-of-n of the current committee, over the counter | replaces the committee |
-| `registry.signup` | root ‖ scope ‖ nullifier ‖ signal ‖ proof | a Halo2 membership proof, verified on chain | root must be current or recent, scope this registry's, nullifier unused; records it |
+| `registry.signup` | root ‖ scope ‖ nullifier ‖ signal ‖ proof | a zero-knowledge STARK membership proof (about 59 KB), verified on chain | root must be current or recent, scope this registry's, nullifier unused; records it |
 | `wallet.receive` | none | anyone (value only) | nothing: funds the registry's rent |
 
 Every method is called by internal message (`caller = "internal"`).
@@ -67,7 +73,7 @@ Signatures name the registry's address and a value that moves after every use
 another registry. Every listed signature must be valid and from a distinct
 member.
 
-`init` data: scope (32 bytes, the app's nullifier scope) ‖ t ‖ n ‖ n × Ed25519 key.
+`init` data: scope (32 bytes, any value: the app's nullifier scope) ‖ t ‖ n ‖ n × Ed25519 key.
 
 State: a 2,296-byte header (owner key slot, always zero; configuration, committee, root, root
 history, tree frontier) and 65-byte log entries. Capacity: about 16,000 people
@@ -76,33 +82,31 @@ splitting a registry across accounts comes later.
 
 ## Status
 
-- `scripts/stand.py` (2026-12-03, SDK 0.6.8 stand) sends every call from an
-  operator's wallet and checks its status and its effect on the registry's
-  state. All 23 checks pass:
+- `scripts/stand.py` (2026-12-03, SDK 0.6.8 stand, node1) sends every call
+  from an operator's wallet and checks its status and its effect on the
+  registry's state. All 25 checks and measurements pass:
   - the owner slot is zero, and an external call is refused even from the
     deployer;
-  - enrolments, the Merkle root, the refusals (one signature, a replayed
-    index, a duplicate), a sign-up with the Halo2 proof verified on chain
-    (a forged signal and a reused nullifier refused), and a revocation;
+  - enrolments and the Merkle root, and the refusals (one signature, a
+    replayed index, a duplicate);
+  - a sign-up with a fresh STARK proof verified on chain, while a changed
+    signal and a reused nullifier are refused;
+  - a revocation, then an enrolment, after which the root is exact;
   - rotation: refused to a committee listing a key twice; to a new
     committee, after which the old committee is refused and the new one
     enrols.
 
-  FUEL forwarded by the wallet: enroll 27–28M, signup 265–266M, revoke
-  53–54M, rotate under 1M. These are the same as the earlier external-call
-  measurements on SDK 0.6.5 and 0.6.6 (message cap 1,031,871,955).
+  FUEL forwarded by the wallet:
 
-- The embedded verifying key is the k = 13 membership circuit from a **local test
-  setup with a public seed**: anyone could forge a proof against it, so it is fit
-  for test data only. Production parameters must come from an authenticated
-  ceremony, with published circuit, parameter and artifact digests. The registry
-  can't be upgraded, so that means deploying a new registry.
-- The alternative with no setup at all, measured 2026-12-03
-  (`../examples/stark-verify`): a zero-knowledge STARK (Plonky3, hiding FRI,
-  Keccak) verifies on AVM for 88–89 M FUEL against Halo2's 265–266 M, with
-  an 86 KB proof made in under 0.3 s. It is hash-based, so plausibly
-  post-quantum. Using it means a Poseidon2 (KoalaBear) tree in the contract
-  and a new membership circuit.
+  | | Halo2 + BN254 Poseidon (version 1) | STARK + Poseidon2 (version 2) |
+  |---|---|---|
+  | enroll | 27–28M | **4–5M** |
+  | signup | 265–266M | **67–68M** |
+  | revoke | 53–54M | **4–5M** |
+  | rotate | under 1M | under 1M |
+  | contract WASM | about 290 KB | 216 KB |
+
+  The sign-up's 59 KB proof travels in the wallet's internal message.
 - Who runs the committee is not decided yet (it needs at least 3 independent
   operators).
 

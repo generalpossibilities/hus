@@ -23,6 +23,7 @@ pub mod iris;
 pub mod key;
 pub mod lattice;
 pub mod liveness;
+pub mod membership;
 pub mod metrics;
 pub mod mpc;
 #[cfg(all(feature = "ml", feature = "std"))]

@@ -1,15 +1,23 @@
 //! Test fixtures for the registry contract on the local stand: a 2-of-3 test
 //! committee (fixed seeds, never for real use), the init data, and signed
 //! bodies for every call the stand script makes. The identities are
-//! identity_commitment(1000..1009), the tree circuits/examples/export_proof.rs
-//! proves membership in (scope 77), so its proof signs up here.
+//! identity_commitment(secret(1000..1009)); the sign-up is a fresh
+//! membership proof (`hus-membership`) for the member at index 5.
 //!
-//!     cargo run --example fixtures -- init                   # init data, hex
-//!     cargo run --example fixtures -- bodies <dapp:account> <halo2 data dir>  # JSON
+//!     cargo run --release --example fixtures -- init                    # init data, hex
+//!     cargo run --release --example fixtures -- bodies <dapp:account>   # JSON
 
 use ed25519_dalek::{Signer, SigningKey};
-use hus_registry_core::field::Fr;
+use hus_registry_core::membership::{digest_from_bytes, Digest};
 use hus_registry_core::*;
+
+/// A test secret (never a real one): `x` in the first element.
+fn secret(x: u64) -> Digest {
+    let mut b = [0u8; 32];
+    b[..4].copy_from_slice(&(x as u32).to_le_bytes());
+    b[4] = 0x5e;
+    digest_from_bytes(&b).unwrap()
+}
 
 fn committee() -> Vec<SigningKey> {
     (0..3u8).map(|i| SigningKey::from_bytes(&[0x51 + i; 32])).collect()
@@ -35,7 +43,7 @@ fn sign(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let keys = committee();
-    let scope = Fr::from_u64(77).to_le();
+    let scope = [77u8; 32];
     match args.get(1).map(String::as_str) {
         Some("init") => {
             let mut d = scope.to_vec();
@@ -50,9 +58,8 @@ fn main() {
             let mut me = [0u8; 64];
             me[..32].copy_from_slice(&unhex(dapp));
             me[32..].copy_from_slice(&unhex(account));
-            let data = std::path::PathBuf::from(&args[3]);
             let enroll = |index: u32, secret: u64, who: &[u8]| {
-                let identity = identity_commitment(&Fr::from_u64(secret));
+                let identity = identity_commitment(&self::secret(secret));
                 let record = [secret as u8; 32];
                 let mut b = identity.to_vec();
                 b.extend_from_slice(&record);
@@ -60,10 +67,12 @@ fn main() {
                 hex(&b)
             };
             let enrolls: Vec<String> = (0..9u32).map(|i| enroll(i, 1000 + i as u64, &[0, 1])).collect();
-            let leaves: Vec<[u8; 32]> = (0..9u64).map(|i| identity_commitment(&Fr::from_u64(1000 + i))).collect();
-            let mut public = std::fs::read(data.join("public.bin")).unwrap();
-            assert_eq!(public[..32], root_of(&leaves), "the proof's tree is the registry's");
-            let proof = std::fs::read(data.join("proof.bin")).unwrap();
+            let leaves: Vec<[u8; 32]> = (0..9u64).map(|i| identity_commitment(&self::secret(1000 + i))).collect();
+            let sib = path(&leaves, 5).map(|b| digest_from_bytes(&b).unwrap());
+            let (p, proof) = membership::prove(&self::secret(1005), 5, &sib, &scope, &[0x51; 32], [0x77; 32]);
+            assert_eq!(p.root, root_of(&leaves), "the proof's tree is the registry's");
+            let mut public = [p.root, p.scope, p.nullifier, p.signal].concat();
+            assert!(verify_proof(public.as_slice().try_into().unwrap(), &proof));
             let mut signup = public.clone();
             signup.extend_from_slice(&proof);
             public[96] ^= 1; // another signal: the proof no longer verifies
@@ -86,7 +95,7 @@ fn main() {
             let new_keys: Vec<[u8; 32]> = new.iter().map(|k| k.verifying_key().to_bytes()).collect();
             let dup_keys = [new_keys[0], new_keys[0], new_keys[2]];
             let enroll_by = |signers: &[SigningKey], index: u32, secret: u64| {
-                let identity = identity_commitment(&Fr::from_u64(secret));
+                let identity = identity_commitment(&self::secret(secret));
                 let record = [secret as u8; 32];
                 let mut b = identity.to_vec();
                 b.extend_from_slice(&record);
@@ -110,12 +119,12 @@ fn main() {
                 "root_after_revoke": hex(&{
                     let mut l = leaves.clone();
                     l[3] = [0; 32];
-                    l.push(identity_commitment(&Fr::from_u64(2000)));
+                    l.push(identity_commitment(&self::secret(2000)));
                     root_of(&l)
                 }),
             });
             println!("{out}");
         }
-        _ => eprintln!("usage: fixtures init | fixtures bodies <dapp:account> <halo2 data dir>"),
+        _ => eprintln!("usage: fixtures init | fixtures bodies <dapp:account>"),
     }
 }
