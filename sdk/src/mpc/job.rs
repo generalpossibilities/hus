@@ -28,7 +28,7 @@ use super::rss::{Bits, Engine};
 use crate::cipher::RecordCipher;
 use crate::fingerprint::mcc::{MccMatchParams, MccParams, MccTemplate};
 use crate::iris::{IrisCode, DEFAULT_MAX_SHIFT};
-use crate::lattice::saber::{self, Ciphertext, CIPHERTEXT_BYTES};
+use crate::lattice::capsule::{self, Ciphertext, CIPHERTEXT_BYTES};
 
 /// Where things are in a matching template.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -97,16 +97,13 @@ pub struct Record {
 
 impl Record {
     /// Encrypt a matching template under the committee's public key.
-    pub fn seal(pk: &saber::PublicKey, cipher: &RecordCipher, template: &[u8], rng: &mut impl rand::RngCore) -> Self {
-        let mut key = [0u8; 32];
+    pub fn seal(pk: &capsule::PublicKey, cipher: &RecordCipher, template: &[u8], rng: &mut impl rand::RngCore) -> Self {
         let mut nonce = [0u8; 12];
-        let mut coins = [0u8; 32];
-        rng.fill_bytes(&mut key);
         rng.fill_bytes(&mut nonce);
-        rng.fill_bytes(&mut coins);
-        let capsule = saber::encrypt(pk, &key, &coins).to_bytes();
-        let body = cipher.ctr(&key[..16].try_into().unwrap(), &nonce, template);
-        Record { capsule, nonce, body }
+        let (mut key, ct) = capsule::seal(pk, rng);
+        let body = cipher.ctr(&key, &nonce, template);
+        zeroize::Zeroize::zeroize(&mut key);
+        Record { capsule: ct.to_bytes(), nonce, body }
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {

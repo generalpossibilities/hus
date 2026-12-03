@@ -61,8 +61,8 @@ use std::time::{Duration, Instant};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use hus_sdk::cipher::RecordCipher;
 use hus_sdk::fusion::{threshold, DEFAULT_FALSE_REFUSAL_EXP};
-use hus_sdk::lattice::saber::{PublicKey, L, N};
-use hus_sdk::mpc::custody::{dkg, ArithShares, SharedSecret};
+use hus_sdk::lattice::capsule::PublicKey;
+use hus_sdk::mpc::custody::{dkg, ArithShares, SharedSecret, SECRET_COEFFICIENTS};
 use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, epoch_values, iris_values, ring_values, screen, screen_epoch, tag_values, Candidate, Layout, Record, Stage1};
 use hus_sdk::mpc::arith::{Arith, Macs};
 use hus_sdk::mpc::malicious::verify_macs;
@@ -206,8 +206,11 @@ fn share_bytes(me: usize, sk: &SharedSecret) -> zeroize::Zeroizing<Vec<u8>> {
 }
 
 fn share_from(me: usize, b: &[u8]) -> Res<SharedSecret> {
-    let n = L * N;
-    if b.len() != 1 + 4 * n || b[0] as usize != me {
+    let n = SECRET_COEFFICIENTS;
+    if b.len() != 1 + 4 * n {
+        return Err(format!("a share file of {} bytes, not {}: from before the hybrid (Saber + Frodo) key? Run a new DKG", b.len(), 1 + 4 * n));
+    }
+    if b[0] as usize != me {
         return Err("this share file belongs to another operator".into());
     }
     let read = |k: usize| -> Vec<u16> { (0..n).map(|i| u16::from_le_bytes([b[1 + 2 * (k * n + i)], b[2 + 2 * (k * n + i)]])).collect() };
@@ -227,7 +230,7 @@ fn layout(fingers: Option<&String>) -> Res<Layout> {
 fn job_record(stored: &[u8], lay: &Layout) -> Res<Record> {
     let b = stored.get(32 + REPORT_BYTES..).ok_or("short record")?;
     Record::from_bytes_for(b, lay).ok_or_else(|| {
-        format!("a record of another layout: {} body bytes, this registry's layout has {}", b.len().saturating_sub(hus_sdk::lattice::saber::CIPHERTEXT_BYTES + 12), lay.bytes())
+        format!("a record of another layout: {} body bytes, this registry's layout has {}", b.len().saturating_sub(hus_sdk::lattice::capsule::CIPHERTEXT_BYTES + 12), lay.bytes())
     })
 }
 

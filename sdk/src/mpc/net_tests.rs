@@ -143,7 +143,7 @@ fn key_generation_and_a_record_on_three_operators() {
     use super::cipher::{decrypt_into_shares as body_into_shares, record_keystream};
     use super::custody::{cipher_key, decrypt_into_shares, dkg};
     use crate::cipher::RecordCipher;
-    use crate::lattice::saber;
+    use crate::lattice::capsule;
     use rand::{Rng, SeedableRng};
     use std::sync::mpsc;
 
@@ -162,12 +162,12 @@ fn key_generation_and_a_record_on_three_operators() {
         let rec_tx = rec_tx.lock().unwrap().take().unwrap();
         let cipher = cipher.clone();
         thread::spawn(move || {
-            let pk: saber::PublicKey = pk_rx.recv().unwrap();
+            let pk: capsule::PublicKey = pk_rx.recv().unwrap();
             let mut rng = rand::rngs::StdRng::seed_from_u64(65);
-            let key: [u8; 32] = rng.gen();
             let nonce: [u8; 12] = rng.gen();
-            let capsule = saber::encrypt(&pk, &key, &rng.gen()).to_bytes();
-            let body = cipher.ctr(&key[..16].try_into().unwrap(), &nonce, &template);
+            let (key, ct) = capsule::seal(&pk, &mut rng);
+            let capsule = ct.to_bytes();
+            let body = cipher.ctr(&key, &nonce, &template);
             // Every operator reads the same public record.
             for _ in 0..3 {
                 rec_tx.send((capsule.clone(), nonce, body.clone())).unwrap();
@@ -183,7 +183,7 @@ fn key_generation_and_a_record_on_three_operators() {
             let guard = rec_rx.lock().unwrap();
             guard.as_ref().unwrap().recv().unwrap()
         };
-        let ct = saber::Ciphertext::from_bytes(&capsule).unwrap();
+        let ct = capsule::Ciphertext::from_bytes(&capsule).unwrap();
         let key_bits = decrypt_into_shares(e, &sk, &ct);
         let ks = record_keystream(e, &cipher, &cipher_key(&key_bits), &nonce, body.len().div_ceil(16));
         let shared = body_into_shares(&ks, &body);

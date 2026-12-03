@@ -58,7 +58,9 @@ SDK).
 
 Records are full size: 24,685 bytes, a version-3 template plus a capsule and
 nonce (tested before the capsule scheme was chosen; with the 1,472-byte Saber
-capsule a record is 26,061 bytes and a 0.6.6 shard holds 160). All checks pass on both SDKs:
+capsule a record is 26,061 bytes and a 0.6.6 shard holds 160; with the
+hybrid Saber + Frodo capsule of 2026-12-03, 23,104 bytes, a record is 47,693
+bytes and a shard holds about 87, computed, not measured). All checks pass on both SDKs:
 
 - every append up to capacity, then "full" and "wrong length" refusals;
 - every stored record and commitment equals the expected one;

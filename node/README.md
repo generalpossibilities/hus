@@ -43,12 +43,12 @@ In a deployment this list is the node registry's current committee.
    higher accepts and checks the other's signature.
 2. **PRF keys:** operator `i` draws key `i` and sends it to operator `i − 1`,
    which in replicated sharing also holds it.
-3. **`dkg`:** each operator draws its part of the Saber secret and sends it
-   to the previous operator. `Aᵀ s` is rounded on shares, and only the public
-   key is opened. Each operator keeps its share file; no file holds the key.
+3. **`dkg`:** the Saber and Frodo secrets are drawn jointly inside the
+   computation (see "Key generation, verified" and "Post-quantum records").
+   Only the public key is opened. Each operator keeps its share file; no file holds the key.
 4. **`match`:**
    - a commit–reveal coin toss supplies the verification randomness;
-   - both records (capsule ‖ nonce ‖ AES-128 body) are decrypted into shares;
+   - both records (capsule ‖ nonce ‖ AES-256 body) are decrypted into shares;
    - iris counts at every shift, MCC strong-cylinder counts and fusion run
      on shares;
    - every AND gate is verified;
@@ -472,7 +472,7 @@ unused). The label now travels with the deals.
   relays only the registry's `enroll` and `revoke`), standing in for the
   AVM network's API and the forwarder until there is a network.
 - **Uploads.** `serve` is the stations' endpoint: `POST /records` takes a
-  sealed record (at most 64 KiB, checked for layout and report) and files
+  sealed record (a bundle of at most 256 KiB, checked for layout and report) and files
   it under its commitment; `GET /records/<commitment>` says whether it is
   held.
 - **Clean-up.** `gc` deletes records never enrolled within a limit
@@ -527,6 +527,54 @@ On node1:
 For all three, the station's commitment equals the one the nodes compute
 when filing the record. Sealing took about 27 s per record, almost all of
 it rendering the synthetic frames, which a real scanner supplies.
+
+## Post-quantum records (2026-12-03)
+
+Records are kept for good, so they are the part of HUS where a future
+quantum computer matters most. Two changes, both in the SDK; the node
+picks them up:
+
+**AES-256 bodies.** The capsule already carried a 256-bit key and the
+body used half of it (AES-128: 64-bit strength against a quantum search).
+Bodies are now AES-256 in counter mode; on shares that is 14 rounds
+instead of 10:
+
+| | ANDs per block | Rounds | Per record (1,536 blocks) |
+|---|---|---|---|
+| AES-128 (before) | 5,461 | 40 | 8.4 M |
+| AES-256 | 7,644 | 56 | 11.7 M |
+
+**A hybrid capsule.** The record key is split into two random halves:
+one encrypted under Saber (module-LWR, a structured lattice), one under
+Frodo (plain LWE, FrodoKEM-1344's sizes, no structure). The key is their
+XOR, so it stays secret while either scheme holds. December 2026's quantum
+algorithm for module-LWE targets structure; Frodo has none.
+
+| | Saber only | Saber + Frodo |
+|---|---|---|
+| Capsule | 1,472 bytes | 23,104 bytes |
+| Public key (`pk.bin`) | 2,080 bytes | 23,616 bytes |
+| Share file | 4,097 bytes | 47,105 bytes |
+| Key generation (once per registry) | | 1.34 M ANDs, 59 rounds |
+| One capsule into shares | 15,360 ANDs, 6 rounds | 36,480 ANDs, 6 rounds |
+
+On shares:
+- `dkg` draws Frodo's secret `S` and error `E` jointly as bits (centred
+  binomial η = 4), and opens `A·S + E` only after the MACs and gates are
+  checked, as with Saber. The tamper drills now also hit Frodo's lanes;
+- both halves of a capsule are rounded in one 16-bit addition, then XORed
+  (free);
+- `handover` re-splits Frodo's secret with Saber's: the share file is one
+  list of coefficients, Saber's then Frodo's.
+
+**Not compatible with earlier keys or records.** A share file from before
+is refused ("run a new DKG"), and old records don't parse. Only demo
+registries existed; the Shellnet registry will be redeployed with the
+new format anyway.
+
+Frodo here is not wire-compatible with FrodoKEM: own SHAKE expansion,
+binomial noise (the committee draws its secret as bits, which FrodoKEM's
+noise table doesn't allow), and no Fujisaki–Okamoto transform.
 
 ## Post-quantum links (2026-12-03)
 

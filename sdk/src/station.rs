@@ -35,7 +35,7 @@ use crate::fingerprint::{fingerprint_template, FingerError, FingerImage};
 use crate::iris::lens::{texture_follows_pupil, LensCheck};
 use crate::iris::reflex::{correlation, light_schedule, pupil_follows, ReflexError};
 use crate::iris::{iris_code, segment, GrayImage, IrisCode, IrisCodeParams, IrisError};
-use crate::lattice::saber::PublicKey;
+use crate::lattice::capsule::PublicKey;
 use crate::mpc::job::{encode_template, Layout, Record};
 use crate::screening::{assess, CaptureReport, CaptureSignals};
 

@@ -62,8 +62,9 @@ by a committee that serves both.
 - **Retirement.** When an app shuts its registry down, the last committee
   destroys its shares. The records, on the nodes and in every backup,
   become permanently unreadable (crypto-shredding).
-- **Post-quantum from the start: Saber** (module learning with rounding,
-  FireSaber parameters; `sdk/src/lattice/saber.rs`, `sdk/src/mpc/custody.rs`).
+- **Post-quantum from the start: Saber, and since 2026-12-03 Frodo beside
+  it** (module learning with rounding, FireSaber parameters;
+  `sdk/src/lattice/saber.rs`, `sdk/src/mpc/custody.rs`; the hybrid is below).
   Threshold ElGamal was the first idea, but decrypting an ElGamal capsule
   *into shares* means curve arithmetic inside the MPC: millions of AND gates
   per record. Saber's moduli are powers of two, so on shares:
@@ -76,11 +77,32 @@ by a committee that serves both.
   - hand-over re-splits every part for the next committee. The secret and the
     public key stay the same, and old and new shares don't combine.
 
-  A capsule is 1,472 bytes. Saber was a NIST finalist (not the chosen
-  standard, ML-KEM, whose prime modulus is awkward on bit shares). The
-  matrix and noise expansion here is our own SHAKE-128 scheme, not
-  wire-compatible with the reference. The record format carries a scheme
-  identifier, so the scheme can change later.
+  Saber alone made a 1,472-byte capsule. Saber was a NIST finalist (not the
+  chosen standard, ML-KEM, whose prime modulus is awkward on bit shares).
+  The matrix and noise expansion here is our own SHAKE-128 scheme, not
+  wire-compatible with the reference.
+- **The hybrid capsule (2026-12-03).** Saber is a *structured* lattice
+  (module-LWR). In December 2026 Anthropic published a quantum algorithm
+  for module-LWE: impractical ("galactic"), but it lowers long-term
+  confidence in structured lattices, and records are kept for good. So the
+  record key is now split into two random halves, one encrypted under
+  Saber and one under **Frodo** (`sdk/src/lattice/frodo.rs`): plain LWE
+  with FrodoKEM-1344's sizes (n = 1344, n̄ = 8, q = 2¹⁶), no ring or module
+  structure. The key is their XOR, so it stays secret while either scheme
+  holds (`sdk/src/lattice/capsule.rs`). Frodo's modulus is a power of two
+  too, so on shares:
+  - key generation draws Frodo's secret `S` and error `E` jointly as bits
+    (centred binomial, η = 4, σ ≈ 1.41, close to FrodoKEM-1344's σ = 1.4),
+    and opens `A·S + E` after the same checks as Saber's key. Both keys
+    together: 1.34 M ANDs, 59 rounds, once per registry;
+  - a capsule's two halves are rounded in one 16-bit addition and XORed:
+    **36,480 ANDs and 6 rounds per capsule**;
+  - hand-over re-splits Frodo's secret with Saber's.
+
+  The capsule grows to **23,104 bytes** (Frodo's half is 21,632) and the
+  public key file to 23,616 bytes. Frodo here is not wire-compatible with FrodoKEM:
+  own SHAKE expansion, binomial noise instead of FrodoKEM's table (the
+  committee draws its secret as bits), and no Fujisaki–Okamoto transform.
 - **Enclaves, as a second wall.** Each node keeps its key share inside a TEE
   (Intel TDX, AMD SEV-SNP, or a phone-grade secure element for small
   shares). A thief then needs both the threshold and the hardware. Enclaves
@@ -94,7 +116,8 @@ The phone builds the record as before. The template is a fixed-length
 ```text
 k            ← random 256-bit key
 body         = Enc_k(template)                      symmetric, MPC-friendly (section 4)
-capsule      = Saber.Enc(registry public key, k)               1,472 bytes
+m₁, m₂       ← random 256-bit halves; k = m₁ ⊕ m₂
+capsule      = Saber.Enc(pk₁, m₁) ‖ Frodo.Enc(pk₂, m₂)      23,104 bytes
 record       = identity ‖ capsule ‖ nonce ‖ body
 commitment   = SHA-256("HUS-RECORD-v2" ‖ registry ‖ record)
 ```
@@ -214,9 +237,9 @@ the chain (expensive, rare). For each new enrolment:
    add the record's shares to the working set.
 
 **Rebuilding from the stored records** (disaster recovery) decrypts every record in
-the MPC. With AES-128 that is about 8.4 M AND gates per person: about
-3.1 TB of committee traffic for a million people (it was 430 GB with
-LowMC). Hours, as a rare event; too much
+the MPC. With AES-256 that is about 11.7 M AND gates per person: about
+4.4 TB of committee traffic for a million people (3.1 TB with AES-128,
+430 GB with LowMC). Hours, as a rare event; too much
 for every epoch, which is why committees hand shares over instead.
 
 ### Step 1 result: which cipher
@@ -228,7 +251,8 @@ FIPS-197. Cost of one version-3 record (24,576 bytes, 1,536 blocks):
 | Cipher | ANDs per block | Rounds | Per record | Traffic |
 |---|---|---|---|---|
 | AES-128, S-box as x²⁵⁴ in GF(2⁸) (the first build) | 41,120 | 40 | 63 M | 22.6 MiB |
-| **AES-128, Boyar–Peralta S-box: 34 ANDs, AND-depth 4 (built, in use)** | **5,461** | **40** | **8.4 M** | **3.0 MiB** |
+| AES-128, Boyar–Peralta S-box: 34 ANDs, AND-depth 4 (in use until 2026-12-03) | 5,461 | 40 | 8.4 M | 3.0 MiB |
+| **AES-256, same S-box, 14 rounds (in use since 2026-12-03)** | **7,644** | **56** | **11.7 M** | **4.2 MiB** |
 | LowMC-128, 10 S-boxes, 25 rounds (built, measurements only) | 750 | 25 | 1.15 M | 0.41 MiB |
 
 **Choice: AES-128** (switched from LowMC on 2026-12-02). LowMC is about
@@ -238,6 +262,11 @@ attacks on LowMC instances with few S-boxes have been published. That
 needed a cryptographer's sign-off (security review M2). AES-128 needs
 none.
 
+**Then AES-256** (2026-12-03): a quantum search (Grover) halves a key's
+strength, so AES-128 would keep 64 bits against it, and records are kept
+for decades. The capsule already carried a 256-bit key; only half was
+used. AES-256 costs 1.4× on shares.
+
 The cost is paid **once per new record**, when it's decrypted at
 enrolment; stored people are compared from their kept shares. At scale
 the screen of everyone dominates.
@@ -245,10 +274,13 @@ the screen of everyone dominates.
 The S-box is Boyar and Peralta's depth-16 circuit ("A depth-16 circuit for
 the AES S-box", 2012), checked against the plain S-box on all 256 inputs,
 on plain bits and on shares. Each round's ANDs go in one batch: 16 state
-S-boxes and the key schedule's 4, 4 rounds per AES round, 40 in all.
+S-boxes and the key schedule's 4, 4 rounds per AES round: 40 in all for
+AES-128, 56 for AES-256 (whose schedule needs an S-boxed word for every
+round key from the third on).
 
 `RecordCipher` (`sdk/src/cipher`) names the cipher; `RecordCipher::RECORDS`
-is AES-128 everywhere: the station, the SDK's FFI and the node. Records
+is AES-256 everywhere (AES-128 until 2026-12-03): the station, the SDK's FFI
+and the node. Records
 sealed with LowMC before the switch can't be opened by `open_record` any
 more (their kept shares still work). There were only demo records.
 
@@ -329,7 +361,7 @@ shares that no one, NJD included, can reach the threshold.
 | Data lives | operators' databases | encrypted records on the nodes and their backups, fingerprints on Acki Nacki, working shares in the current committee |
 | If operators vanish | records lost, registry stalls | next committee fetches the records and checks them against the chain |
 | Who may operate | invited parties | anyone who stakes |
-| Quantum risk | links: hybrid X25519 + ML-KEM-768 since 2026-12-03 | lattice threshold KEM for records; post-quantum signatures and proofs still to come |
+| Quantum risk | links: hybrid X25519 + ML-KEM-768 since 2026-12-03 | records: Saber + Frodo hybrid capsule and AES-256 (2026-12-03); post-quantum signatures and proofs still to come |
 | Per-person removal | operators can delete | a removed slot leaves the tree, but its record stays compared (no second pass); whole registries can be shredded |
 | Network metadata | phone connects to operators | uploads come from agent stations or the forwarder, never straight from phones |
 
@@ -405,9 +437,9 @@ contract in the notjustdex repo, plugged into the same node.
 
 Each step is a measurable prototype on the existing servers.
 
-1. **Cipher in the MPC** (done): LowMC and AES-128 decrypted on shares.
-   Records use AES-128 with the Boyar–Peralta S-box, 8.4 M ANDs per record
-   (section 4).
+1. **Cipher in the MPC** (done): LowMC, AES-128 and AES-256 decrypted on
+   shares. Records use AES-256 with the Boyar–Peralta S-box, 11.7 M ANDs
+   per record (section 4).
 2. **Record store contract** (done, `avm/contracts/record-store`): 169
    full-size records per shard on SDK 0.6.6, every operation under 1 M FUEL;
    storage rent, not execution, is the cost to settle.

@@ -90,6 +90,16 @@ shares during a hand-over, can't be opened later by a quantum computer that
 breaks X25519 alone. The handshake's Ed25519 signatures are not
 post-quantum, but a recording doesn't help forge them.
 
+### 3.2.4 Records and the quantum future
+
+Records are kept for good, so a recording made today must stay closed
+after a quantum computer exists. Each record's key is split into two
+random halves: one encrypted under Saber (a structured lattice), one
+under Frodo (plain LWE, no structure). Reading the key needs both, so it
+stays secret while either scheme holds. The body is AES-256, which keeps
+128-bit strength against a quantum search. Both capsules are CPA
+encryption (no re-encryption check), as before.
+
 ### 3.3 Only commitments on chain
 
 The registry stores identity commitments (to a secret on the phone) and record

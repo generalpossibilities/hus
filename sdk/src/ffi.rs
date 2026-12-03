@@ -601,7 +601,7 @@ pub extern "C" fn hus_station_seal(
             if n_fingers == 0 { &[][..] } else { core::slice::from_raw_parts(finger_present, n_fingers) },
         )
     };
-    let Some(pk) = crate::lattice::saber::PublicKey::from_bytes(pk_b) else {
+    let Some(pk) = crate::lattice::capsule::PublicKey::from_bytes(pk_b) else {
         set_error("bad public key");
         return -1;
     };

@@ -5,7 +5,8 @@
 //! nobody sees the template ([`crate::mpc::cipher`]). What matters is how
 //! many AND gates the keystream costs on shares:
 //!
-//! - [`aes`]: AES-128, the standard. Its S-box is an inversion in GF(2⁸).
+//! - [`aes`]: AES-256 (records) and AES-128, the standard. Its S-box is an
+//!   inversion in GF(2⁸).
 //! - [`lowmc`]: LowMC, designed for MPC: a partial layer of 3-bit S-boxes
 //!   (3 ANDs each) and free linear layers.
 //!
@@ -15,24 +16,31 @@
 pub mod aes;
 pub mod lowmc;
 
-/// The cipher record bodies are sealed with. Records use AES-128: the
-/// most-studied block cipher, so no instance needs anyone's sign-off. On
-/// shares it costs about 7× LowMC's AND gates (Boyar–Peralta's 34-AND
-/// S-box), paid once per new record. LowMC stays for measurements.
+/// The cipher record bodies are sealed with. Records use AES-256: the
+/// most-studied block cipher, so no instance needs anyone's sign-off, and a
+/// 256-bit key keeps 128-bit security against a quantum search (Grover);
+/// records are kept for good. On shares it costs 14 rounds of
+/// Boyar–Peralta's 34-AND S-box, about 1.4× AES-128, paid once per new
+/// record. AES-128 and LowMC stay for measurements.
 #[derive(Debug, Clone)]
 pub enum RecordCipher {
+    Aes256,
     Aes128,
     LowMc(lowmc::LowMc),
 }
 
 impl RecordCipher {
     /// What records are sealed with.
-    pub const RECORDS: RecordCipher = RecordCipher::Aes128;
+    pub const RECORDS: RecordCipher = RecordCipher::Aes256;
 
-    pub fn ctr(&self, key: &[u8; 16], nonce: &[u8; 12], data: &[u8]) -> alloc::vec::Vec<u8> {
+    /// Counter mode under the 32-byte record key (AES-128 and LowMC use its
+    /// first 16 bytes).
+    pub fn ctr(&self, key: &[u8; 32], nonce: &[u8; 12], data: &[u8]) -> alloc::vec::Vec<u8> {
+        let half: &[u8; 16] = key[..16].try_into().unwrap();
         match self {
-            RecordCipher::Aes128 => aes::ctr(key, nonce, data),
-            RecordCipher::LowMc(c) => c.ctr(key, nonce, data),
+            RecordCipher::Aes256 => aes::ctr_256(key, nonce, data),
+            RecordCipher::Aes128 => aes::ctr(half, nonce, data),
+            RecordCipher::LowMc(c) => c.ctr(half, nonce, data),
         }
     }
 }
