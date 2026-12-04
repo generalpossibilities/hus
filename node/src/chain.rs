@@ -81,7 +81,7 @@ pub struct Chain {
 }
 // Registry layout (avm/contracts/registry/core).
 const REG_COUNT: usize = 80;
-const REG_HEADER: usize = 2296;
+const REG_HEADER: usize = 2808;
 const REG_ENTRY: usize = 65;
 const TAG_ENROLL: u8 = 1;
 const TAG_REVOKE: u8 = 2;
@@ -232,7 +232,7 @@ pub enum Intent {
     /// The slot holding this record, removed.
     Revoke { index: u32, record: [u8; 32] },
     /// Exactly this committee and threshold, with the nonce moved past `nonce`.
-    Rotate { nonce: u64, t: u8, keys: Vec<[u8; 32]> },
+    Rotate { nonce: u64, t: u8, keys: Vec<[u8; hus_hybrid_sig::KEY]> },
 }
 
 impl Intent {
@@ -250,7 +250,10 @@ impl Intent {
             "registry.rotate" => {
                 let (&t, rest) = body.split_first().ok_or("short body")?;
                 let n = *rest.first().ok_or("short body")? as usize;
-                let keys = (0..n).map(|k| a32(rest, 1 + 32 * k)).collect::<Res<Vec<_>>>()?;
+                const K: usize = hus_hybrid_sig::KEY;
+                let keys = (0..n)
+                    .map(|k| rest.get(1 + K * k..1 + K * (k + 1)).and_then(|x| x.try_into().ok()).ok_or_else(|| "short body".into()))
+                    .collect::<Res<Vec<[u8; K]>>>()?;
                 Ok(Intent::Rotate { nonce: view.nonce, t, keys })
             }
             m => Err(format!("no intent for {m}").into()),
@@ -324,13 +327,13 @@ impl Chain {
     }
 
     /// The HUS registry's committee: threshold and keys in signature order.
-    pub fn hus_committee(&self) -> Res<(usize, Vec<[u8; 32]>)> {
+    pub fn hus_committee(&self) -> Res<(usize, Vec<[u8; hus_hybrid_sig::KEY]>)> {
         hus_registry_core::committee_of(&self.raw_state(&self.registry)?).map_err(|e| format!("registry committee: {e:?}"))
     }
 
     /// The node registry's current epoch, threshold and committee signing
     /// keys in drawn order; `None` without a node registry.
-    pub fn node_committee(&self) -> Res<Option<(u64, u8, Vec<[u8; 32]>)>> {
+    pub fn node_committee(&self) -> Res<Option<(u64, u8, Vec<[u8; hus_hybrid_sig::KEY]>)>> {
         let Some(nr) = &self.node_registry else { return Ok(None) };
         let raw = self.raw_state(nr)?;
         let (epoch, t, members) = njd_node_registry_core::committee(&raw).map_err(|e| format!("node registry: {e:?}"))?;
@@ -463,9 +466,39 @@ impl Chain {
 mod tests {
     //! The layouts above, checked against the contracts' own state machines.
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
+    use ed25519_dalek::Signer;
     use hus_record_store_core as store;
     use hus_registry_core as reg;
+
+    /// A test operator: a real Ed25519 key, and a stand-in for the slow
+    /// SLH-DSA half (SHA-256(pq key ‖ message) repeated), checked by
+    /// `Env::pq_verify` below. The registry tests cover real SLH-DSA.
+    struct SigningKey {
+        ed: ed25519_dalek::SigningKey,
+        pq: [u8; 32],
+    }
+
+    fn stand_in(pq: &[u8; 32], msg: &[u8]) -> Vec<u8> {
+        let d: [u8; 32] = Sha256::new().chain_update(pq).chain_update(msg).finalize().into();
+        d.iter().copied().cycle().take(hus_hybrid_sig::PQ_SIG).collect()
+    }
+
+    impl SigningKey {
+        fn from_bytes(seed: &[u8; 32]) -> Self {
+            SigningKey { ed: ed25519_dalek::SigningKey::from_bytes(seed), pq: Sha256::digest(seed).into() }
+        }
+        fn public(&self) -> [u8; hus_hybrid_sig::KEY] {
+            let mut k = [0u8; hus_hybrid_sig::KEY];
+            k[..32].copy_from_slice(self.ed.verifying_key().as_bytes());
+            k[32..].copy_from_slice(&self.pq);
+            k
+        }
+        fn sign(&self, msg: &[u8]) -> Vec<u8> {
+            let mut s = self.ed.sign(msg).to_bytes().to_vec();
+            s.extend(stand_in(&self.pq, msg));
+            s
+        }
+    }
 
     struct Env;
     impl store::Env for Env {
@@ -474,6 +507,9 @@ mod tests {
                 .and_then(|k| k.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(sig)))
                 .is_ok()
         }
+        fn pq_verify(&self, key: &[u8; 32], sig: &[u8], msg: &[u8]) -> bool {
+            sig == stand_in(key, msg)
+        }
         fn sha256(&self, data: &[u8]) -> [u8; 32] {
             Sha256::digest(data).into()
         }
@@ -481,6 +517,9 @@ mod tests {
     impl reg::Env for Env {
         fn ed25519_verify(&self, key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool {
             store::Env::ed25519_verify(self, key, sig, msg)
+        }
+        fn pq_verify(&self, key: &[u8; 32], sig: &[u8], msg: &[u8]) -> bool {
+            sig == stand_in(key, msg)
         }
         fn verify_membership(&self, _: &[u8; 128], _: &[u8]) -> bool {
             false
@@ -491,7 +530,7 @@ mod tests {
     fn layouts_match_the_contracts() {
         let keys: Vec<SigningKey> = (1..=3u8).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
         let mut committee = vec![2u8, 3];
-        keys.iter().for_each(|k| committee.extend_from_slice(k.verifying_key().as_bytes()));
+        keys.iter().for_each(|k| committee.extend_from_slice(&k.public()));
         let owner = [9u8; 32];
         let mut registry = [0u8; 64];
         registry[..32].copy_from_slice(&[0x21; 32]);
@@ -525,7 +564,7 @@ mod tests {
             body.push(2);
             for i in [0usize, 2] {
                 body.push(i as u8);
-                body.extend_from_slice(&keys[i].sign(&msg).to_bytes());
+                body.extend(keys[i].sign(&msg));
             }
             rs = reg::enroll(&rs, &registry, &body, &Env).unwrap().apply(&rs);
         }
@@ -544,7 +583,7 @@ mod tests {
         body.push(2);
         for i in [1usize, 2] {
             body.push(i as u8);
-            body.extend_from_slice(&keys[i].sign(&msg).to_bytes());
+            body.extend(keys[i].sign(&msg));
         }
         rs = reg::revoke(&rs, &registry, &body, &Env).unwrap().apply(&rs);
         let view = parse_registry_view(&rs).unwrap();
@@ -559,7 +598,7 @@ mod tests {
         bad.push(2);
         for i in [0usize, 1] {
             bad.push(i as u8);
-            bad.extend_from_slice(&keys[i].sign(&msg).to_bytes());
+            bad.extend(keys[i].sign(&msg));
         }
         assert!(reg::revoke(&rs, &registry, &bad, &Env).is_err());
 
@@ -575,7 +614,7 @@ mod tests {
             body.push(2);
             for i in who {
                 body.push(i as u8);
-                body.extend_from_slice(&keys[i].sign(&msg).to_bytes());
+                body.extend(keys[i].sign(&msg));
             }
             body
         };
@@ -594,7 +633,7 @@ mod tests {
 
         // Rotation: exactly the new committee, with the nonce moved on.
         let new: Vec<SigningKey> = (4..=6u8).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
-        let new_keys: Vec<[u8; 32]> = new.iter().map(|k| k.verifying_key().to_bytes()).collect();
+        let new_keys: Vec<[u8; hus_hybrid_sig::KEY]> = new.iter().map(|k| k.public()).collect();
         let nonce = parse_registry_view(&after_mine).unwrap().nonce;
         let msg = reg::rotate_message(&registry, nonce, 2, &new_keys);
         let mut body = vec![2u8, 3];
@@ -602,7 +641,7 @@ mod tests {
         body.push(2);
         for i in [0usize, 2] {
             body.push(i as u8);
-            body.extend_from_slice(&keys[i].sign(&msg).to_bytes());
+            body.extend(keys[i].sign(&msg));
         }
         let rot = Intent::of("registry.rotate", &body, &after_mine).unwrap();
         assert_eq!(rot, Intent::Rotate { nonce, t: 2, keys: new_keys.clone() });

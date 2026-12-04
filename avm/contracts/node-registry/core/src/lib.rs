@@ -19,6 +19,10 @@
 //!   the same registry slot (HUS registry message format). Its stake goes
 //!   half to the fee pool, half is burned; it can never be selected again.
 //!
+//! A node's signing key is hybrid (`hus-hybrid-sig`): Ed25519 and
+//! SLH-DSA-SHA2-128s (64 bytes), the key the HUS registries list for it;
+//! slashing evidence must carry both halves of each signature.
+//!
 //! The seed is only as unbiasable as its inputs: the block producer chooses
 //! `block_rand`, and the last revealer can withhold (at the penalty's cost).
 //! A threshold BLS beacon from the committee itself is the planned upgrade.
@@ -29,7 +33,8 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 pub const MAGIC: [u8; 4] = *b"HUSN";
-pub const VERSION: u8 = 1;
+/// 2: hybrid (Ed25519 + SLH-DSA) signing keys; 1 was Ed25519 alone.
+pub const VERSION: u8 = 2;
 pub const MAX_COMMITTEE: usize = 32;
 pub const DOMAIN: &[u8] = b"NJD-NODE-REGISTRY-v1";
 /// The HUS registry's committee message domain (`registry/core`).
@@ -62,16 +67,18 @@ pub const HEADER_LEN: usize = O_COMMITTEE + 4 * MAX_COMMITTEE;
 // Node record layout.
 const N_OWNER: usize = 0;
 const N_SIGN: usize = 64;
-const N_TRANSPORT: usize = 96;
-const N_STAKE: usize = 128;
-const N_REWARDS: usize = 144;
-const N_STATUS: usize = 160;
-const N_EXIT: usize = 161;
-const N_COMMIT_EPOCH: usize = 169;
-const N_REVEALED: usize = 177;
-const N_COMMIT: usize = 178;
-const N_REVEAL: usize = 210;
-pub const NODE_LEN: usize = 242;
+const N_TRANSPORT: usize = N_SIGN + KEY;
+const N_STAKE: usize = N_TRANSPORT + 32;
+const N_REWARDS: usize = N_STAKE + 16;
+const N_STATUS: usize = N_REWARDS + 16;
+const N_EXIT: usize = N_STATUS + 1;
+const N_COMMIT_EPOCH: usize = N_EXIT + 8;
+const N_REVEALED: usize = N_COMMIT_EPOCH + 8;
+const N_COMMIT: usize = N_REVEALED + 1;
+const N_REVEAL: usize = N_COMMIT + 32;
+pub const NODE_LEN: usize = N_REVEAL + 32;
+
+pub use hus_hybrid_sig::{KEY, SIG};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -101,6 +108,10 @@ pub enum Error {
 
 pub trait Env {
     fn ed25519_verify(&self, key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool;
+    /// The SLH-DSA half of a hybrid signature.
+    fn pq_verify(&self, key: &[u8; 32], sig: &[u8], msg: &[u8]) -> bool {
+        hus_hybrid_sig::verify_pq(key, sig, msg)
+    }
     fn sha256(&self, data: &[u8]) -> [u8; 32];
 }
 
@@ -275,11 +286,11 @@ fn done(v: View<'_>, writes: Vec<(usize, Vec<u8>)>) -> Update {
     Update { header: v.h, writes, append: Vec::new(), transfer: None }
 }
 
-/// Body: signing key (32) ‖ transport key (32). Value: the stake.
+/// Body: hybrid signing key (64) ‖ transport key (32). Value: the stake.
 pub fn join(state: &[u8], body: &[u8], c: &Call) -> Result<Update, Error> {
     let mut v = View::of(state)?;
     let owner = caller(c)?;
-    if body.len() != 64 {
+    if body.len() != KEY + 32 {
         return Err(Error::InvalidInput);
     }
     if c.value < u128_at(&v.h, O_MIN_STAKE) {
@@ -288,12 +299,20 @@ pub fn join(state: &[u8], body: &[u8], c: &Call) -> Result<Update, Error> {
     if v.find_owner(&owner).is_some() {
         return Err(Error::AlreadyJoined);
     }
-    if (0..v.nodes()).any(|i| v.node(i)[N_SIGN..N_SIGN + 32] == body[..32]) {
+    // Neither half of the signing key may be another node's, nor zero.
+    let halves = [&body[..32], &body[32..KEY]];
+    if halves.iter().any(|h| h.iter().all(|&b| b == 0)) {
+        return Err(Error::InvalidInput);
+    }
+    if (0..v.nodes()).any(|i| {
+        let n = v.node(i);
+        n[N_SIGN..N_SIGN + 32] == *halves[0] || n[N_SIGN + 32..N_SIGN + KEY] == *halves[1]
+    }) {
         return Err(Error::KeyInUse);
     }
     let mut n = alloc::vec![0u8; NODE_LEN];
     n[N_OWNER..N_OWNER + 64].copy_from_slice(&owner);
-    n[N_SIGN..N_SIGN + 64].copy_from_slice(body);
+    n[N_SIGN..N_SIGN + KEY + 32].copy_from_slice(body);
     put128(&mut n, N_STAKE, c.value);
     n[N_STATUS] = Status::Active as u8;
     let count = v.nodes() as u32;
@@ -542,11 +561,13 @@ pub fn enroll_message(registry: &Address, index: u32, identity: &[u8; 32], recor
 }
 
 /// Body: node (u32) ‖ registry (64) ‖ index (u32) ‖ two × (identity 32 ‖
-/// record 32 ‖ signature 64). Two different enrolments for one slot, both
-/// signed by the node: its stake goes half to the pool, half burned.
+/// record 32 ‖ hybrid signature 7,920). Two different enrolments for one
+/// slot, both signed by the node: its stake goes half to the pool, half
+/// burned.
 pub fn slash(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error> {
     let mut v = View::of(state)?;
-    if body.len() != 4 + 64 + 4 + 2 * 128 {
+    const E: usize = 64 + SIG;
+    if body.len() != 4 + 64 + 4 + 2 * E {
         return Err(Error::InvalidInput);
     }
     let i = u32_at(body, 0) as usize;
@@ -559,14 +580,14 @@ pub fn slash(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error>
     }
     let registry: Address = body[4..68].try_into().unwrap();
     let index = u32_at(body, 68);
-    let (a, b) = (&body[72..200], &body[200..328]);
+    let (a, b) = (&body[72..72 + E], &body[72 + E..72 + 2 * E]);
     if a[..64] == b[..64] {
         return Err(Error::BadEvidence);
     }
-    let key: [u8; 32] = n[N_SIGN..N_SIGN + 32].try_into().unwrap();
+    let (ek, pk): ([u8; 32], [u8; 32]) = (n[N_SIGN..N_SIGN + 32].try_into().unwrap(), n[N_SIGN + 32..N_SIGN + KEY].try_into().unwrap());
     for e in [a, b] {
         let msg = enroll_message(&registry, index, e[..32].try_into().unwrap(), e[32..64].try_into().unwrap());
-        if !env.ed25519_verify(&key, e[64..128].try_into().unwrap(), &msg) {
+        if !env.ed25519_verify(&ek, e[64..128].try_into().unwrap(), &msg) || !env.pq_verify(&pk, &e[128..], &msg) {
             return Err(Error::BadEvidence);
         }
     }
@@ -594,15 +615,15 @@ pub fn currency(state: &[u8]) -> Result<u32, Error> {
 }
 
 /// Reading: the current epoch, its threshold, and its committee as
-/// (node, signing key, transport key).
-pub fn committee(state: &[u8]) -> Result<(u64, u8, Vec<(u32, [u8; 32], [u8; 32])>), Error> {
+/// (node, hybrid signing key, transport key).
+pub fn committee(state: &[u8]) -> Result<(u64, u8, Vec<(u32, [u8; KEY], [u8; 32])>), Error> {
     let v = View::of(state)?;
     let members = v
         .committee()
         .into_iter()
         .map(|i| {
             let n = v.node(i);
-            (i as u32, n[N_SIGN..N_SIGN + 32].try_into().unwrap(), n[N_TRANSPORT..N_TRANSPORT + 32].try_into().unwrap())
+            (i as u32, n[N_SIGN..N_SIGN + KEY].try_into().unwrap(), n[N_TRANSPORT..N_TRANSPORT + 32].try_into().unwrap())
         })
         .collect();
     Ok((v.epoch(), v.h[O_T], members))

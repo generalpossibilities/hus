@@ -50,8 +50,9 @@ jobs:
         run: |
           cargo test --release --manifest-path avm/contracts/membership/Cargo.toml
           cargo test --release --manifest-path avm/contracts/registry/core/Cargo.toml
-          cargo test --manifest-path avm/contracts/node-registry/core/Cargo.toml
-          cargo test --manifest-path avm/contracts/record-store/core/Cargo.toml
+          cargo test --release --features sign --manifest-path avm/contracts/hybrid-sig/Cargo.toml
+          cargo test --release --manifest-path avm/contracts/node-registry/core/Cargo.toml
+          cargo test --release --manifest-path avm/contracts/record-store/core/Cargo.toml
 
       - name: Test the earlier Halo2 circuits (TVM)
         run: cargo test --release --manifest-path circuits/Cargo.toml

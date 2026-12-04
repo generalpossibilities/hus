@@ -7,8 +7,11 @@ description = "HUS registry state machine: commitments in an on-chain Poseidon2 
 
 [dependencies]
 hus-membership = { path = "../../membership" }
+hus-hybrid-sig = { path = "../../hybrid-sig" }
 
 [dev-dependencies]
+hus-hybrid-sig = { path = "../../hybrid-sig", features = ["sign"] }
+sha2 = "0.10"
 serde_json = "1.0"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.8"

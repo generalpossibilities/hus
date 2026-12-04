@@ -12,15 +12,17 @@ Everything here is MIT-licensed. It is laid out like
 
 | Path | What |
 |---|---|
-| `registry/` | **The HUS registry contract**: committee-signed enrolments into an on-chain Poseidon2 tree, revocation, committee rotation, and nullifier sign-ups checked with an on-chain zero-knowledge STARK (no trusted setup). End-to-end on the SDK 0.6.8 stand: enrol 4–5M FUEL, sign-up 67–68M, revoke 4–5M. |
+| `registry/` | **The HUS registry contract**: committee-signed enrolments into an on-chain Poseidon2 tree, revocation, committee rotation, and nullifier sign-ups checked with an on-chain zero-knowledge STARK (no trusted setup). Committee signatures are hybrid Ed25519 + SLH-DSA. End-to-end on the SDK 0.6.8 stand: enrol 63–65M FUEL, sign-up 67–68M, revoke 63–64M. |
+| `hybrid-sig/` | **Hybrid committee signatures**: Ed25519 ‖ SLH-DSA-SHA2-128s (64-byte keys, 7,920-byte signatures), valid only if both halves verify. Used by the registry, the record store, the node registry and the node. |
 | `membership/` | **The HUS membership proof**: a Plonky3 zero-knowledge STARK of a depth-20 Poseidon2 (KoalaBear) Merkle path with a nullifier; 59 KB, 0.3 s to prove, 2.3 ms to verify natively. Shared by the registry, the node and the SDK. |
-| `record-store/` | **HUS record store**: encrypted enrolment records on chain, appended by phones, revoked and rotated by the custody committee. 41 full-size records per shard on SDK 0.6.5 (1 MiB), 169 on 0.6.6 (4 MiB); every operation under 1 M FUEL; storage rent dominates the cost. |
+| `record-store/` | **HUS record store**: encrypted enrolment records on chain, appended by phones, revoked and rotated by the custody committee. 41 full-size records per shard on SDK 0.6.5 (1 MiB), 169 on 0.6.6 (4 MiB); appends under 1M FUEL, committee revoke and rotate 57–63M with hybrid signatures; storage rent dominates the cost. |
 | `node-registry/` | **NotJustDex node registry**: stakes, commit–reveal epochs, stake-weighted HUS custody committees, fee sharing, withdrawal and slashing for double-signed enrolments. 35 of 35 stand checks pass on SDK 0.6.6, with nodes acting through wallets by internal messages carrying value. |
 | `examples/hus-registry/` | The earlier design (obfuscated face/typing vectors compared by L2 distance on chain), kept for the AVM SDK bounty submission; superseded by `registry/`. |
 | `examples/hus-zk/` | Library: BN254 `g1_add`, `g1_mul`, `pairing_check` (EIP-196/197 encoding) and Groth16 verification, with a pure-WASM backend and a native backend over proposed host functions. |
 | `examples/hus-zk/HOST-FUNCTIONS.md` | The specification of the three host functions we ask AVM to add. |
 | `examples/bn254-ops/` | AVM contract: G1 add and multiplication through `hus-zk`, checked on the stand; with `--features native`, also the pairing check. |
 | `examples/poseidon-bench/` | AVM contract measuring the circuits' Poseidon Merkle nodes on the stand: a depth-20 insertion costs 26–27M FUEL of the 1.03B per-message cap (SDK 0.6.5). |
+| `examples/pq-sig-verify/` | Post-quantum signatures measured on AVM: ML-DSA-44 42–43M FUEL, ML-DSA-65 69–70M, SLH-DSA-SHA2-128s 31–32M, SHAKE-128s 384–385M, SHA2-128f 88–89M, against under 1M for the Ed25519 precompile. |
 | `examples/stark-verify/` | The STARK verifier measured on its own before the membership AIR existed: 88–89M FUEL for an 86 KB proof. |
 | `examples/halo2-verify/` | Earlier: AVM contract verifying the Halo2 membership proof (KZG/SHPLONK, BN254) on chain with the real halo2 verifier: 265M FUEL at k = 13, 191M at k = 15, about a quarter and a fifth of the message cap (SDK 0.6.5). |
 | `scripts/` | Local-stand end-to-end and load tests. |

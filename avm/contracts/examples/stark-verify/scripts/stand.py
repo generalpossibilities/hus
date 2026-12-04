@@ -26,7 +26,7 @@ n = 0
 def run(cmd, *args):
     global n
     r = subprocess.run([str(sdk / 'bin/avm-local-stand'), cmd, *common, *map(str, args)], capture_output=True, text=True)
-    (root / f'{n:02d}-{cmd}.json').write_text(r.stdout); (root / f'{n:02d}-{cmd}.stderr').write_text(r.stderr); n += 1
+    (root / f'{n:03d}-{cmd}.json').write_text(r.stdout); (root / f'{n:03d}-{cmd}.stderr').write_text(r.stderr); n += 1
     try:
         return r.returncode, json.loads(r.stdout)
     except json.JSONDecodeError:
@@ -49,8 +49,8 @@ t = 1800000010
 def call(method, payload, fee):
     global t
     t += 3
-    arg = len(payload).to_bytes(4, 'little') + payload
-    return run('call', '--address', address, '--method', method, '--args-json', json.dumps('0x' + arg.hex()),
+    # The CLI encodes a `bytes` argument with its own length prefix.
+    return run('call', '--address', address, '--method', method, '--args-json', json.dumps('0x' + payload.hex()),
                '--identity', 'package-owner', '--extra-currencies', '', '--block-time', t, '--created-at', t - 1,
                '--expire-at', t + 3600, '--fuel-fee-shells', fee)
 embedded = lambda at, mask: (at.to_bytes(4, 'little') + bytes([mask]))

@@ -20,7 +20,9 @@
 //! | `signup` | a valid membership proof | record an unused nullifier |
 //!
 //! Committee messages name the registry's own address, so a signature for one
-//! registry is useless on another.
+//! registry is useless on another. Committee keys and signatures are hybrid
+//! (`hus-hybrid-sig`): an Ed25519 key and an SLH-DSA-SHA2-128s key (64
+//! bytes), and a signature counts only if both halves verify.
 //!
 //! Hashes, digests and the proof are `hus-membership`'s: a digest is 8
 //! KoalaBear elements as 8 × u32 LE (32 bytes), each below the modulus.
@@ -36,8 +38,8 @@ use hus_membership::{digest_from_bytes, digest_to_bytes};
 use tree::{Digest, DEPTH, EMPTY};
 
 pub const MAGIC: [u8; 4] = *b"HUSR";
-/// 2: the Poseidon2 (KoalaBear) tree and the STARK proof (1 was Poseidon over
-/// BN254 with Halo2).
+/// 2: the Poseidon2 (KoalaBear) tree, the STARK proof and hybrid committee
+/// keys (1 was Poseidon over BN254, Halo2 and Ed25519 alone).
 pub const VERSION: u8 = 2;
 pub const MAX_COMMITTEE: usize = 16;
 pub const HISTORY: usize = 32;
@@ -55,7 +57,7 @@ const O_COUNT: usize = 80;
 const O_ENTRIES: usize = 84;
 const O_ROOT: usize = 88;
 const O_KEYS: usize = 120;
-const O_HISTORY: usize = O_KEYS + 32 * MAX_COMMITTEE;
+const O_HISTORY: usize = O_KEYS + KEY * MAX_COMMITTEE;
 const O_FRONTIER: usize = O_HISTORY + 32 * HISTORY;
 /// Owner (32, read by the runtime at offset 0) and the fixed fields above.
 pub const HEADER_LEN: usize = O_FRONTIER + 32 * DEPTH;
@@ -63,6 +65,8 @@ pub const HEADER_LEN: usize = O_FRONTIER + 32 * DEPTH;
 pub const TAG_ENROLL: u8 = 1;
 pub const TAG_REVOKE: u8 = 2;
 pub const TAG_SIGNUP: u8 = 3;
+
+pub use hus_hybrid_sig::{KEY, SIG};
 
 /// Domain of every committee message.
 pub const DOMAIN: &[u8] = b"HUS-REGISTRY-v1";
@@ -92,6 +96,10 @@ pub enum Error {
 /// What the registry needs from its host.
 pub trait Env {
     fn ed25519_verify(&self, key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool;
+    /// The SLH-DSA half of a committee signature.
+    fn pq_verify(&self, key: &[u8; 32], sig: &[u8], msg: &[u8]) -> bool {
+        hus_hybrid_sig::verify_pq(key, sig, msg)
+    }
     /// Verify the membership proof for `public` = root ‖ scope ‖ nullifier ‖
     /// signal (4 × 32 bytes; root and nullifier are digests, scope and
     /// signal any bytes): [`verify_proof`].
@@ -189,26 +197,37 @@ fn reset_root(h: &mut [u8], root: &[u8; 32]) {
     set_root(h, root);
 }
 
-fn committee(h: &[u8]) -> (usize, Vec<[u8; 32]>) {
-    let n = h[O_N] as usize;
-    (h[O_T] as usize, (0..n).map(|i| arr32(h, O_KEYS + 32 * i)).collect())
+fn key_at(b: &[u8], o: usize) -> [u8; KEY] {
+    b[o..o + KEY].try_into().unwrap()
 }
 
-/// `sigs` = count (u8) ‖ count × (key index (u8) ‖ Ed25519 signature (64)).
+fn committee(h: &[u8]) -> (usize, Vec<[u8; KEY]>) {
+    let n = h[O_N] as usize;
+    (h[O_T] as usize, (0..n).map(|i| key_at(h, O_KEYS + KEY * i)).collect())
+}
+
+/// Both halves of a hybrid signature (`hus-hybrid-sig`).
+fn hybrid_verify(key: &[u8; KEY], sig: &[u8], msg: &[u8], env: &impl Env) -> bool {
+    let (ek, pk) = key.split_at(32);
+    let (es, ps) = sig.split_at(64);
+    env.ed25519_verify(ek.try_into().unwrap(), es.try_into().unwrap(), msg) && env.pq_verify(pk.try_into().unwrap(), ps, msg)
+}
+
+/// `sigs` = count (u8) ‖ count × (key index (u8) ‖ hybrid signature (7,920)).
 /// Every listed signature must be valid and from a distinct member, and at
 /// least `t` of them are needed.
 fn check_signatures(h: &[u8], msg: &[u8], sigs: &[u8], env: &impl Env) -> Result<(), Error> {
     let (t, keys) = committee(h);
     let count = *sigs.first().ok_or(Error::InvalidInput)? as usize;
-    if sigs.len() != 1 + 65 * count {
+    if sigs.len() != 1 + (1 + SIG) * count {
         return Err(Error::InvalidInput);
     }
     let mut seen = 0u32;
-    let mut signers: Vec<&[u8; 32]> = Vec::with_capacity(count);
-    for s in sigs[1..].chunks_exact(65) {
+    let mut signers: Vec<&[u8; KEY]> = Vec::with_capacity(count);
+    for s in sigs[1..].chunks_exact(1 + SIG) {
         let i = s[0] as usize;
         let key = keys.get(i).ok_or(Error::BadSignatures)?;
-        if seen & (1 << i) != 0 || !env.ed25519_verify(key, s[1..].try_into().unwrap(), msg) {
+        if seen & (1 << i) != 0 || !hybrid_verify(key, &s[1..], msg, env) {
             return Err(Error::BadSignatures);
         }
         seen |= 1 << i;
@@ -245,8 +264,8 @@ pub fn revoke_message(me: &Address, nonce: u64, index: u32) -> Vec<u8> {
     m
 }
 
-pub fn rotate_message(me: &Address, nonce: u64, t: u8, keys: &[[u8; 32]]) -> Vec<u8> {
-    let mut m = Vec::with_capacity(DOMAIN.len() + 7 + 64 + 10 + 32 * keys.len());
+pub fn rotate_message(me: &Address, nonce: u64, t: u8, keys: &[[u8; KEY]]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(DOMAIN.len() + 7 + 64 + 10 + KEY * keys.len());
     m.extend_from_slice(DOMAIN);
     m.extend_from_slice(b"/rotate");
     m.extend_from_slice(me);
@@ -260,28 +279,32 @@ pub fn rotate_message(me: &Address, nonce: u64, t: u8, keys: &[[u8; 32]]) -> Vec
 }
 
 /// Parse `t ‖ n ‖ n keys` at the start of `b`; returns (t, keys, bytes used).
-fn parse_committee(b: &[u8]) -> Result<(u8, Vec<[u8; 32]>, usize), Error> {
+fn parse_committee(b: &[u8]) -> Result<(u8, Vec<[u8; KEY]>, usize), Error> {
     let (&t, rest) = b.split_first().ok_or(Error::InvalidInput)?;
     let (&n, rest) = rest.split_first().ok_or(Error::InvalidInput)?;
     let n = n as usize;
-    if t == 0 || t as usize > n || n > MAX_COMMITTEE || rest.len() < 32 * n {
+    if t == 0 || t as usize > n || n > MAX_COMMITTEE || rest.len() < KEY * n {
         return Err(Error::InvalidInput);
     }
-    let keys: Vec<[u8; 32]> = (0..n).map(|i| arr32(rest, 32 * i)).collect();
-    // Distinct, non-zero keys: one private key listed twice would count as
-    // two signers and lower the threshold.
-    if keys.iter().any(|k| *k == [0; 32]) || (1..n).any(|i| keys[..i].contains(&keys[i])) {
-        return Err(Error::InvalidInput);
+    let keys: Vec<[u8; KEY]> = (0..n).map(|i| key_at(rest, KEY * i)).collect();
+    // Distinct, non-zero halves: one private key listed twice (even beside
+    // two different keys of the other kind) would count as two signers and
+    // lower the threshold.
+    let half = |k: &[u8; KEY], h: usize| -> [u8; 32] { k[32 * h..32 * h + 32].try_into().unwrap() };
+    for h in 0..2 {
+        if keys.iter().any(|k| half(k, h) == [0; 32]) || (1..n).any(|i| keys[..i].iter().any(|k| half(k, h) == half(&keys[i], h))) {
+            return Err(Error::InvalidInput);
+        }
     }
-    Ok((t, keys, 2 + 32 * n))
+    Ok((t, keys, 2 + KEY * n))
 }
 
-fn set_committee(h: &mut [u8], t: u8, keys: &[[u8; 32]]) {
+fn set_committee(h: &mut [u8], t: u8, keys: &[[u8; KEY]]) {
     h[O_T] = t;
     h[O_N] = keys.len() as u8;
-    h[O_KEYS..O_KEYS + 32 * MAX_COMMITTEE].fill(0);
+    h[O_KEYS..O_KEYS + KEY * MAX_COMMITTEE].fill(0);
     for (i, k) in keys.iter().enumerate() {
-        h[O_KEYS + 32 * i..O_KEYS + 32 * i + 32].copy_from_slice(k);
+        h[O_KEYS + KEY * i..O_KEYS + KEY * i + KEY].copy_from_slice(k);
     }
 }
 
@@ -291,7 +314,7 @@ fn bump_nonce(h: &mut [u8]) {
 }
 
 /// The initial state. `init_data` = scope (32, any bytes) ‖ t ‖ n ‖ n ×
-/// Ed25519 key.
+/// hybrid key (64).
 pub fn init(owner: &[u8; 32], init_data: &[u8]) -> Result<Vec<u8>, Error> {
     let scope: [u8; 32] = init_data.get(..32).ok_or(Error::InvalidInput)?.try_into().unwrap();
     let (t, keys, used) = parse_committee(&init_data[32..])?;
@@ -415,7 +438,7 @@ pub fn signup(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error
 }
 
 /// Reading: the committee's threshold and keys, in signature-index order.
-pub fn committee_of(state: &[u8]) -> Result<(usize, Vec<[u8; 32]>), Error> {
+pub fn committee_of(state: &[u8]) -> Result<(usize, Vec<[u8; KEY]>), Error> {
     Ok(committee(&header_of(state)?))
 }
 

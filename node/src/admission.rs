@@ -20,7 +20,10 @@
 //! `{"attestation": <hus_attest::Attestation> | null, "agent": {"key": hex, "sig": hex} | null}`.
 //!
 //! Policy (JSON): `{"device": <hus_attest::Policy> | null, "agents": [hex],
-//! "require_agent": bool, "revocations_file": path | null}`. Android
+//! "require_agent": bool, "revocations_file": path | null}`. Agent and
+//! remover signatures are still Ed25519 alone: a policy may list a 32-byte
+//! Ed25519 key or a key file's 64-byte hybrid `public`, of which only the
+//! Ed25519 half counts. Android
 //! attestations need Google's revocation list, fetched by
 //! `njd-node fetch-revocations`; the policy bounds its age.
 
@@ -65,7 +68,13 @@ impl Policy {
             .transpose()?;
         let keys = |list: &[String], what: &str| {
             list.iter()
-                .map(|k| -> Res<[u8; 32]> { hex::decode(k).ok().and_then(|b| b.try_into().ok()).ok_or(format!("{what} key {k}")) })
+                .map(|k| -> Res<[u8; 32]> {
+                    let b = hex::decode(k).map_err(|_| format!("{what} key {k}"))?;
+                    match b.len() {
+                        32 | 64 => Ok(b[..32].try_into().unwrap()),
+                        _ => Err(format!("{what} key {k}")),
+                    }
+                })
                 .collect::<Res<Vec<_>>>()
         };
         let agents = keys(&f.agents, "agent")?;

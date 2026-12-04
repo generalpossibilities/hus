@@ -45,8 +45,13 @@
 //! Records live in each node's store ([`store`]); the chain holds only the
 //! registry, whose commitments are the records' fingerprints.
 //!
-//! `committee.json`: `{"job": "...", "members": [{"index": 0, "addr": "host:port", "key": "<Ed25519 hex>"}, ...]}`
+//! `committee.json`: `{"job": "...", "members": [{"index": 0, "addr": "host:port", "key": "<hybrid key hex>"}, ...]}`
 //! (in a deployment, the node registry's current committee).
+//!
+//! An operator's key is hybrid (`hus-hybrid-sig`): its Ed25519 key ‖ an
+//! SLH-DSA-SHA2-128s key derived from the same 32-byte secret, 64 bytes.
+//! Registry messages carry both signatures; the links authenticate with the
+//! Ed25519 half.
 
 mod admission;
 mod chain;
@@ -85,8 +90,25 @@ fn read_json(p: &str) -> Res<Value> {
 }
 
 fn hex32(v: &Value) -> Res<[u8; 32]> {
+    hexn(v)
+}
+
+fn hexn<const N: usize>(v: &Value) -> Res<[u8; N]> {
     let b = hex::decode(v.as_str().ok_or("expected a hex string")?).map_err(die)?;
-    b.try_into().map_err(|_| "expected 32 bytes".to_string())
+    b.try_into().map_err(|_| format!("expected {N} bytes"))
+}
+
+/// An operator's hybrid signer: its Ed25519 key and the SLH-DSA key derived
+/// from the same secret.
+fn hybrid(k: &SigningKey) -> hus_hybrid_sig::Signer {
+    hus_hybrid_sig::Signer::from_secret(&k.to_bytes())
+}
+
+/// Both halves of a hybrid signature, as the contracts check them.
+fn hybrid_ok(key: &[u8; hus_hybrid_sig::KEY], msg: &[u8], sig: &[u8]) -> bool {
+    hus_hybrid_sig::verify(key, sig, msg, |k, s, m| {
+        VerifyingKey::from_bytes(k).is_ok_and(|v| v.verify_strict(m, &ed25519_dalek::Signature::from_bytes(s)).is_ok())
+    })
 }
 
 /// Write a secret file: mode 0600, sealed when the node has a passphrase
@@ -98,7 +120,7 @@ fn write_secret(p: &Path, data: &[u8]) -> Res<()> {
 /// A key file: `{"public", "secret"}`, or `{"public", "sealed"}` when the
 /// node has a passphrase (scripts read the public key either way).
 fn key_json(k: &SigningKey) -> Res<Value> {
-    let public = hex::encode(k.verifying_key().to_bytes());
+    let public = hex::encode(hybrid(k).public());
     if secret::sealing() {
         Ok(json!({"public": public, "sealed": hex::encode(secret::seal(&k.to_bytes(), &secret::process_salt())?)}))
     } else {
@@ -110,28 +132,32 @@ struct Committee {
     job: String,
     /// The node registry epoch it was drawn for (`committee-from`), if any.
     epoch: Option<u64>,
+    /// The links' view: each member's Ed25519 half.
     members: Vec<net::Member>,
+    /// The hybrid keys, as the registries list them.
+    keys: Vec<[u8; hus_hybrid_sig::KEY]>,
 }
 
 fn committee(p: &str) -> Res<Committee> {
     let v = read_json(p)?;
     let job = v["job"].as_str().ok_or("committee: job")?.to_string();
-    let members = v["members"]
-        .as_array()
-        .ok_or("committee: members")?
+    let listed = v["members"].as_array().ok_or("committee: members")?;
+    let keys = listed.iter().map(|m| hexn(&m["key"])).collect::<Res<Vec<[u8; hus_hybrid_sig::KEY]>>>()?;
+    let members = listed
         .iter()
-        .map(|m| {
+        .zip(&keys)
+        .map(|(m, k)| {
             Ok(net::Member {
                 index: m["index"].as_u64().ok_or("member index")? as usize,
                 addr: m["addr"].as_str().ok_or("member addr")?.to_string(),
-                key: VerifyingKey::from_bytes(&hex32(&m["key"])?).map_err(die)?,
+                key: VerifyingKey::from_bytes(k[..32].try_into().unwrap()).map_err(die)?,
             })
         })
         .collect::<Res<Vec<_>>>()?;
     if members.len() != 3 || members.iter().enumerate().any(|(i, m)| m.index != i) {
         return Err("a committee here is exactly three members, indexed 0, 1, 2".into());
     }
-    Ok(Committee { job, epoch: v["epoch"].as_u64(), members })
+    Ok(Committee { job, epoch: v["epoch"].as_u64(), members, keys })
 }
 
 fn signing_key(p: &str) -> Res<SigningKey> {
@@ -274,8 +300,8 @@ fn demo_evidence(args: &[String], record: &[u8]) -> Res<Option<Value>> {
 /// registry's, in the same order (operator index = signature index), and
 /// this operator's key must be its slot. Returns the epoch, if any.
 fn check_committee(c: &Committee, ch: &chain::Chain, me: usize, key: &SigningKey) -> Res<Option<u64>> {
-    let listed: Vec<[u8; 32]> = c.members.iter().map(|m| m.key.to_bytes()).collect();
-    if listed[me] != key.verifying_key().to_bytes() {
+    let listed = c.keys.clone();
+    if listed[me] != hybrid(key).public() {
         return Err(format!("this operator's key isn't slot {me} of committee.json"));
     }
     let (_, hus) = ch.hus_committee()?;
@@ -438,8 +464,7 @@ fn distinct_paths(ps: &[&str]) -> Res<Vec<PathBuf>> {
 fn check_incoming(ch: &chain::Chain, old: &Committee, new: &Committee) -> Res<u8> {
     let (epoch, t, keys) =
         ch.node_committee()?.ok_or("a hand-over needs chain.json's node_registry: the incoming committee is its election")?;
-    let listed: Vec<[u8; 32]> = new.members.iter().map(|m| m.key.to_bytes()).collect();
-    if listed != keys {
+    if new.keys != keys {
         return Err("the incoming committee isn't the node registry's committee, in its order".into());
     }
     if new.epoch != Some(epoch) {
@@ -459,7 +484,7 @@ fn check_incoming(ch: &chain::Chain, old: &Committee, new: &Committee) -> Res<u8
 fn handover_finish(plan_path: &Path) -> Res<Value> {
     let p = read_json(plan_path.to_str().ok_or("plan path")?)?;
     let st = |k: &str| -> Res<String> { Ok(p[k].as_str().ok_or_else(|| format!("plan: {k}"))?.to_string()) };
-    let keys = |k: &str| -> Res<Vec<[u8; 32]>> { p[k].as_array().ok_or("plan: keys")?.iter().map(hex32).collect() };
+    let keys = |k: &str| -> Res<Vec<[u8; hus_hybrid_sig::KEY]>> { p[k].as_array().ok_or("plan: keys")?.iter().map(hexn).collect() };
     let ch = chain::Chain::open(&st("chain")?)?;
     let raw = ch.raw_state(&ch.registry)?;
     let intent = chain::Intent::Rotate { nonce: p["nonce"].as_u64().ok_or("plan: nonce")?, t: p["t"].as_u64().ok_or("plan: t")? as u8, keys: keys("new_keys")? };
@@ -743,8 +768,7 @@ fn run(args: &[String]) -> Res<Value> {
             let t_new = check_incoming(&ch, &old, &new)?;
             // The old committee must still be the HUS registry's.
             let (_, hus) = ch.hus_committee()?;
-            let old_keys: Vec<[u8; 32]> = old.members.iter().map(|m| m.key.to_bytes()).collect();
-            let new_keys: Vec<[u8; 32]> = new.members.iter().map(|m| m.key.to_bytes()).collect();
+            let (old_keys, new_keys) = (old.keys.clone(), new.keys.clone());
             if hus != old_keys {
                 return Err(if hus == new_keys {
                     "the HUS registry already has the new committee: run handover-finish on this hand-over's plan".into()
@@ -915,7 +939,7 @@ fn run(args: &[String]) -> Res<Value> {
                     }
                 }
                 let msg = hus_registry_core::rotate_message(&registry, view.nonce, t_new, &new_keys);
-                let sig = ed25519_dalek::Signer::sign(&key, &msg).to_bytes().to_vec();
+                let sig = hybrid(&key).sign(&msg);
                 for (k, &u) in old_u.iter().enumerate() {
                     if k != i {
                         net.send(u, sig.clone());
@@ -1291,14 +1315,15 @@ fn run(args: &[String]) -> Res<Value> {
             // makes each revocation's signatures single-use); they submit two
             // with the leaf's path, in turn.
             let msg = chain::revoke_message(&registry, view.nonce, index);
-            let mine = ed25519_dalek::Signer::sign(&key, &msg).to_bytes();
-            let [sp, sn] = e.broadcast(mine.to_vec());
+            let mine = hybrid(&key).sign(&msg);
+            let [sp, sn] = e.broadcast(mine.clone());
             let (prev, next) = ((me + 2) % 3, (me + 1) % 3);
-            let mut sigs: Vec<(usize, Vec<u8>)> = vec![(me, mine.to_vec()), (prev, sp), (next, sn)];
+            let mut sigs: Vec<(usize, Vec<u8>)> = vec![(me, mine), (prev, sp), (next, sn)];
             sigs.sort();
             for (i, s) in &sigs {
-                let sig = ed25519_dalek::Signature::from_slice(s).map_err(die)?;
-                c.members[*i].key.verify_strict(&msg, &sig).map_err(|_| format!("operator {i} sent a bad signature"))?;
+                if !hybrid_ok(&c.keys[*i], &msg, s) {
+                    return Err(format!("operator {i} sent a bad signature"));
+                }
             }
             // The request is kept beside the record, for audit.
             st.put_removal(&rc, &request)?;
@@ -1576,13 +1601,14 @@ fn run(args: &[String]) -> Res<Value> {
                 return Ok(out);
             }
             let msg = chain::enroll_message(&registry, index, &identity, &new_c);
-            let mine = ed25519_dalek::Signer::sign(&key, &msg).to_bytes();
-            let [sp, sn] = e.broadcast(mine.to_vec());
-            let mut sigs: Vec<(usize, Vec<u8>)> = vec![(me, mine.to_vec()), (prev, sp), (next, sn)];
+            let mine = hybrid(&key).sign(&msg);
+            let [sp, sn] = e.broadcast(mine.clone());
+            let mut sigs: Vec<(usize, Vec<u8>)> = vec![(me, mine), (prev, sp), (next, sn)];
             sigs.sort();
             for (i, s) in &sigs {
-                let sig = ed25519_dalek::Signature::from_slice(s).map_err(die)?;
-                c.members[*i].key.verify_strict(&msg, &sig).map_err(|_| format!("operator {i} sent a bad signature"))?;
+                if !hybrid_ok(&c.keys[*i], &msg, s) {
+                    return Err(format!("operator {i} sent a bad signature"));
+                }
             }
             let mut result = json!({"operator": me, "outcome": "new: signed", "index": index,
                 "job": summary, "seconds": t.elapsed().as_secs_f64(),

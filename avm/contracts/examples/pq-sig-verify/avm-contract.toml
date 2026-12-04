@@ -1,0 +1,70 @@
+[descriptor]
+execution_mode = "message_isolated"
+state_schema_id = "5051534950515349505153495051534950515349505153495051534950515349"
+owner_key_offset = 0
+
+[build]
+stack_bytes = 262144
+arena_bytes = 1048576
+max_memory_bytes = 33554432
+
+[bindings]
+enabled = true
+
+[abi]
+init_input_type_id = 2
+
+[[abi.types]]
+id = 2
+kind = "bytes"
+name = "bytes"
+
+[[abi.methods]]
+name = "pq.verify"
+input_type_id = 2
+caller = "external"
+
+[[abi.methods]]
+name = "pq.sha256"
+input_type_id = 2
+caller = "external"
+
+[[abi.methods]]
+name = "pq.sha256_wasm"
+input_type_id = 2
+caller = "external"
+
+[[abi.methods]]
+name = "pq.noop"
+input_type_id = 2
+caller = "external"
+
+[[abi.errors]]
+status_code = 2000
+name = "invalid_input"
+message = "Malformed arguments"
+
+[[abi.errors]]
+status_code = 2001
+name = "invalid_signature"
+message = "The signature does not verify"
+
+[[abi.errors]]
+status_code = 2002
+name = "unknown_method"
+message = "The method is not supported"
+
+[[abi.errors]]
+status_code = 2003
+name = "no_such_entry"
+message = "No embedded signature for that scheme"
+
+[[abi.errors]]
+status_code = 2004
+name = "bad_length"
+message = "The embedded key or signature has the wrong length"
+
+[[abi.errors]]
+status_code = 2005
+name = "short_arguments"
+message = "pq.verify takes 6 bytes"

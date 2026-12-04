@@ -4,9 +4,10 @@ One registry per app. It answers "is this account a registered person who
 hasn't signed up here before?" without ever holding biometric data.
 
 - **`core/`** (`hus-registry-core`): the state machine, independent of the AVM
-  SDK, tested natively with real Ed25519 signatures (`cargo test --release`).
-- **`contract/`** (`hus-registry`): the AVM contract. Ed25519 through the
-  runtime's precompile, membership proofs through the zero-knowledge STARK
+  SDK, tested natively with real hybrid signatures (`cargo test --release`).
+- **`contract/`** (`hus-registry`): the AVM contract. Committee signatures
+  are hybrid (`../hybrid-sig`): Ed25519 through the runtime's precompile and
+  SLH-DSA-SHA2-128s in WASM, both required; membership proofs through the zero-knowledge STARK
   verifier (`../membership`, no trusted setup), state written as patches when
   the runtime asks.
 - **`scripts/stand.py`**: end-to-end test and FUEL per operation on a local stand.
@@ -16,7 +17,17 @@ hasn't signed up here before?" without ever holding biometric data.
 The tree is Poseidon2 over KoalaBear, the same hash the proof uses (see
 `../membership/README.md`). A digest is 32 bytes: 8 × u32 LE, each below
 the KoalaBear modulus. State version 2. Version 1 was Poseidon over BN254
-with Halo2 proofs from a test setup.
+with Halo2 proofs from a test setup and Ed25519-only committee keys.
+
+## Committee signatures
+
+Each committee key is 64 bytes: an Ed25519 key ‖ an SLH-DSA-SHA2-128s key
+(FIPS 205, hashes only). A signature is 7,920 bytes, the two signatures
+side by side, and counts only if **both** verify: it stays unforgeable while
+either scheme holds, so a quantum computer that breaks Ed25519 doesn't let
+anyone enrol, revoke or rotate. An operator derives its SLH-DSA key from its
+existing 32-byte Ed25519 secret, so key files don't change. See
+`../hybrid-sig/README.md` for the choice of scheme.
 
 ## No owner
 
@@ -39,14 +50,14 @@ Anyone can check the first 32 bytes of the registry's state: all zero.
 
 ## Distinct committee keys
 
-`init` and `rotate` refuse a committee that lists any key twice or holds an
-all-zero key. Otherwise one private key listed at two indices would count as
-two signers. Signature checks also count distinct keys, not only distinct
+`init` and `rotate` refuse a committee in which either half of a key appears
+twice, or is all zero. Otherwise one private key listed at two indices (even
+beside two different keys of the other kind) would count as two signers. Signature checks also count distinct keys, not only distinct
 indices. The record store applies the same rule.
 
 ## How it works
 
-The matching committee (t-of-n Ed25519 keys) compares a new person's iris and
+The matching committee (t-of-n hybrid keys) compares a new person's iris and
 fingerprint codes with everyone registered, off chain and in secret, and signs
 what may enter. On chain the registry keeps:
 
@@ -73,18 +84,20 @@ Signatures name the registry's address and a value that moves after every use
 another registry. Every listed signature must be valid and from a distinct
 member.
 
-`init` data: scope (32 bytes, any value: the app's nullifier scope) ‖ t ‖ n ‖ n × Ed25519 key.
+`init` data: scope (32 bytes, any value: the app's nullifier scope) ‖ t ‖ n ‖ n × hybrid key (64).
 
-State: a 2,296-byte header (owner key slot, always zero; configuration, committee, root, root
+Signatures in a body: count (u8) ‖ count × (key index (u8) ‖ hybrid signature (7,920)).
+
+State: a 2,808-byte header (owner key slot, always zero; configuration, committee, root, root
 history, tree frontier) and 65-byte log entries. Capacity: about 16,000 people
 per registry under SDK 0.6.5's 1 MiB account data limit (4× under 0.6.6);
 splitting a registry across accounts comes later.
 
 ## Status
 
-- `scripts/stand.py` (2026-12-03, SDK 0.6.8 stand, node1) sends every call
+- `scripts/stand.py` (2026-12-04, SDK 0.6.8 stand, node1) sends every call
   from an operator's wallet and checks its status and its effect on the
-  registry's state. All 25 checks and measurements pass:
+  registry's state. All 20 checks and 5 measurements pass:
   - the owner slot is zero, and an external call is refused even from the
     deployer;
   - enrolments and the Merkle root, and the refusals (one signature, a
@@ -98,15 +111,20 @@ splitting a registry across accounts comes later.
 
   FUEL forwarded by the wallet:
 
-  | | Halo2 + BN254 Poseidon (version 1) | STARK + Poseidon2 (version 2) |
-  |---|---|---|
-  | enroll | 27–28M | **4–5M** |
-  | signup | 265–266M | **67–68M** |
-  | revoke | 53–54M | **4–5M** |
-  | rotate | under 1M | under 1M |
-  | contract WASM | about 290 KB | 216 KB |
+  | | Halo2 + BN254 Poseidon, Ed25519 (version 1) | STARK + Poseidon2, Ed25519 (3 Dec) | STARK + Poseidon2, hybrid (version 2) |
+  |---|---|---|---|
+  | enroll | 27–28M | 4–5M | **63–65M** |
+  | signup | 265–266M | 67–68M | **67–68M** |
+  | revoke | 53–54M | 4–5M | **63–64M** |
+  | rotate | under 1M | under 1M | **57–58M** |
+  | contract WASM | about 290 KB | 216 KB | 235 KB |
 
-  The sign-up's 59 KB proof travels in the wallet's internal message.
+  The sign-up's 59 KB proof travels in the wallet's internal message. Every
+  committee action now verifies two SLH-DSA signatures at about 31M FUEL
+  each; at the stand's 1M FUEL per SHELL that's about 64 SHELL an action,
+  against 2 with Ed25519 alone. An SLH-DSA verifier built on the runtime's
+  SHA-256 precompile (about 14× cheaper than SHA-256 in WASM) should bring
+  this down; it isn't written yet.
 - Who runs the committee is not decided yet (it needs at least 3 independent
   operators).
 

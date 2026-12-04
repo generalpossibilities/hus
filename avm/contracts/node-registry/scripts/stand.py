@@ -132,7 +132,7 @@ def u(b, o, k):
     return int.from_bytes(b[o:o + k], 'little')
 def node(s, i):
     at = H + i * NL
-    return {'stake': u(s, at + 128, 16), 'rewards': u(s, at + 144, 16), 'status': s[at + 160]}
+    return {'stake': u(s, at + 160, 16), 'rewards': u(s, at + 176, 16), 'status': s[at + 192]}
 def committee(s):
     return u(s, 88, 8), [u(s, 172 + 4 * k, 4) for k in range(u(s, 104, 4))]
 

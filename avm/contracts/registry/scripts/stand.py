@@ -168,7 +168,7 @@ measure('revoke leaf 3', 'registry.revoke', bodies['revoke_3'], grew)
 expect('enroll after revoke', 'registry.enroll', bodies['enroll_after_revoke'], 0, grew)
 check('root after revoke + enroll', root_is(bodies['root_after_revoke']))
 expect('rotate to a committee listing a key twice', 'registry.rotate', bodies['rotate_duplicate_keys'], 3100)
-new_keys = bytes.fromhex(bodies['rotate'])[2:2 + 96]
+new_keys = bytes.fromhex(bodies['rotate'])[2:2 + 3 * 64]
 measure('rotate to a new committee', 'registry.rotate', bodies['rotate'], lambda b, a: new_keys in a and new_keys not in b)
 expect('enroll by the old committee after rotation', 'registry.enroll', bodies['enroll_by_old_committee'], 3103)
 expect('enroll by the new committee', 'registry.enroll', bodies['enroll_by_new_committee'], 0, grew)

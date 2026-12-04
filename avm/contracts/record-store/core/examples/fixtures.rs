@@ -5,7 +5,7 @@
 //!     cargo run --example fixtures -- init <capacity> <record length>          # init data, hex
 //!     cargo run --example fixtures -- bodies <dapp:account> <capacity> <record length>  # JSON
 
-use ed25519_dalek::{Signer, SigningKey};
+use hus_hybrid_sig::Signer as SigningKey;
 use hus_record_store_core::*;
 use sha2::Digest;
 
@@ -13,7 +13,7 @@ use sha2::Digest;
 const REGISTRY: Address = [0x52; 64];
 
 fn committee(seed: u8) -> Vec<SigningKey> {
-    (0..3u8).map(|i| SigningKey::from_bytes(&[seed + i; 32])).collect()
+    (0..3u8).map(|i| SigningKey::from_secret(&[seed + i; 32])).collect()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -28,7 +28,7 @@ fn sign(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
     let mut s = vec![who.len() as u8];
     for &i in who {
         s.push(i);
-        s.extend_from_slice(&keys[i as usize].sign(msg).to_bytes());
+        s.extend(keys[i as usize].sign(msg));
     }
     s
 }
@@ -74,7 +74,7 @@ fn main() {
             d.extend(capacity.to_le_bytes());
             d.extend([2u8, 3]);
             for k in &keys {
-                d.extend_from_slice(k.verifying_key().as_bytes());
+                d.extend_from_slice(&k.public());
             }
             print!("{}", hex(&d));
         }
@@ -93,7 +93,7 @@ fn main() {
                 b.extend(sign(signers, who, &revoke_message(&me, slot)));
                 hex(&b)
             };
-            let next_keys: Vec<[u8; 32]> = next.iter().map(|k| k.verifying_key().to_bytes()).collect();
+            let next_keys: Vec<[u8; KEY]> = next.iter().map(|k| k.public()).collect();
             let mut rotate = 1u64.to_le_bytes().to_vec();
             rotate.extend([2u8, 3]);
             for k in &next_keys {

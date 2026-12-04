@@ -1,5 +1,5 @@
 //! Test fixtures for the registry contract on the local stand: a 2-of-3 test
-//! committee (fixed seeds, never for real use), the init data, and signed
+//! committee with hybrid Ed25519 + SLH-DSA keys (fixed seeds, never for real use), the init data, and signed
 //! bodies for every call the stand script makes. The identities are
 //! identity_commitment(secret(1000..1009)); the sign-up is a fresh
 //! membership proof (`hus-membership`) for the member at index 5.
@@ -7,7 +7,7 @@
 //!     cargo run --release --example fixtures -- init                    # init data, hex
 //!     cargo run --release --example fixtures -- bodies <dapp:account>   # JSON
 
-use ed25519_dalek::{Signer, SigningKey};
+use hus_hybrid_sig::Signer as SigningKey;
 use hus_registry_core::membership::{digest_from_bytes, Digest};
 use hus_registry_core::*;
 
@@ -20,7 +20,7 @@ fn secret(x: u64) -> Digest {
 }
 
 fn committee() -> Vec<SigningKey> {
-    (0..3u8).map(|i| SigningKey::from_bytes(&[0x51 + i; 32])).collect()
+    (0..3u8).map(|i| SigningKey::from_secret(&[0x51 + i; 32])).collect()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -35,7 +35,7 @@ fn sign(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
     let mut s = vec![who.len() as u8];
     for &i in who {
         s.push(i);
-        s.extend_from_slice(&keys[i as usize].sign(msg).to_bytes());
+        s.extend(keys[i as usize].sign(msg));
     }
     s
 }
@@ -49,7 +49,7 @@ fn main() {
             let mut d = scope.to_vec();
             d.extend([2u8, 3]);
             for k in &keys {
-                d.extend_from_slice(k.verifying_key().as_bytes());
+                d.extend_from_slice(&k.public());
             }
             print!("{}", hex(&d));
         }
@@ -85,14 +85,14 @@ fn main() {
             revoke.extend(sign(&keys, &[1, 2], &revoke_message(&me, 0, 3)));
             // Rotation after the revocation (nonce 1) to a new committee,
             // then enrolments by the new and the old committee.
-            let new: Vec<SigningKey> = (0..3u8).map(|i| SigningKey::from_bytes(&[0x61 + i; 32])).collect();
-            let rotate_body = |keys_to: &[[u8; 32]]| {
+            let new: Vec<SigningKey> = (0..3u8).map(|i| SigningKey::from_secret(&[0x61 + i; 32])).collect();
+            let rotate_body = |keys_to: &[[u8; KEY]]| {
                 let mut b = vec![2u8, keys_to.len() as u8];
                 keys_to.iter().for_each(|k| b.extend_from_slice(k));
                 b.extend(sign(&keys, &[0, 1], &rotate_message(&me, 1, 2, keys_to)));
                 hex(&b)
             };
-            let new_keys: Vec<[u8; 32]> = new.iter().map(|k| k.verifying_key().to_bytes()).collect();
+            let new_keys: Vec<[u8; KEY]> = new.iter().map(|k| k.public()).collect();
             let dup_keys = [new_keys[0], new_keys[0], new_keys[2]];
             let enroll_by = |signers: &[SigningKey], index: u32, secret: u64| {
                 let identity = identity_commitment(&self::secret(secret));

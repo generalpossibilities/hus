@@ -7,7 +7,7 @@
 
 `nodes` deploys the node registry (committee of 3, threshold 2, 4-second
 epochs for the demo), gives each operator an SDK example wallet, joins each
-with its Ed25519 signing key and a stake through an internal message (as on
+with its hybrid (Ed25519 + SLH-DSA) signing key and a stake through an internal message (as on
 the network), and advances one epoch so the registry draws the committee.
 `njd-node committee-from` then writes committee.json in the drawn order,
 and `hus` deploys the HUS registry with those keys in that order (operator

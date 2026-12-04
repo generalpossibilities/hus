@@ -1,5 +1,5 @@
 use super::*;
-use ed25519_dalek::{Signer, SigningKey};
+use hus_hybrid_sig::Signer as SigningKey;
 use sha2::Digest;
 
 struct Host;
@@ -43,7 +43,7 @@ fn account(i: u8) -> Address {
 }
 
 fn key(i: u8) -> SigningKey {
-    SigningKey::from_bytes(&[0x40 + i; 32])
+    SigningKey::from_secret(&[0x40 + i; 32])
 }
 
 fn call(from: Option<u8>, value: u128, t: u32) -> Call {
@@ -51,7 +51,7 @@ fn call(from: Option<u8>, value: u128, t: u32) -> Call {
 }
 
 fn join_body(i: u8) -> Vec<u8> {
-    let mut b = key(i).verifying_key().to_bytes().to_vec();
+    let mut b = key(i).public().to_vec();
     b.extend([0x50 + i; 32]);
     b
 }
@@ -189,13 +189,14 @@ fn double_signing_one_slot_is_slashed() {
         for (id, rec) in [([1u8; 32], [2u8; 32]), (idb, [3u8; 32])] {
             b.extend_from_slice(&id);
             b.extend_from_slice(&rec);
-            b.extend_from_slice(&signer.sign(&enroll_message(&registry, 5, &id, &rec)).to_bytes());
+            b.extend(signer.sign(&enroll_message(&registry, 5, &id, &rec)));
         }
         b
     };
     assert_eq!(slash(&s, &ev(1, &key(0), [4; 32]), &Host), Err(Error::BadEvidence), "signed by someone else");
     let mut same = ev(1, &key(1), [1; 32]);
-    same[200 + 32..200 + 64].copy_from_slice(&[2u8; 32]);
+    let second = 72 + 64 + SIG;
+    same[second + 32..second + 64].copy_from_slice(&[2u8; 32]);
     assert_eq!(slash(&s, &same, &Host), Err(Error::BadEvidence), "the same enrolment twice is no evidence");
     let s = slash(&s, &ev(1, &key(1), [4; 32]), &Host).unwrap().apply(&s);
     assert_eq!(node_info(&s, 1).unwrap(), (Status::Slashed as u8, 0, 0));

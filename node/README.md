@@ -8,7 +8,8 @@ shares of every value. The operators talk only over authenticated,
 encrypted links:
 
 - **Handshake:** SIGMA-style, with a hybrid post-quantum key exchange (fresh
-  X25519 and ML-KEM-768 keys), Ed25519 signatures from the committee list,
+  X25519 and ML-KEM-768 keys), Ed25519 signatures from the committee list
+  (the Ed25519 half of each member's hybrid key),
   and HKDF traffic keys per direction from both secrets.
 - **Frames:** ChaCha20-Poly1305.
 
@@ -16,7 +17,7 @@ The MPC is the SDK's engine in operator mode (`Engine::party`). The circuits
 are the same ones the simulation runs.
 
 ```text
-njd-node keygen <key.json>                                   Ed25519 node key (file mode 0600)
+njd-node keygen <key.json>                                   node key (file mode 0600): a 32-byte secret; "public" is the hybrid key
 njd-node dkg <committee.json> <me> <key.json> <out>          the registry key, generated on shares
 njd-node seal-demo <pk.bin> <out> [fingers]                  synthetic records, as a phone makes them
 njd-node match <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
@@ -32,10 +33,18 @@ njd-node enroll <committee.json> <me> <key.json> <share.bin> <chain.json> <store
 `committee.json` lists the three members:
 
 ```json
-{"job": "...", "members": [{"index": 0, "addr": "host:port", "key": "<Ed25519 public key, hex>"}, ...]}
+{"job": "...", "members": [{"index": 0, "addr": "host:port", "key": "<hybrid public key, hex>"}, ...]}
 ```
 
 In a deployment this list is the node registry's current committee.
+
+A key is **hybrid** (`avm/contracts/hybrid-sig`): the Ed25519 key ‖ an
+SLH-DSA-SHA2-128s key derived from the same 32-byte secret, 64 bytes, as the
+registries list it. Registry enrolments, revocations and rotations carry
+both signatures (7,920 bytes); signing takes about a second, verifying about
+a millisecond. The links still authenticate with the Ed25519 half, and agent
+and remover consent is still Ed25519 (an admission policy may list either a
+32-byte key or a 64-byte `public`; only the Ed25519 half counts).
 
 ## What a job does
 

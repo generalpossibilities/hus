@@ -17,6 +17,10 @@
 //! - The committee **rotates** to the next epoch's members with t-of-n
 //!   signatures of the current ones.
 //!
+//! Committee keys and signatures are hybrid (`hus-hybrid-sig`): Ed25519 and
+//! SLH-DSA-SHA2-128s keys (64 bytes); a signature counts only if both halves
+//! verify.
+//!
 //! Records are opaque here: `scheme (1) ‖ capsule ‖ nonce ‖ body`, encrypted
 //! under the registry's threshold key.
 
@@ -26,7 +30,8 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 pub const MAGIC: [u8; 4] = *b"HUSS";
-pub const VERSION: u8 = 1;
+/// 2: hybrid (Ed25519 + SLH-DSA) committee keys; 1 was Ed25519 alone.
+pub const VERSION: u8 = 2;
 pub const MAX_COMMITTEE: usize = 16;
 /// Per slot: state (1: 0 live, 1 revoked) ‖ commitment (32) ‖ record.
 pub const SLOT_HEAD: usize = 33;
@@ -46,7 +51,9 @@ const O_COUNT: usize = 116;
 const O_EPOCH: usize = 120;
 const O_KEYS: usize = 128;
 /// Owner (32, read by the runtime at offset 0) and the fixed fields.
-pub const HEADER_LEN: usize = O_KEYS + 32 * MAX_COMMITTEE;
+pub const HEADER_LEN: usize = O_KEYS + KEY * MAX_COMMITTEE;
+
+pub use hus_hybrid_sig::{KEY, SIG};
 
 pub type Address = [u8; 64];
 
@@ -63,6 +70,10 @@ pub enum Error {
 
 pub trait Env {
     fn ed25519_verify(&self, key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool;
+    /// The SLH-DSA half of a committee signature.
+    fn pq_verify(&self, key: &[u8; 32], sig: &[u8], msg: &[u8]) -> bool {
+        hus_hybrid_sig::verify_pq(key, sig, msg)
+    }
     fn sha256(&self, data: &[u8]) -> [u8; 32];
 }
 
@@ -115,14 +126,14 @@ fn header_of(state: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 /// Init data: registry (64) ‖ shard (u32) ‖ record length (u32) ‖ capacity
-/// (u32) ‖ t (u8) ‖ n (u8) ‖ n × key (32).
+/// (u32) ‖ t (u8) ‖ n (u8) ‖ n × hybrid key (64).
 pub fn init(owner: &[u8; 32], data: &[u8]) -> Result<Vec<u8>, Error> {
     if data.len() < 78 {
         return Err(Error::InvalidInput);
     }
     let (t, n) = (data[76] as usize, data[77] as usize);
     let record_len = u32_at(data, 68);
-    if n == 0 || n > MAX_COMMITTEE || t == 0 || t > n || data.len() != 78 + 32 * n || record_len == 0 || u32_at(data, 72) == 0 {
+    if n == 0 || n > MAX_COMMITTEE || t == 0 || t > n || data.len() != 78 + KEY * n || record_len == 0 || u32_at(data, 72) == 0 {
         return Err(Error::InvalidInput);
     }
     if !distinct_keys(&data[78..]) {
@@ -136,7 +147,7 @@ pub fn init(owner: &[u8; 32], data: &[u8]) -> Result<Vec<u8>, Error> {
     h[O_N] = n as u8;
     h[O_REGISTRY..O_REGISTRY + 64].copy_from_slice(&data[..64]);
     h[O_SHARD..O_SHARD + 12].copy_from_slice(&data[64..76]);
-    h[O_KEYS..O_KEYS + 32 * n].copy_from_slice(&data[78..]);
+    h[O_KEYS..O_KEYS + KEY * n].copy_from_slice(&data[78..]);
     Ok(h)
 }
 
@@ -167,27 +178,30 @@ pub fn append(state: &[u8], record: &[u8], env: &impl Env) -> Result<Update, Err
     Ok(Update { header: h, writes: Vec::new(), append: slot })
 }
 
-/// Distinct, non-zero keys (a key listed twice would count
-/// as two signers).
+/// Distinct, non-zero halves (one private key listed twice, even beside two
+/// different keys of the other kind, would count as two signers).
 fn distinct_keys(keys: &[u8]) -> bool {
-    let ks: Vec<&[u8]> = keys.chunks_exact(32).collect();
-    !ks.iter().any(|k| k.iter().all(|&b| b == 0)) && (1..ks.len()).all(|i| !ks[..i].contains(&ks[i]))
+    (0..2).all(|h| {
+        let ks: Vec<&[u8]> = keys.chunks_exact(KEY).map(|k| &k[32 * h..32 * h + 32]).collect();
+        !ks.iter().any(|k| k.iter().all(|&b| b == 0)) && (1..ks.len()).all(|i| !ks[..i].contains(&ks[i]))
+    })
 }
 
 fn check_signatures(h: &[u8], msg: &[u8], sigs: &[u8], env: &impl Env) -> Result<(), Error> {
     let (t, n) = (h[O_T] as usize, h[O_N] as usize);
     let count = *sigs.first().ok_or(Error::InvalidInput)? as usize;
-    if sigs.len() != 1 + 65 * count {
+    if sigs.len() != 1 + (1 + SIG) * count {
         return Err(Error::InvalidInput);
     }
     let mut seen = 0u32;
-    for s in sigs[1..].chunks_exact(65) {
+    for s in sigs[1..].chunks_exact(1 + SIG) {
         let i = s[0] as usize;
         if i >= n || seen & (1 << i) != 0 {
             return Err(Error::BadSignatures);
         }
-        let key: [u8; 32] = h[O_KEYS + 32 * i..O_KEYS + 32 * i + 32].try_into().unwrap();
-        if !env.ed25519_verify(&key, s[1..].try_into().unwrap(), msg) {
+        let key = &h[O_KEYS + KEY * i..O_KEYS + KEY * i + KEY];
+        let (es, ps) = s[1..].split_at(64);
+        if !env.ed25519_verify(key[..32].try_into().unwrap(), es.try_into().unwrap(), msg) || !env.pq_verify(key[32..].try_into().unwrap(), ps, msg) {
             return Err(Error::BadSignatures);
         }
         seen |= 1 << i;
@@ -225,8 +239,8 @@ pub fn revoke(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
 
 /// What the current committee signs to hand over to `keys` with threshold
 /// `t` at `epoch` (which must exceed the current one).
-pub fn rotate_message(me: &Address, epoch: u64, t: u8, keys: &[[u8; 32]]) -> Vec<u8> {
-    let mut m = Vec::with_capacity(DOMAIN.len() + 7 + 64 + 10 + 32 * keys.len());
+pub fn rotate_message(me: &Address, epoch: u64, t: u8, keys: &[[u8; KEY]]) -> Vec<u8> {
+    let mut m = Vec::with_capacity(DOMAIN.len() + 7 + 64 + 10 + KEY * keys.len());
     m.extend_from_slice(DOMAIN);
     m.extend_from_slice(b"/rotate");
     m.extend_from_slice(me);
@@ -248,19 +262,19 @@ pub fn rotate(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     }
     let epoch = u64_at(body, 0);
     let (t, n) = (body[8] as usize, body[9] as usize);
-    if n == 0 || n > MAX_COMMITTEE || t == 0 || t > n || body.len() < 10 + 32 * n || !distinct_keys(&body[10..10 + 32 * n]) {
+    if n == 0 || n > MAX_COMMITTEE || t == 0 || t > n || body.len() < 10 + KEY * n || !distinct_keys(&body[10..10 + KEY * n]) {
         return Err(Error::InvalidInput);
     }
-    let keys: Vec<[u8; 32]> = body[10..10 + 32 * n].chunks_exact(32).map(|k| k.try_into().unwrap()).collect();
+    let keys: Vec<[u8; KEY]> = body[10..10 + KEY * n].chunks_exact(KEY).map(|k| k.try_into().unwrap()).collect();
     if epoch <= u64_at(&h, O_EPOCH) {
         return Err(Error::BadSignatures);
     }
-    check_signatures(&h, &rotate_message(me, epoch, t as u8, &keys), &body[10 + 32 * n..], env)?;
+    check_signatures(&h, &rotate_message(me, epoch, t as u8, &keys), &body[10 + KEY * n..], env)?;
     h[O_T] = t as u8;
     h[O_N] = n as u8;
     h[O_EPOCH..O_EPOCH + 8].copy_from_slice(&epoch.to_le_bytes());
-    h[O_KEYS..O_KEYS + 32 * MAX_COMMITTEE].fill(0);
-    h[O_KEYS..O_KEYS + 32 * n].copy_from_slice(&body[10..10 + 32 * n]);
+    h[O_KEYS..O_KEYS + KEY * MAX_COMMITTEE].fill(0);
+    h[O_KEYS..O_KEYS + KEY * n].copy_from_slice(&body[10..10 + KEY * n]);
     Ok(Update { header: h, writes: Vec::new(), append: Vec::new() })
 }
 
@@ -290,7 +304,7 @@ pub fn capacity_for(record_len: usize, limit: usize, overhead: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
+    use hus_hybrid_sig::Signer as SigningKey;
     use sha2::Digest;
 
     struct Host;
@@ -309,14 +323,14 @@ mod tests {
     const REG: Address = [9u8; 64];
 
     fn keys(seed: u8) -> Vec<SigningKey> {
-        (0..3u8).map(|i| SigningKey::from_bytes(&[seed + i; 32])).collect()
+        (0..3u8).map(|i| SigningKey::from_secret(&[seed + i; 32])).collect()
     }
 
     fn sigs(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
         let mut s = vec![who.len() as u8];
         for &i in who {
             s.push(i);
-            s.extend_from_slice(&keys[i as usize].sign(msg).to_bytes());
+            s.extend(keys[i as usize].sign(msg));
         }
         s
     }
@@ -329,7 +343,7 @@ mod tests {
         d.extend(capacity.to_le_bytes());
         d.extend([2u8, 3]);
         for key in &k {
-            d.extend_from_slice(key.verifying_key().as_bytes());
+            d.extend_from_slice(&key.public());
         }
         (init(&[1; 32], &d).unwrap(), k)
     }
@@ -343,7 +357,7 @@ mod tests {
         d.extend(3u32.to_le_bytes());
         d.extend([2u8, 3]);
         for key in [&k[0], &k[0], &k[2]] {
-            d.extend_from_slice(key.verifying_key().as_bytes());
+            d.extend_from_slice(&key.public());
         }
         assert_eq!(init(&[1; 32], &d), Err(Error::InvalidInput));
     }
@@ -401,7 +415,7 @@ mod tests {
     fn rotation_hands_over_to_the_next_epoch_only() {
         let (s, old) = fresh(10, 2);
         let new = keys(0x70);
-        let new_keys: Vec<[u8; 32]> = new.iter().map(|k| k.verifying_key().to_bytes()).collect();
+        let new_keys: Vec<[u8; KEY]> = new.iter().map(|k| k.public()).collect();
         let body = |epoch: u64, signers: &[SigningKey], who: &[u8]| {
             let mut b = epoch.to_le_bytes().to_vec();
             b.extend([2u8, 3]);

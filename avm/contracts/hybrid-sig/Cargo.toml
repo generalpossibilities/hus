@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "hus-hybrid-sig"
+version = "0.1.0"
+edition = "2021"
+license-file = "../LICENSE.md"
+description = "HUS committee signatures: Ed25519 and SLH-DSA-SHA2-128s together (hybrid); both must verify"
+publish = false
+
+[features]
+default = []
+# Key derivation and signing (nodes, fixtures, tests); contracts only verify.
+sign = ["dep:ed25519-dalek", "dep:sha2"]
+
+[dependencies]
+slh-dsa = { version = "0.2.0", default-features = false }
+ed25519-dalek = { version = "2", default-features = false, optional = true }
+sha2 = { version = "0.10", default-features = false, optional = true }
+
+[dev-dependencies]
+ed25519-dalek = { version = "2", default-features = false }

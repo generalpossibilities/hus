@@ -4,7 +4,7 @@
               --wallet <wallet artifacts> --committee committee.json --out <dir>   → <dir>/chain.json
 
 `setup` makes a fresh stand and deploys a HUS registry (scope 77) with the
-committee's Ed25519 keys at threshold 2 of 3, and the operators' wallet.
+committee's hybrid (Ed25519 + SLH-DSA) keys at threshold 2 of 3, and the operators' wallet.
 That is all the chain holds: the records themselves live in the nodes'
 stores, and the registry's entries carry their commitments.
 

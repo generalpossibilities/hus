@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "pq-sig-verify"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE.md"
+description = "Measures post-quantum signature verification (ML-DSA, SLH-DSA) inside an AVM contract, against the Ed25519 precompile"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+avm-contract-sdk = { path = "../../crates/avm-contract-sdk" }
+ml-dsa = { version = "0.1.2", default-features = false }
+slh-dsa = { version = "0.2.0", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

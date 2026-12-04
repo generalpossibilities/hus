@@ -1,4 +1,38 @@
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::Signer;
+use sha2::{Digest as _, Sha256};
+
+/// A committee member for the state-machine tests: a real Ed25519 key and a
+/// stand-in for the SLH-DSA half (real SLH-DSA signing takes about a second;
+/// `real_hybrid_signatures` uses it). The stand-in "signature" is
+/// SHA-256(pq key ‖ message) repeated to SLH-DSA's length, checked by
+/// `TestEnv::pq_verify`.
+#[derive(Clone)]
+struct SigningKey {
+    ed: ed25519_dalek::SigningKey,
+    pq: [u8; 32],
+}
+
+fn stand_in(pq: &[u8; 32], msg: &[u8]) -> Vec<u8> {
+    let d: [u8; 32] = Sha256::new().chain_update(pq).chain_update(msg).finalize().into();
+    d.iter().copied().cycle().take(hus_hybrid_sig::PQ_SIG).collect()
+}
+
+impl SigningKey {
+    fn from_bytes(seed: &[u8; 32]) -> Self {
+        SigningKey { ed: ed25519_dalek::SigningKey::from_bytes(seed), pq: Sha256::digest(seed).into() }
+    }
+    fn public(&self) -> [u8; KEY] {
+        let mut k = [0u8; KEY];
+        k[..32].copy_from_slice(self.ed.verifying_key().as_bytes());
+        k[32..].copy_from_slice(&self.pq);
+        k
+    }
+    fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        let mut s = self.ed.sign(msg).to_bytes().to_vec();
+        s.extend(stand_in(&self.pq, msg));
+        s
+    }
+}
 use hus_registry_core::membership::{self, digest_from_bytes, Digest};
 use hus_registry_core::tree::DEPTH;
 use hus_registry_core::*;
@@ -38,6 +72,9 @@ impl Env for TestEnv {
         let Ok(k) = ed25519_dalek::VerifyingKey::from_bytes(key) else { return false };
         k.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(sig)).is_ok()
     }
+    fn pq_verify(&self, key: &[u8; 32], sig: &[u8], msg: &[u8]) -> bool {
+        sig == stand_in(key, msg)
+    }
     fn verify_membership(&self, _: &[u8; 128], proof: &[u8]) -> bool {
         self.proof_ok && proof == b"proof"
     }
@@ -60,7 +97,7 @@ fn init_data(t: u8, keys: &[SigningKey]) -> Vec<u8> {
     d.push(t);
     d.push(keys.len() as u8);
     for k in keys {
-        d.extend_from_slice(k.verifying_key().as_bytes());
+        d.extend_from_slice(&k.public());
     }
     d
 }
@@ -69,7 +106,7 @@ fn sign(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
     let mut s = vec![who.len() as u8];
     for &i in who {
         s.push(i);
-        s.extend_from_slice(&keys[i as usize].sign(msg).to_bytes());
+        s.extend(keys[i as usize].sign(msg));
     }
     s
 }
@@ -169,7 +206,7 @@ fn enrolment_needs_t_distinct_valid_signatures_for_this_registry_and_index() {
     let mut forged = enroll_body(&keys, &[0], &ME, 2, identity, record);
     forged[64] = 2;
     forged.push(2);
-    forged.extend_from_slice(&outsider.sign(&enroll_message(&ME, 2, &identity, &record)).to_bytes());
+    forged.extend(outsider.sign(&enroll_message(&ME, 2, &identity, &record)));
     assert_eq!(ok(&forged).err(), Some(Error::BadSignatures), "an outsider's signature");
     assert_eq!(ok(&enroll_body(&keys, &[0, 1], &ME, 2, id(1), record)).err(), Some(Error::Duplicate));
     let mut big = b32(5);
@@ -249,7 +286,7 @@ fn a_committee_cannot_list_one_key_twice() {
     assert_eq!(init(&OWNER, &zero).err(), Some(Error::InvalidInput), "an all-zero key");
     // Rotation to a committee with a repeated key is refused too.
     let s = registry(&keys, [1]);
-    let new_keys: Vec<[u8; 32]> = dup.iter().map(|k| k.verifying_key().to_bytes()).collect();
+    let new_keys: Vec<[u8; KEY]> = dup.iter().map(|k| k.public()).collect();
     let mut b = vec![2u8, 3];
     new_keys.iter().for_each(|k| b.extend_from_slice(k));
     b.extend(sign(&keys, &[0, 1], &rotate_message(&ME, 0, 2, &new_keys)));
@@ -263,9 +300,9 @@ fn rotation_replaces_the_committee() {
     let new = committee(5)[2..].to_vec(); // members 12, 13, 14
     let mut b = vec![3u8, 3];
     for k in &new {
-        b.extend_from_slice(k.verifying_key().as_bytes());
+        b.extend_from_slice(&k.public());
     }
-    let new_keys: Vec<[u8; 32]> = new.iter().map(|k| k.verifying_key().to_bytes()).collect();
+    let new_keys: Vec<[u8; KEY]> = new.iter().map(|k| k.public()).collect();
     b.extend(sign(&keys, &[0, 1], &rotate_message(&ME, 0, 3, &new_keys)));
     let s2 = rotate(&s, &ME, &b, &env()).unwrap().apply(&s);
     // Old members can no longer enrol; the new ones (all 3 of 3) can.
@@ -290,4 +327,86 @@ fn init_validates_its_data_and_state_is_checked() {
     let mut bad = s.clone();
     bad.push(1);
     assert_eq!(root(&bad).err(), Some(Error::BadState));
+}
+
+#[test]
+fn members_may_share_neither_half_of_a_key() {
+    let keys = committee(3);
+    // Member 1 lists member 0's Ed25519 key beside its own SLH-DSA key, and
+    // the other way round: either would let one private key count twice.
+    for half in [0usize, 1] {
+        let mut d = init_data(2, &keys);
+        let (k0, k1) = (34, 34 + KEY);
+        let src: Vec<u8> = d[k0 + 32 * half..k0 + 32 * half + 32].to_vec();
+        d[k1 + 32 * half..k1 + 32 * half + 32].copy_from_slice(&src);
+        assert_eq!(init(&OWNER, &d).err(), Some(Error::InvalidInput), "half {half}");
+    }
+    // An all-zero SLH-DSA half is refused too.
+    let mut d = init_data(2, &keys);
+    d[34 + 32..34 + KEY].fill(0);
+    assert_eq!(init(&OWNER, &d).err(), Some(Error::InvalidInput));
+}
+
+#[test]
+fn a_signature_needs_both_halves() {
+    let keys = committee(3);
+    let s = registry(&keys, [1, 2]);
+    let (identity, record) = (id(3), [3u8; 32]);
+    let good = enroll_body(&keys, &[0, 1], &ME, 2, identity, record);
+    assert!(enroll(&s, &ME, &good, &env()).is_ok());
+    // Signer 1's SLH-DSA half replaced by one over another message.
+    let sig1 = 64 + 1 + (1 + SIG) + 1;
+    let mut bad = good.clone();
+    bad[sig1 + 64..sig1 + SIG].copy_from_slice(&stand_in(&keys[1].pq, b"other"));
+    assert_eq!(enroll(&s, &ME, &bad, &env()).err(), Some(Error::BadSignatures), "SLH-DSA half");
+    // Signer 1's Ed25519 half from another key.
+    let mut bad = good.clone();
+    bad[sig1..sig1 + 64].copy_from_slice(&keys[2].ed.sign(&enroll_message(&ME, 2, &identity, &record)).to_bytes());
+    assert_eq!(enroll(&s, &ME, &bad, &env()).err(), Some(Error::BadSignatures), "Ed25519 half");
+    // A signature one byte short.
+    let mut short = good.clone();
+    short.pop();
+    assert_eq!(enroll(&s, &ME, &short, &env()).err(), Some(Error::InvalidInput));
+}
+
+/// The registry's own `pq_verify` (real SLH-DSA) with real hybrid signers.
+struct RealSigs;
+
+impl Env for RealSigs {
+    fn ed25519_verify(&self, key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool {
+        TestEnv { proof_ok: false }.ed25519_verify(key, sig, msg)
+    }
+    fn verify_membership(&self, _: &[u8; 128], _: &[u8]) -> bool {
+        false
+    }
+}
+
+#[test]
+fn real_hybrid_signatures() {
+    let members: Vec<hus_hybrid_sig::Signer> = (0..3u8).map(|i| hus_hybrid_sig::Signer::from_secret(&[i + 40; 32])).collect();
+    let mut d = scope().to_vec();
+    d.extend([2u8, 3]);
+    members.iter().for_each(|m| d.extend_from_slice(&m.public()));
+    let s = init(&OWNER, &d).unwrap();
+    let (identity, record) = (id(1), [1u8; 32]);
+    let msg = enroll_message(&ME, 0, &identity, &record);
+    let mut body = identity.to_vec();
+    body.extend_from_slice(&record);
+    body.push(2);
+    for i in [0u8, 2] {
+        body.push(i);
+        body.extend(members[i as usize].sign(&msg));
+    }
+    let s2 = enroll(&s, &ME, &body, &RealSigs).unwrap().apply(&s);
+    assert_eq!(leaves(&s2).unwrap(), vec![identity]);
+    // A test member's stand-in can't pass the real check.
+    let fake = SigningKey { ed: members[2].ed25519().clone(), pq: members[2].public()[32..].try_into().unwrap() };
+    let mut forged = identity.to_vec();
+    forged.extend_from_slice(&record);
+    forged.push(2);
+    forged.push(0);
+    forged.extend(members[0].sign(&msg));
+    forged.push(2);
+    forged.extend(fake.sign(&msg));
+    assert_eq!(enroll(&s, &ME, &forged, &RealSigs).err(), Some(Error::BadSignatures));
 }

@@ -13,10 +13,12 @@ up to `capacity` fixed-size records.
 > see section 3 of the custody design.
 
 - **`core/`** (`hus-record-store-core`): the state machine, independent of the
-  AVM SDK, tested natively with real Ed25519 signatures (`cargo test --release`).
+  AVM SDK, tested natively with real hybrid signatures (`cargo test --release`).
 - **`contract/`** (`hus-record-store`): the AVM contract, using the runtime's
-  SHA-256 and Ed25519 precompiles and writing state as patches when the
-  runtime asks.
+  SHA-256 and Ed25519 precompiles and SLH-DSA in WASM, and writing state as
+  patches when the runtime asks. Committee keys and signatures are hybrid
+  Ed25519 + SLH-DSA-SHA2-128s (`../hybrid-sig`), both halves required, as in
+  the registry. State version 2 (1 was Ed25519 alone).
 - **`scripts/stand.py`**: end-to-end test and charges per operation on a local
   stand.
 - **`core/examples/fixtures.rs`**: test committees (fixed seeds, **never for
@@ -31,13 +33,13 @@ up to `capacity` fixed-size records.
 | `store.rotate` | epoch (u64) ‖ t ‖ n ‖ keys ‖ signatures | t-of-n of the current committee | hands over to the next epoch's committee; epochs only increase |
 
 **Init data:** registry address (64) ‖ shard (u32) ‖ record length (u32) ‖
-capacity (u32) ‖ t ‖ n ‖ n × Ed25519 key. Different shard numbers give
+capacity (u32) ‖ t ‖ n ‖ n × hybrid key (64). Different shard numbers give
 different addresses, which anyone can derive (`docs/runtime-limits.md` in the
 SDK).
 
 **State**, which committees read directly:
 
-- a 640-byte header (owner, magic `HUSS`, threshold, registry, shard, record
+- a 1,152-byte header (owner, magic `HUSS`, threshold, registry, shard, record
   length, capacity, count, epoch, keys);
 - then `count` slots of `revoked (1) ‖ commitment (32) ‖ record`.
 
@@ -67,6 +69,11 @@ bytes and a shard holds about 87, computed, not measured). All checks pass on bo
 - one signature is too few, and a second revoke of the same slot is refused;
 - after rotation the old committee is refused and the new one works;
 - exactly the revoked slots are flagged, and the records are intact.
+
+With hybrid committee signatures (2026-12-04, SDK 0.6.8 stand, 41 records):
+all 9 checks pass; an append still costs under 1M FUEL, a revoke 57–58M and
+a rotation 62–63M (two SLH-DSA verifications); the WASM is 61,744 bytes. The
+table below is from before, with Ed25519 alone.
 
 | | SDK 0.6.5 | SDK 0.6.6 |
 |---|---|---|

@@ -32,6 +32,7 @@ hus-attest = { path = "../attest" }
 serde = { version = "1", features = ["derive"] }
 # The registry's own state machine: its revoke message and Merkle tree.
 hus-registry-core = { path = "../avm/contracts/registry/core" }
+hus-hybrid-sig = { path = "../avm/contracts/hybrid-sig", features = ["sign"] }
 # The node registry's state machine: the epoch's committee.
 njd-node-registry-core = { path = "../avm/contracts/node-registry/core" }
 

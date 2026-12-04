@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "pq-sig-gen"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../LICENSE.md"
+publish = false
+description = "Makes the keys and signatures pq-sig-verify embeds (test keys from fixed seeds)"
+
+[dependencies]
+ml-dsa = "0.1.2"
+slh-dsa = "0.2.0"
+ed25519-dalek = "2"
+rand = "0.9"

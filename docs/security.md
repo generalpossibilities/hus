@@ -138,6 +138,28 @@ This replaced the Halo2/KZG proof on 3 Dec 2026. That proof's verifier used
 a local test setup with a public seed, so anyone could forge a proof against
 it. Registries deployed with it (state version 1) are test registries only.
 
+### 4.4 Committee Signatures
+
+Every enrolment, revocation and committee rotation needs t-of-n committee
+signatures, and each is **hybrid** (`avm/contracts/hybrid-sig`): Ed25519
+and SLH-DSA-SHA2-128s (FIPS 205) over the same message, both required. A
+forger has to break both, so the registry stays safe from a quantum
+computer that breaks Ed25519, and from a flaw in the young SLH-DSA code
+while Ed25519 holds.
+
+- SLH-DSA rests only on SHA-256, the most conservative of the NIST
+  post-quantum signatures. ML-DSA (lattices) was measured too and costs
+  more FUEL on AVM (42M against 31M per verification); after the lattice
+  results of late 2026 we also prefer not to stake signatures on structured
+  lattices.
+- Cost: about 31M FUEL per SLH-DSA verification, so a 2-of-3 action costs
+  about 60M FUEL instead of 2M. Signatures are 7,920 bytes; keys 64.
+- The registry, the record store and the node registry's slashing evidence
+  all check both halves. Agent consent, scanner tags and the operators'
+  link handshakes are still Ed25519 alone; those signatures are checked
+  when they're made, not years later, so a future quantum computer doesn't
+  help forge them retroactively.
+
 Open: Plonky3 0.9 is a release candidate and its hiding mode is recent;
 neither is audited. The AIR's soundness tests (cheating provers whose
 permutation rows are genuine but whose links are not) are in the crate.

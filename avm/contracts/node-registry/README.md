@@ -22,7 +22,7 @@ open to any wallet. The stand test checks both.
 
 | Method | Caller | Body / value | Effect |
 |---|---|---|---|
-| `node.join` | internal | signing key ‖ transport key; stake | a new active node (one per account; keys unique) |
+| `node.join` | internal | hybrid signing key (64: Ed25519 ‖ SLH-DSA) ‖ transport key; stake | a new active node (one per account; neither signing half nor zero nor another node's) |
 | `node.top_up` | internal | value | more stake |
 | `node.leave` | internal | none | unbonding until `epoch + unbonding_epochs` |
 | `node.withdraw` | internal | receiving method id (u64) | pays rewards, and the stake once unbonded, by internal message |
@@ -30,7 +30,7 @@ open to any wallet. The stand test checks both.
 | `node.reveal` | internal | the 32-byte value | in the reveal window; must open the commitment |
 | `node.pay_fee` | internal | value | into the epoch's fee pool (apps' registry fees) |
 | `node.advance` | anyone | none | after the epoch: see below |
-| `node.slash` | anyone | node ‖ registry ‖ slot ‖ two signed enrolments | two different enrolments for one HUS registry slot, both signed by the node: stake half to the pool, half burned; out of the committee at once |
+| `node.slash` | anyone | node ‖ registry ‖ slot ‖ two enrolments with hybrid signatures (both halves checked) | two different enrolments for one HUS registry slot, both signed by the node: stake half to the pool, half burned; out of the committee at once |
 
 **What `advance` does:**
 1. The new seed is SHA-256 of the old seed, `block_rand` and every reveal.
@@ -81,6 +81,12 @@ biased, and AVM can verify a pairing within the FUEL cap.
   committee, and a later top-up is refused.
 
 The WASM is 58,187 bytes, and the state with 5 nodes is 1,510 bytes.
+
+**Hybrid signing keys (2026-12-04, SDK 0.6.8 stand):** state version 2
+stores a 64-byte signing key per node (Ed25519 ‖ SLH-DSA-SHA2-128s, the
+key the HUS registries list), and slashing evidence carries 7,920-byte
+hybrid signatures. 36 of 36 checks pass; the WASM is 78,166 bytes and the
+state with 5 nodes 1,670 bytes.
 
 ```bash
 python3 scripts/stand.py --sdk ~/.local/share/avm-sdk/current --out run1    # SDK 0.6.6

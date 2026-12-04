@@ -5,7 +5,7 @@
 //!     cargo run --example fixtures -- init <block time>           # init data, hex
 //!     cargo run --example fixtures -- bodies <dapp:account>       # JSON
 
-use ed25519_dalek::{Signer, SigningKey};
+use hus_hybrid_sig::Signer as SigningKey;
 use njd_node_registry_core::*;
 use sha2::Digest;
 
@@ -26,7 +26,7 @@ pub fn params() -> Params {
 }
 
 fn key(i: u8) -> SigningKey {
-    SigningKey::from_bytes(&[0x40 + i; 32])
+    SigningKey::from_secret(&[0x40 + i; 32])
 }
 
 fn hex(b: &[u8]) -> String {
@@ -58,7 +58,7 @@ fn main() {
             me[32..].copy_from_slice(&unhex(account));
             let joins: Vec<String> = (0..NODES)
                 .map(|i| {
-                    let mut b = key(i).verifying_key().to_bytes().to_vec();
+                    let mut b = key(i).public().to_vec();
                     b.extend([0x50 + i; 32]);
                     hex(&b)
                 })
@@ -77,7 +77,7 @@ fn main() {
             for (id, rec) in [([1u8; 32], [2u8; 32]), ([4u8; 32], [3u8; 32])] {
                 slash.extend_from_slice(&id);
                 slash.extend_from_slice(&rec);
-                slash.extend_from_slice(&key(1).sign(&enroll_message(&registry, 5, &id, &rec)).to_bytes());
+                slash.extend(key(1).sign(&enroll_message(&registry, 5, &id, &rec)));
             }
             let mut forged = slash.clone();
             forged[0] = 2; // the same evidence blamed on node 2
@@ -89,7 +89,7 @@ fn main() {
                 "slash_wrong_node": hex(&forged),
                 "header_len": HEADER_LEN,
                 "node_len": NODE_LEN,
-                "signing_keys": (0..NODES).map(|i| hex(key(i).verifying_key().as_bytes())).collect::<Vec<_>>(),
+                "signing_keys": (0..NODES).map(|i| hex(&key(i).public())).collect::<Vec<_>>(),
             });
             print!("{out}");
         }
