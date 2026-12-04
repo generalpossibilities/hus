@@ -194,56 +194,76 @@ join order.
 | epoch 2: a fourth node joins, the key2 operator leaves | committee `[key0, key1, key3]` |
 | jobs with the epoch-1 committee | refused on all three: *isn't the node registry's committee for epoch 2* |
 
-## On Shellnet, the public AVM test network (2026-12-02)
+## On Shellnet, the public AVM test network (since 2026-12-04: no key holders)
 
 `chain.json` may name Shellnet:
-`{"shellnet": {"node", "reader", "stand_bin", "profile", "owner_key", "acab"}, "registry"}`.
+`{"shellnet": {"node", "reader", "stand_bin", "profile"}, "registry", "node_registry", "wallet": {"address", "key", "acab"}}`.
 
 - **Reads** go to the Block Manager's `GET /v2/account`. The account
   payload is decoded to its data, the contract's state.
-- **Submissions** are `network-call` to the node, signed with the
-  registry's owner key, which plays the forwarder's part. Each one waits
-  until the finalized state shows it.
+- **Submissions** are `wallet.send` from the operator's own wallet (the
+  SDK's example wallet, its code already published on Shellnet), an
+  internal message to the registry. Each one waits until the finalized
+  state shows its own effect.
 
-`scripts/shellnet_setup.py` deploys the registry. It quotes the address,
-mints test SHELL from the Shellnet minter, publishes the code with a
-publisher key (it must differ from the deploy key) and waits until the
-account is active. `scripts/shellnet_run.sh` runs three operators on node1
-against it.
+`scripts/shellnet.py` deploys everything, and `scripts/shellnet_run.sh`
+runs the whole flow on node1 (`~/njd-shellnet-v2`):
+
+1. `nodes`: the node registry (committee 3, threshold 2, 30-second
+   epochs, stakes in SHELL, ECC id 2, minimum 1,000); a wallet per
+   operator, with its own key, joins with the operator's 64-byte hybrid key
+   and a 1,000 SHELL stake; then wallet 0 sends `node.advance` (anyone may).
+2. `committee-from`, then `registry`: the HUS registry (scope 77) with
+   that committee at 2 of 3, and one `op-<k>.json` per operator naming its
+   wallet.
+3. The DKG, records sealed and vouched, enrolments, and a user's wallet
+   signing up with a STARK proof (`njd-node signup`).
+
+Both registries write an all-zero owner key, so the network refuses every
+external call to them. The deploy key (`chain/deployer.json`) only signs
+the deployments and the test-SHELL minter calls, and the publisher key only
+publishes code; neither has any power over a contract. Network key files
+(deploy, publisher, wallets) are Ed25519 alone; operators' signing keys
+are hybrid.
+
+**Deployed 2026-12-04:**
+- node registry `bc83a3b4…2c6c`;
+- HUS registry `9c1fb6d6…ecc3` (state version 2, code hash `4729c402…`).
 
 | Step | Result |
 |---|---|
-| registry `bbe744b0…7824e` | active, code hash `6bffe88a…`, 2,296 bytes (an empty registry), 10¹² test SHELL |
-| read back by the node through the Block Manager | 0 enrolled |
-| DKG | public key `6be1cb7a…` |
-| stored | `new: signed`, submitted, registry count read back from Shellnet: 1 |
+| node registry deployed | owner slot zero; an external call refused (`AccountKeyNotAllowed`) |
+| three operators join from their own wallets; wallet 0 advances | epoch 1, committee of 3, threshold 2 |
+| HUS registry with that committee | version 2, owner slot zero, external call refused, 10¹² test SHELL |
+| DKG | 1.4 s, 10 MB per operator |
+| a record without evidence | refused on all three: *no agent signature* |
+| a record vouched by an agent not on the list | refused on all three |
+| stored, vouched | `new: signed`; the hybrid signatures (Ed25519 + SLH-DSA, verified on chain over the SHA-256 precompile) accepted; operator 0 submitted from its wallet, the others saw it land; count 1 |
 | returning | `refused: already registered` |
-| stranger | `new: signed`, submitted, count: 2 |
-| the Block Manager afterwards | active, 2,485 bytes, about 372,000 SHELL spent in all |
+| stranger | `new: signed`, count 2; every store holds both records |
+| the user's wallet signs up for "stored" | proof 0.12 s, body 60 KB; the STARK verified on chain; one sign-up entry |
+| the same person again (same nullifier) | refused by the registry (`not applied`; still one entry) |
+| a person never enrolled | no proof possible (`NotEnrolled`) |
+| "stranger" signs up | accepted, a different nullifier |
 
-Keys (on node1, in `~/njd-shellnet-demo`, mode 0600):
-- `owner.json`: the registry's owner, which signs submissions;
-- `publisher.json`;
-- `nr-owner.json`: the node registry's owner, which signs `advance`;
-- `wallet-*.json`: the operators' wallets;
-- the three operators' signing keys.
+A hand-over (`scripts/shellnet_handover_run.sh`):
 
-**The node registry on Shellnet** (`scripts/shellnet_nodes.py`,
-`shellnet_nodes_run.sh`):
+| Step | Result |
+|---|---|
+| key3 joins through a new wallet, key2's wallet leaves, wallet 0 advances | epoch 2: `[key0, key1, key3]` |
+| jobs with the epoch-1 committee | refused on all three: *isn't the node registry's committee for epoch 2* |
+| `handover` (four parties) | key and kept shares handed over; the rotation, hybrid-signed, submitted by operator 0 from its wallet (`rotated: ok`) |
+| key2 (left) | old key share deleted, no kept shares |
+| a newcomer, epoch-2 committee | `new: signed`, `node_epoch: 2`, 2 kept shares used; count 3 |
+| person 80 returns | `refused: already registered`, matched through the kept shares (3, two of them handed over) |
 
-- Deployed at `d949857b…f2e9`: committee of 3, threshold 2, 30-second
-  epochs, stakes in SHELL (ECC id 2), minimum 1,000.
-- Each operator joined through its own wallet: the SDK's example wallet,
-  over its code already published on Shellnet, with a wallet key separate
-  from the operator's signing key. The wallet sent `node.join` with the
-  signing key and a 1,000 SHELL stake.
-- `node.advance` drew epoch 1: all three, matching `committee.json` and
-  the HUS registry's committee.
-- Jobs then ran with `node_epoch: 1`: "other" `new: signed` (registry count
-  3 on Shellnet), and flagged "lenses" `refused` on the full path.
-
-The Block Manager shows a draw once its block is final, a few seconds
-after `advance`; the script waits for it.
+**The earlier deployment** (2026-12-02: HUS registry `bbe744b0…`, node
+registry `d949857b…`, both state version 1 with owner keys, Ed25519-only
+committees and a sign-up proof from a test setup) is abandoned. Its
+forwarder service was retired on node1 on 2026-12-04 (stopped, disabled,
+unit file kept in `~/njd-hus-forwarder`). The sections below about the
+forwarder, admission and the hand-over on Shellnet describe that
+deployment.
 
 ## The forwarder (2026-12-02; removed 2026-12-03, see "No one holds a key")
 
@@ -285,7 +305,7 @@ registry count 7).
 **moved** there, not copied, so the forwarder is its only holder; the demo
 operators' `chain.json` names the forwarder.
 
-On Shellnet (`scripts/shellnet_forwarder_run.sh`):
+On Shellnet (`scripts/shellnet_forwarder_run.sh`, since removed):
 
 | Step | Result |
 |---|---|
@@ -390,8 +410,8 @@ This fixes the critical gap found in the internal review: before it,
 anyone who could build a well-formed record could enrol made-up people
 without limit.
 
-On Shellnet (`scripts/shellnet_admission_run.sh`, the policy listing one
-agent):
+On Shellnet's earlier deployment (2026-12-02, the policy listing one
+agent; now part of `scripts/shellnet_run.sh`):
 
 | Record | Outcome on all three operators |
 |---|---|
@@ -404,9 +424,9 @@ agent):
 The full stand demo (`scripts/enrol_run.sh`, every record vouched) gave the
 same outcomes as before.
 
-## A hand-over on Shellnet (2026-12-02)
+## A hand-over on Shellnet's earlier deployment (2026-12-02)
 
-`scripts/shellnet_handover_run.sh`, with the forwarder service running:
+With the forwarder service running (for today's run see "On Shellnet"):
 
 | Step | Result |
 |---|---|
@@ -740,9 +760,9 @@ On node1's stand:
   wallet is accepted. Every enrolment and removal was then submitted from
   the wallet, with all outcomes unchanged.
 
-**Shellnet still runs the earlier deployment,** whose registries have owner
-keys and whose forwarder service holds one. Moving it means new
-deployments and retiring that service.
+**Shellnet moved on 2026-12-04:** new ownerless registries, operators
+submitting from their own wallets, the forwarder service retired (see "On
+Shellnet" above).
 
 ## Secrets sealed at rest, wiped in memory (2026-12-03)
 

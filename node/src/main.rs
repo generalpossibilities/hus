@@ -22,6 +22,7 @@
 //! njd-node reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]
 //! njd-node enroll    <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers]
 //!                    --admission=<policy.json> [--epoch=<epoch dir>] [--full] [--groups=N] [--audit=N]
+//! njd-node signup    <chain.json> <demo person> <signal hex>        → a demo person's sign-up (STARK proof) from chain.json's wallet
 //! ```
 //!
 //! `enroll` is the committee's job for one new record, named by its
@@ -244,6 +245,18 @@ fn share_from(me: usize, b: &[u8]) -> Res<SharedSecret> {
     parts[me] = read(0);
     parts[(me + 1) % 3] = read(1);
     Ok(SharedSecret { s: ArithShares { parts } })
+}
+
+/// A demo person's identity secret, as their phone would keep it (from a
+/// label here, never for real use).
+fn demo_secret(label: &str) -> hus_sdk::membership::Digest {
+    hus_sdk::membership::secret_from_seed(&Sha256::digest(label).into())
+}
+
+/// The identity commitment the registry enrols for a demo person: a
+/// Poseidon2 digest, canonical as the registry requires.
+fn demo_identity(label: &str) -> [u8; 32] {
+    hus_sdk::membership::commitment(&demo_secret(label))
 }
 
 fn layout(fingers: Option<&String>) -> Res<Layout> {
@@ -655,9 +668,7 @@ fn run(args: &[String]) -> Res<Value> {
             ];
             let mut sizes = 0;
             for (name, eyes, id, visit, reasons) in people {
-                // The identity commitment, a canonical nonzero field element.
-                let mut identity: [u8; 32] = Sha256::digest(format!("demo identity {name}")).into();
-                identity[31] = 0;
+                let identity = demo_identity(&format!("demo identity {name}"));
                 let rec = Record::seal(&pk, &cipher, &demo_template(&lay, eyes, id, visit), &mut rand::rngs::OsRng);
                 // identity ‖ capture report ‖ record: the commitment covers all.
                 let mut bytes = identity.to_vec();
@@ -712,8 +723,7 @@ fn run(args: &[String]) -> Res<Value> {
                     .collect();
                 let fingers: Vec<Option<FingerImage>> = finger_px.iter().map(|p| Some(FingerImage::new(IMP_W, IMP_H, p).unwrap())).collect();
                 let input = StationInput { session_nonce: nonce, frame_ms, eyes: [&imgs[0], &imgs[1]], fingers: &fingers, agent_flag: false };
-                let mut identity: [u8; 32] = Sha256::digest(format!("station identity {name}")).into();
-                identity[31] = 0;
+                let identity = demo_identity(&format!("station identity {name}"));
                 let sealed = seal_enrolment(&input, &lay, &identity, &registry, &pk, &cipher, &mut rand::rngs::OsRng)
                     .map_err(|e| format!("{name}: {e:?}"))?;
                 fs::write(out.join(format!("{name}.store")), &sealed.record).map_err(die)?;
@@ -1165,6 +1175,32 @@ fn run(args: &[String]) -> Res<Value> {
                 st.put_evidence(&c, &read_json(&ev)?)?;
             }
             Ok(json!({"commitment": hex::encode(c)}))
+        }
+        Some("signup") => {
+            // A demo person signs up to the app: the phone's STARK proof of
+            // membership, sent from chain.json's wallet (on the network, the
+            // account's own wallet would send it).
+            let usage = "signup <chain.json> <demo person, e.g. 'demo identity stored'> <signal hex (32 bytes)>";
+            let ch = chain::Chain::open(args.get(1).ok_or(usage)?)?;
+            let secret = demo_secret(args.get(2).ok_or(usage)?);
+            let signal: [u8; 32] = hex::decode(args.get(3).ok_or(usage)?).ok().and_then(|b| b.try_into().ok()).ok_or(usage)?;
+            let raw = ch.raw_state(&ch.registry)?;
+            let leaves = hus_registry_core::leaves(&raw).map_err(|e| format!("registry leaves: {e:?}"))?;
+            let scope = hus_registry_core::scope(&raw).map_err(|e| format!("registry scope: {e:?}"))?;
+            let t = Instant::now();
+            let body = hus_sdk::membership::signup_body(&secret, &leaves, &scope, &signal, &mut rand::rngs::OsRng)
+                .map_err(|e| format!("sign-up: {e:?}"))?;
+            let prove = t.elapsed().as_secs_f64();
+            let nullifier = hex::encode(&body[64..96]);
+            let used_before = hus_registry_core::signups(&raw).map(|s| s.iter().any(|x| hex::encode(x.0) == nullifier)).unwrap_or(false);
+            // Submitted even when the nullifier is used, so the registry's own
+            // refusal shows (status "not applied").
+            let mut r = ch.call(&ch.registry, "registry.signup", &body, now_secs() as u64)?;
+            r["nullifier"] = json!(nullifier);
+            r["nullifier_used_before"] = json!(used_before);
+            r["prove_seconds"] = json!(prove);
+            r["body_bytes"] = json!(body.len());
+            Ok(r)
         }
         Some("audit") => {
             let [dir, ch] = [1, 2].map(|i| args.get(i).cloned().unwrap_or_default());
@@ -1634,7 +1670,7 @@ fn run(args: &[String]) -> Res<Value> {
             }
             Ok(result)
         }
-        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | vouch | consent | committee-from | handover | handover-finish | chain-serve | serve | fetch-revocations | gc | put | audit | revoke | reshuffle | enroll (see the source header)".into()),
+        _ => Err("usage: njd-node keygen | dkg | seal-demo | match | seal-store | seal-station | vouch | consent | committee-from | handover | handover-finish | chain-serve | serve | fetch-revocations | gc | put | audit | revoke | reshuffle | enroll | signup (see the source header)".into()),
     }
 }
 

@@ -233,6 +233,9 @@ pub enum Intent {
     Revoke { index: u32, record: [u8; 32] },
     /// Exactly this committee and threshold, with the nonce moved past `nonce`.
     Rotate { nonce: u64, t: u8, keys: Vec<[u8; hus_hybrid_sig::KEY]> },
+    /// This nullifier signed up, bound to this signal; never landed if the
+    /// nullifier had already signed up before (the registry refuses it).
+    Signup { nullifier: [u8; 32], signal: [u8; 32], used_before: bool },
 }
 
 impl Intent {
@@ -256,6 +259,12 @@ impl Intent {
                     .collect::<Res<Vec<[u8; K]>>>()?;
                 Ok(Intent::Rotate { nonce: view.nonce, t, keys })
             }
+            // root ‖ scope ‖ nullifier ‖ signal ‖ proof
+            "registry.signup" => {
+                let nullifier = a32(body, 64)?;
+                let used = hus_registry_core::signups(before).map_err(|e| format!("registry sign-ups: {e:?}"))?;
+                Ok(Intent::Signup { nullifier, signal: a32(body, 96)?, used_before: used.iter().any(|s| s.0 == nullifier) })
+            }
             m => Err(format!("no intent for {m}").into()),
         }
     }
@@ -270,6 +279,9 @@ impl Intent {
             }
             Intent::Rotate { nonce, t, keys } => {
                 view.nonce > *nonce && hus_registry_core::committee_of(raw).ok() == Some((*t as usize, keys.clone()))
+            }
+            Intent::Signup { nullifier, signal, used_before } => {
+                !used_before && hus_registry_core::signups(raw).map(|s| s.contains(&(*nullifier, *signal))).unwrap_or(false)
             }
         }
     }
@@ -650,5 +662,39 @@ mod tests {
         assert!(rot.landed(&rotated));
         let wrong = Intent::Rotate { nonce, t: 2, keys: vec![new_keys[1], new_keys[0], new_keys[2]] };
         assert!(!wrong.landed(&rotated), "another order is another committee");
+
+        // Sign-up: landed only when this nullifier shows with this signal.
+        // (The proof is the registry tests' business; here any proof passes.)
+        struct AnyProof;
+        impl reg::Env for AnyProof {
+            fn ed25519_verify(&self, _: &[u8; 32], _: &[u8; 64], _: &[u8]) -> bool {
+                false
+            }
+            fn verify_membership(&self, _: &[u8; 128], _: &[u8]) -> bool {
+                true
+            }
+        }
+        let signup = |nullifier: u8, signal: u8| {
+            let mut body = reg::root(&rotated).unwrap().to_vec();
+            body.extend_from_slice(&reg::scope(&rotated).unwrap());
+            let mut n = [0u8; 32];
+            n[0] = nullifier;
+            body.extend_from_slice(&n);
+            body.extend_from_slice(&[signal; 32]);
+            body.push(1);
+            body
+        };
+        let mine = signup(7, 9);
+        let su = Intent::of("registry.signup", &mine, &rotated).unwrap();
+        assert!(!su.landed(&rotated));
+        let other = reg::signup(&rotated, &signup(8, 9), &AnyProof).unwrap().apply(&rotated);
+        assert!(!su.landed(&other), "another person's sign-up is not this one");
+        let done = reg::signup(&rotated, &mine, &AnyProof).unwrap().apply(&rotated);
+        assert!(su.landed(&done));
+        // The same sign-up again: the registry refuses it, and the earlier
+        // entry must not count as this one landing.
+        let again = Intent::of("registry.signup", &mine, &done).unwrap();
+        assert!(reg::signup(&done, &mine, &AnyProof).is_err());
+        assert!(!again.landed(&done), "an earlier sign-up is not this one");
     }
 }
