@@ -15,6 +15,7 @@ avm-contract-sdk = { path = "../../crates/avm-contract-sdk" }
 ml-dsa = { version = "0.1.2", default-features = false }
 slh-dsa = { version = "0.2.0", default-features = false }
 sha2 = { version = "0.10", default-features = false }
+hus-hybrid-sig = { path = "../../hybrid-sig" }
 
 [profile.release]
 opt-level = "z"

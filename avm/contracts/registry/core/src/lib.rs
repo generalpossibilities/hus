@@ -96,9 +96,13 @@ pub enum Error {
 /// What the registry needs from its host.
 pub trait Env {
     fn ed25519_verify(&self, key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool;
-    /// The SLH-DSA half of a committee signature.
+    /// The SLH-DSA half of a committee signature, hashing with `sha256`.
     fn pq_verify(&self, key: &[u8; 32], sig: &[u8], msg: &[u8]) -> bool {
-        hus_hybrid_sig::verify_pq(key, sig, msg)
+        hus_hybrid_sig::verify_pq_with(key, sig, msg, |d| self.sha256(d))
+    }
+    /// SHA-256 (the contract: the runtime's precompile).
+    fn sha256(&self, data: &[u8]) -> [u8; 32] {
+        hus_hybrid_sig::sha256(data)
     }
     /// Verify the membership proof for `public` = root ‖ scope ‖ nullifier ‖
     /// signal (4 × 32 bytes; root and nullifier are digests, scope and

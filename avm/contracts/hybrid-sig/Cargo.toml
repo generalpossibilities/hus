@@ -11,12 +11,14 @@ publish = false
 [features]
 default = []
 # Key derivation and signing (nodes, fixtures, tests); contracts only verify.
-sign = ["dep:ed25519-dalek", "dep:sha2"]
+sign = ["dep:ed25519-dalek", "dep:slh-dsa"]
 
 [dependencies]
-slh-dsa = { version = "0.2.0", default-features = false }
+# Software SHA-256 for native callers; contracts pass the runtime's precompile.
+sha2 = { version = "0.10", default-features = false }
+slh-dsa = { version = "0.2.0", default-features = false, optional = true }
 ed25519-dalek = { version = "2", default-features = false, optional = true }
-sha2 = { version = "0.10", default-features = false, optional = true }
 
 [dev-dependencies]
 ed25519-dalek = { version = "2", default-features = false }
+slh-dsa = { version = "0.2.0", default-features = false }

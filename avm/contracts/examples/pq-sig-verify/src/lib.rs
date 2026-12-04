@@ -14,6 +14,8 @@
 //! | 3 | SLH-DSA-SHA2-128s |
 //! | 4 | SLH-DSA-SHAKE-128s |
 //! | 5 | SLH-DSA-SHA2-128f |
+//! | 6 | SLH-DSA-SHA2-128s (entry 3), `hus-hybrid-sig`'s verifier over the SHA-256 precompile |
+//! | 7 | the same verifier over SHA-256 in WASM |
 //!
 //! `pq.sha256(n u32)` and `pq.sha256_wasm(n u32)` hash 64 bytes n times,
 //! chained, with the runtime's precompile and in plain WASM: what an
@@ -73,7 +75,7 @@ fn slh_dsa<P: slh_dsa::ParameterSet>(pk: &[u8], sig: &[u8]) -> bool {
 /// `Err` carries the status code saying where it failed.
 fn verify(scheme: u8, offset: usize, mask: u8) -> Result<bool, u32> {
     use generated::errors as g;
-    let (pk, sig) = entry(scheme).ok_or(g::NO_SUCH_ENTRY)?;
+    let (pk, sig) = entry(if scheme >= 6 { 3 } else { scheme }).ok_or(g::NO_SUCH_ENTRY)?;
     let mut sig = sig.to_vec();
     if let Some(b) = sig.get_mut(offset) {
         *b ^= mask;
@@ -88,6 +90,14 @@ fn verify(scheme: u8, offset: usize, mask: u8) -> Result<bool, u32> {
         3 => slh_dsa::<slh_dsa::Sha2_128s>(pk, &sig),
         4 => slh_dsa::<slh_dsa::Shake128s>(pk, &sig),
         5 => slh_dsa::<slh_dsa::Sha2_128f>(pk, &sig),
+        6 | 7 => {
+            let Ok(k) = <&[u8; 32]>::try_from(pk) else { return Err(g::BAD_LENGTH) };
+            if scheme == 6 {
+                hus_hybrid_sig::verify_pq_with(k, &sig, &MESSAGE, crypto::sha256)
+            } else {
+                hus_hybrid_sig::verify_pq_with(k, &sig, &MESSAGE, |d| Sha256::digest(d).into())
+            }
+        }
         _ => return Err(g::NO_SUCH_ENTRY),
     })
 }

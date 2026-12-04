@@ -85,8 +85,8 @@ The WASM is 58,187 bytes, and the state with 5 nodes is 1,510 bytes.
 **Hybrid signing keys (2026-12-04, SDK 0.6.8 stand):** state version 2
 stores a 64-byte signing key per node (Ed25519 ‖ SLH-DSA-SHA2-128s, the
 key the HUS registries list), and slashing evidence carries 7,920-byte
-hybrid signatures. 36 of 36 checks pass; the WASM is 78,166 bytes and the
-state with 5 nodes 1,670 bytes.
+hybrid signatures, verified over the SHA-256 precompile. 36 of 36 checks
+pass; the WASM is 62,217 bytes and the state with 5 nodes 1,670 bytes.
 
 ```bash
 python3 scripts/stand.py --sdk ~/.local/share/avm-sdk/current --out run1    # SDK 0.6.6

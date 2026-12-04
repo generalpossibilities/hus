@@ -13,7 +13,9 @@ stand's CLI takes call arguments inline.
 - `pq.verify(scheme u8 ‖ offset u32 ‖ mask u8)`: verifies the embedded
   signature of `scheme` with byte `offset` XORed with `mask` (mask 0: the
   signature as made). Schemes: 0 Ed25519 (precompile), 1 ML-DSA-44,
-  2 ML-DSA-65, 3 SLH-DSA-SHA2-128s, 4 SLH-DSA-SHAKE-128s, 5 SLH-DSA-SHA2-128f.
+  2 ML-DSA-65, 3 SLH-DSA-SHA2-128s, 4 SLH-DSA-SHAKE-128s, 5 SLH-DSA-SHA2-128f;
+  6 and 7 verify entry 3 with `hus-hybrid-sig`'s own verifier, over the
+  SHA-256 precompile (6) or SHA-256 in WASM (7).
 - `pq.sha256(n u32)` and `pq.sha256_wasm(n u32)`: n chained SHA-256 calls,
   through the runtime's precompile or the `sha2` crate.
 - `pq.noop(bytes)`: prices a large message on its own.
@@ -28,6 +30,8 @@ stand's CLI takes call arguments inline.
 | SLH-DSA-SHA2-128s | 31–32M | 1.1 ms |
 | SLH-DSA-SHAKE-128s | 384–385M | 2.1 ms |
 | SLH-DSA-SHA2-128f | 88–89M | 3.35 ms |
+| SLH-DSA-SHA2-128s, `hus-hybrid-sig` over the SHA-256 precompile (6) | **8–9M** | |
+| SLH-DSA-SHA2-128s, `hus-hybrid-sig` over SHA-256 in WASM (7) | 86–87M | |
 
 - every valid signature verifies; with one byte changed (first, middle,
   last) each fails with `invalid_signature` (2001);
@@ -42,4 +46,5 @@ neither is the cost of the verification.
 ```bash
 (cd gen && cargo run --release)          # fixtures and native timings
 python3 scripts/stand.py --sdk ~/.local/share/avm-sdk/current --out run1
+python3 scripts/stand.py --sdk ~/.local/share/avm-sdk/current --out run2 --schemes 3 6 7
 ```

@@ -7,7 +7,7 @@ hasn't signed up here before?" without ever holding biometric data.
   SDK, tested natively with real hybrid signatures (`cargo test --release`).
 - **`contract/`** (`hus-registry`): the AVM contract. Committee signatures
   are hybrid (`../hybrid-sig`): Ed25519 through the runtime's precompile and
-  SLH-DSA-SHA2-128s in WASM, both required; membership proofs through the zero-knowledge STARK
+  SLH-DSA-SHA2-128s hashing through the SHA-256 precompile, both required; membership proofs through the zero-knowledge STARK
   verifier (`../membership`, no trusted setup), state written as patches when
   the runtime asks.
 - **`scripts/stand.py`**: end-to-end test and FUEL per operation on a local stand.
@@ -95,7 +95,7 @@ splitting a registry across accounts comes later.
 
 ## Status
 
-- `scripts/stand.py` (2026-12-04, SDK 0.6.8 stand, node1) sends every call
+- `scripts/stand.py` (2026-12-04, SDK 0.6.8 stand, node1, precompile verifier) sends every call
   from an operator's wallet and checks its status and its effect on the
   registry's state. All 20 checks and 5 measurements pass:
   - the owner slot is zero, and an external call is refused even from the
@@ -111,20 +111,19 @@ splitting a registry across accounts comes later.
 
   FUEL forwarded by the wallet:
 
-  | | Halo2 + BN254 Poseidon, Ed25519 (version 1) | STARK + Poseidon2, Ed25519 (3 Dec) | STARK + Poseidon2, hybrid (version 2) |
-  |---|---|---|---|
-  | enroll | 27–28M | 4–5M | **63–65M** |
-  | signup | 265–266M | 67–68M | **67–68M** |
-  | revoke | 53–54M | 4–5M | **63–64M** |
-  | rotate | under 1M | under 1M | **57–58M** |
-  | contract WASM | about 290 KB | 216 KB | 235 KB |
+  | | Halo2 + BN254 Poseidon, Ed25519 (version 1) | STARK + Poseidon2, Ed25519 (3 Dec) | hybrid, SLH-DSA in WASM | **hybrid, SLH-DSA over the precompile (version 2)** |
+  |---|---|---|---|---|
+  | enroll | 27–28M | 4–5M | 63–65M | **20–22M** |
+  | signup | 265–266M | 67–68M | 67–68M | **67–68M** |
+  | revoke | 53–54M | 4–5M | 63–64M | **20–21M** |
+  | rotate | under 1M | under 1M | 57–58M | **16–17M** |
+  | contract WASM | about 290 KB | 216 KB | 235 KB | 220 KB |
 
   The sign-up's 59 KB proof travels in the wallet's internal message. Every
-  committee action now verifies two SLH-DSA signatures at about 31M FUEL
-  each; at the stand's 1M FUEL per SHELL that's about 64 SHELL an action,
-  against 2 with Ed25519 alone. An SLH-DSA verifier built on the runtime's
-  SHA-256 precompile (about 14× cheaper than SHA-256 in WASM) should bring
-  this down; it isn't written yet.
+  committee action verifies two SLH-DSA signatures at about 8–9M FUEL each
+  (`../hybrid-sig`'s verifier over the SHA-256 precompile; RustCrypto's in
+  WASM took 31M). At the stand's 1M FUEL per SHELL that's about 21 SHELL an
+  enrolment, against 5 before the hybrid.
 - Who runs the committee is not decided yet (it needs at least 3 independent
   operators).
 

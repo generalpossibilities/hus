@@ -18,6 +18,10 @@ impl core::Env for Host {
         crypto::ed25519_verify(key, sig, msg)
     }
 
+    fn sha256(&self, data: &[u8]) -> [u8; 32] {
+        crypto::sha256(data)
+    }
+
     fn verify_membership(&self, public: &[u8; 128], proof: &[u8]) -> bool {
         core::verify_proof(public, proof)
     }

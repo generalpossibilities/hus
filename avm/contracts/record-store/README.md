@@ -15,7 +15,8 @@ up to `capacity` fixed-size records.
 - **`core/`** (`hus-record-store-core`): the state machine, independent of the
   AVM SDK, tested natively with real hybrid signatures (`cargo test --release`).
 - **`contract/`** (`hus-record-store`): the AVM contract, using the runtime's
-  SHA-256 and Ed25519 precompiles and SLH-DSA in WASM, and writing state as
+  SHA-256 and Ed25519 precompiles (SLH-DSA hashes through the SHA-256 one),
+  and writing state as
   patches when the runtime asks. Committee keys and signatures are hybrid
   Ed25519 + SLH-DSA-SHA2-128s (`../hybrid-sig`), both halves required, as in
   the registry. State version 2 (1 was Ed25519 alone).
@@ -71,8 +72,9 @@ bytes and a shard holds about 87, computed, not measured). All checks pass on bo
 - exactly the revoked slots are flagged, and the records are intact.
 
 With hybrid committee signatures (2026-12-04, SDK 0.6.8 stand, 41 records):
-all 9 checks pass; an append still costs under 1M FUEL, a revoke 57–58M and
-a rotation 62–63M (two SLH-DSA verifications); the WASM is 61,744 bytes. The
+all 9 checks pass; an append still costs under 1M FUEL, a revoke or a
+rotation 16–17M (two SLH-DSA verifications over the SHA-256 precompile;
+57–63M with RustCrypto's verifier in WASM); the WASM is 45,530 bytes. The
 table below is from before, with Ed25519 alone.
 
 | | SDK 0.6.5 | SDK 0.6.6 |

@@ -152,8 +152,13 @@ while Ed25519 holds.
   more FUEL on AVM (42M against 31M per verification); after the lattice
   results of late 2026 we also prefer not to stake signatures on structured
   lattices.
-- Cost: about 31M FUEL per SLH-DSA verification, so a 2-of-3 action costs
-  about 60M FUEL instead of 2M. Signatures are 7,920 bytes; keys 64.
+- Cost: about 8–9M FUEL per SLH-DSA verification, with HUS's own verifier
+  hashing through the runtime's SHA-256 precompile (RustCrypto's, in WASM,
+  took 31M), so a 2-of-3 enrolment costs 20–22M FUEL instead of 4–5M.
+  Signatures are 7,920 bytes; keys 64.
+- The verifier (`hybrid-sig/src/slh.rs`) is new code. Its tests check it
+  against RustCrypto's `slh-dsa` on valid and tampered signatures, and the
+  Ed25519 half still guards every signature while it matures.
 - The registry, the record store and the node registry's slashing evidence
   all check both halves. Agent consent, scanner tags and the operators'
   link handshakes are still Ed25519 alone; those signatures are checked

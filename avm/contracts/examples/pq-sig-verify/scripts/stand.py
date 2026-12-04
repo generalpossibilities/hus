@@ -13,6 +13,7 @@ p = argparse.ArgumentParser()
 p.add_argument('--sdk', required=True, type=Path)
 p.add_argument('--out', required=True, type=Path)
 p.add_argument('--quick', action='store_true', help='validity checks only, no FUEL brackets')
+p.add_argument('--schemes', type=int, nargs='*', help='only these schemes')
 a = p.parse_args()
 sdk = a.sdk.expanduser().resolve()
 project = Path(__file__).resolve().parents[1]
@@ -64,18 +65,24 @@ def bracket(method, payload, hi=1100):
         else:
             lo = mid
     return f'{hi - 1}-{hi}'
-names = ['Ed25519 (precompile)', 'ML-DSA-44', 'ML-DSA-65', 'SLH-DSA-SHA2-128s', 'SLH-DSA-SHAKE-128s', 'SLH-DSA-SHA2-128f']
-sig_len = [64, 2420, 3309, 7856, 7856, 17088]
+names = ['Ed25519 (precompile)', 'ML-DSA-44', 'ML-DSA-65', 'SLH-DSA-SHA2-128s', 'SLH-DSA-SHAKE-128s', 'SLH-DSA-SHA2-128f',
+         'SLH-DSA-SHA2-128s, hus verifier, SHA-256 precompile', 'SLH-DSA-SHA2-128s, hus verifier, SHA-256 in WASM']
+sig_len = [64, 2420, 3309, 7856, 7856, 17088, 7856, 7856]
 arg = lambda s, at, mask: bytes([s]) + at.to_bytes(4, 'little') + bytes([mask])
 for s, name in enumerate(names):
+    if a.schemes and s not in a.schemes:
+        continue
     code, ok = call('pq.verify', arg(s, 0, 0), 1100)
-    bad = [call('pq.verify', arg(s, at, 1), 1100) for at in (0, sig_len[s] // 2, sig_len[s] - 1)]
+    # The hus verifier: R, a FORS secret, a FORS path, the first and last
+    # hypertree layers, and the middle.
+    spots = (0, 16, 40, 2928, 3500, sig_len[s] // 2, sig_len[s] - 1) if s >= 6 else (0, sig_len[s] // 2, sig_len[s] - 1)
+    bad = [call('pq.verify', arg(s, at, 1), 1100) for at in spots]
     if a.quick:
         print(json.dumps({'scheme': name, 'valid': code == 0, 'status_code': ok.get('status_code'), 'charged': ok.get('receipt', {}).get('charged_shells')}), flush=True)
         continue
     print(json.dumps({'scheme': name, 'valid': code == 0, 'tampered_rejected': [c != 0 and o.get('status_code') == 2001 for c, o in bad],
                       'fuel_M': bracket('pq.verify', arg(s, 0, 0)) if code == 0 else None}), flush=True)
-if a.quick:
+if a.quick or a.schemes:
     raise SystemExit
 for n in (0, 1000, 4000):
     print(json.dumps({'sha256_calls': n, 'precompile_M': bracket('pq.sha256', n.to_bytes(4, 'little')),
