@@ -128,9 +128,8 @@ impl PoseidonConfig {
             state_vals = x;
         }
         if inputs.is_empty() {
-            let (v, x) = self.permute_r1cs(cs.clone(), &state_vars, &state_vals)?;
+            let (v, _) = self.permute_r1cs(cs.clone(), &state_vars, &state_vals)?;
             state_vars = v;
-            state_vals = x;
         }
         Ok(state_vars[CAPACITY])
     }
