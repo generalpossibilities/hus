@@ -1,5 +1,5 @@
 [workspace]
-members = ["sdk", "onchain", "gateway", "attest", "node"]
+members = ["sdk", "attest", "node"]
 # The AVM contracts build in their own workspaces; the node tests against their cores.
 exclude = ["avm"]
 resolver = "2"

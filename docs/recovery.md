@@ -97,7 +97,7 @@ HUS must never be able to make.
 
 | Where | Change |
 |---|---|
-| `circuits/src/membership.rs` | leaf `H(TAG_IDENTITY, s, issued_at)`; public input `opened_at`, with `issued_at ≤ opened_at` checked in the circuit |
+| `avm/contracts/membership` | leaf `H(TAG_IDENTITY, s, issued_at)`; public input `opened_at`, with `issued_at ≤ opened_at` checked in the STARK statement |
 | `avm/contracts/registry` | `replace(index, path, new leaf, issued_at)` signed by the committee, `issued_at` checked against the block time; enrolments sign `issued_at` too; sign-ups pass `opened_at` |
 | operators | recovery requests (match means replace, not refuse), the waiting period, cancellation by the current credential plus a matching fresh scan |
 | apps | count an account as active only with a recent membership proof; give one-time actions an opening time |

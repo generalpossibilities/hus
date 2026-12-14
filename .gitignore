@@ -22,7 +22,6 @@ plan.md
 target
 target/
 tvm-cli.conf.json
-docs/question.md
 # Wallet keys — NEVER commit
 hus-testnet/**/*.keys.json
 hus-testnet/*.keys.json

@@ -39,8 +39,6 @@ pub mod quality_gate;
 pub mod record;
 pub mod screening;
 pub mod station;
-#[cfg(feature = "wasm-capture")]
-pub mod wasm;
 
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 pub mod ffi;

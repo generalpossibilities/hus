@@ -50,27 +50,6 @@ base64 = { version = "0.22", optional = true, default-features = false, features
 # OS-native entropy
 getrandom = "0.2"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
-wasm-bindgen-futures = "0.4"
-js-sys = "0.3"
-web-sys = { version = "0.3", features = [
-    "MediaDevices", "MediaStream", "MediaStreamConstraints",
-    "MediaStreamTrack", "HtmlVideoElement",
-    "Document", "HtmlElement", "HtmlCanvasElement", "CanvasRenderingContext2d",
-    "ImageData", "Window", "Navigator",
-    "DeviceAcceleration", "DeviceMotionEvent", "DeviceOrientationEvent",
-    "KeyboardEvent", "TouchEvent", "Touch", "TouchList",
-    "AudioContext", "AudioBuffer", "AudioBufferSourceNode",
-    "AudioWorklet", "MediaRecorder", "MediaRecorderOptions", "BlobEvent",
-    "Blob",
-    "Performance",
-] }
-getrandom = { version = "0.2", default-features = false, features = ["js"] }
-
-[dev-dependencies]
-wasm-bindgen-test = "0.3"
-
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest = "1.5"
 
@@ -85,7 +64,6 @@ harness = false
 [features]
 default = ["std"]
 std = ["sha2/std", "serde", "serde_json", "ureq", "hex", "base64", "ark-std/std"]
-wasm-capture = []
 # Synthetic irises and fingerprints, for tests and demos only.
 synth = []
 ml = ["tract-onnx"]

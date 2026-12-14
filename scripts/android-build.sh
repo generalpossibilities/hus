@@ -1,62 +1,21 @@
 #!/usr/bin/env bash
+# Build libhus_sdk.so (with the model runtime) for Android on this machine,
+# the same way CI's "Android library" job does; CI uploads the result as the
+# libhus_sdk-android artifact, so a local build is optional.
+#
+#   scripts/android-build.sh        # → target/android-libs/<abi>/libhus_sdk.so
+#
+# Needs: rustup targets aarch64-linux-android armv7-linux-androideabi
+# x86_64-linux-android, `cargo install cargo-ndk --version 3.5.4 --locked`,
+# and ANDROID_NDK_HOME pointing at an Android NDK.
+#
+# The app loads it with dart:ffi / System.loadLibrary("hus_sdk"); the C API is
+# in sdk/src/ffi.rs.
 set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to an Android NDK}"
 
-# Build hus-sdk as .so for Android targets using cargo-ndk.
-#
-# Prerequisites:
-#   - Rust targets installed:
-#       rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-#   - cargo-ndk installed:
-#       cargo install cargo-ndk
-#   - Android NDK installed and ANDROID_NDK_HOME set:
-#       export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/<version>
-#
-# Usage:  ./scripts/android-build.sh [release|debug]
-
-PROFILE="${1:-release}"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-OUTPUT_DIR="$PROJECT_DIR/target/android"
-
-ANDROID_TARGETS=(
-  "aarch64-linux-android"       # arm64-v8a
-  "armv7-linux-androideabi"     # armeabi-v7a
-  "x86_64-linux-android"        # x86_64
-)
-
-if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-  echo "ERROR: ANDROID_NDK_HOME is not set"
-  exit 1
-fi
-
-echo "==> Building hus-sdk for Android (profile=$PROFILE)"
-cd "$PROJECT_DIR/sdk"
-
-for target in "${ANDROID_TARGETS[@]}"; do
-  echo "  -> $target"
-  cargo ndk \
-    --target "$target" \
-    --platform 21 \
-    build --lib --profile "$PROFILE" 2>&1 | tail -1
-done
-
-mkdir -p "$OUTPUT_DIR"
-
-# Map Rust target → Android ABI directory and platform lib name
-declare -A ABI_MAP=(
-  [aarch64-linux-android]=arm64-v8a
-  [armv7-linux-androideabi]=armeabi-v7a
-  [x86_64-linux-android]=x86_64
-)
-
-for target in "${ANDROID_TARGETS[@]}"; do
-  abi="${ABI_MAP[$target]}"
-  src="$PROJECT_DIR/sdk/target/$target/$PROFILE/libhus_sdk.so"
-  dst="$OUTPUT_DIR/$abi/libhus_sdk.so"
-  mkdir -p "$(dirname "$dst")"
-  cp "$src" "$dst"
-  echo "  => $dst"
-done
-
-echo "==> Done. Check $OUTPUT_DIR"
-ls -lh "$OUTPUT_DIR"/*/libhus_sdk.so
+CARGO_PROFILE_RELEASE_STRIP=true CARGO_PROFILE_RELEASE_LTO=thin \
+  cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a -t x86_64 -o target/android-libs \
+  build --release -p hus-sdk --features ml --lib
+find target/android-libs -name libhus_sdk.so -exec ls -l {} \;

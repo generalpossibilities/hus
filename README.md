@@ -28,56 +28,17 @@ Here is how it works (full protocol: [docs/enrollment.md](docs/enrollment.md)):
 
 ---
 
-## Overview
+## How apps use HUS
 
-HUS is a decentralized biometric middleware. It follows the **ISO/IEC 24745** standard for cancelable biometrics: irreversible, unlinkable, and renewable templates.
+Every verification goes through the **HUS app** (Android, later iOS). There is no HUS API, no HUS server and no HUS code inside other apps, so there is nothing an integrating app can change or fake.
 
-| Principle | Mechanism |
-|-----------|-----------|
-| **No identity ownership** | HUS is an algorithmic evaluator — unlink it and apps lose access. |
-| **Cross-app unlinkability** | Per-app matrix projection guarantees different apps see different vectors for the same user. |
-| **Anonymous dedup** | Poseidon commitment + Groth16 proof + on-chain L2 distance detect duplicates without revealing identity. |
-| **Immutable contracts** | HusApp has no owner after deploy. Timelocked upgrades via HusRegistry (7-day delay). |
+1. **The app opens the HUS app** with a link or QR code naming its registry and a value for the user's account (the *signal*).
+2. **The user scans and signs up inside the HUS app.** Scanning, the user's secret and the zero-knowledge proof never leave the HUS app. The proof is tied to the signal, so nobody can move the sign-up to another account.
+3. **The app reads its own registry on chain.** The sign-up log lists each nullifier with its signal: the account is verified, and the same person can't verify a second account in that app. Reading needs no HUS server and changes nothing.
 
-**Architecture:** `Phone → Off-chain verify → Acki Nacki chain` (on-chain Groth16 via `gosh.vergrth16` is blocked — built-in ZkLogin VKs, not custom circuit VKs. Off-chain proof verification + on-chain commitment storage is the current working path. On-node WASM execution via `gosh.runwasm` is validated end-to-end in a local executor harness and pending a live Shellnet run — see [avm/shellnet-runwasm-request.md](avm/shellnet-runwasm-request.md).)
+Each app has its own registry. Registries have no owner: their owner key is zero and the network refuses outside calls. Enrolments need the operators' committee signatures and sign-ups need a valid proof, both checked by the contract itself. Nobody, including the HUS developers, holds a key that could change a registry.
 
-
-## Integrate in any language
-
-HUS exposes a **REST API** so any app — Python, JavaScript, Go, Rust, C, Java, Swift — can integrate without blockchain dependencies.
-
-```
-curl -X POST http://localhost:3000/api/v1/check \
-  -H 'Content-Type: application/json' \
-  -d '{"app_address":"0x...","commitment_hash":"0x..."}'
-# → {"duplicate":false}
-```
-
-See [SETUP.md](SETUP.md) for Python, JS, Go, Rust, and C examples. Full API reference at [docs/api-gateway.md](docs/api-gateway.md).
-
-### Quick Start (Rust developer)
-
-```bash
-cargo build --release
-cargo test
-```
-
-Run the gateway:
-
-```bash
-cargo run -p hus-gateway -- \
-  --network <graphql-endpoint> \
-  --registry <registry-address> \
-  --public-key <hex> \
-  --secret-key <hex> \
-  --attest-policy attest/policy.example.json   # your app's policy; see docs/attestation.md
-```
-
-### Deploy HusRegistry on Shellnet
-
-```bash
-./scripts/deploy.sh https://shellnet.ackinacki.org/graphql /path/to/wallet.keys.json
-```
+The link format and the HUS app itself are being built; see the roadmap.
 
 ---
 
@@ -85,132 +46,39 @@ cargo run -p hus-gateway -- \
 
 ```
 hus/
-├── Cargo.toml                        # Workspace root (sdk, onchain, gateway)
-├── rust-toolchain.toml               # Stable Rust + WASM target
-├── contracts/onchain/                # GOSH Solidity contracts (v2.5.0)
-│   ├── HusApp.sol                    #   Per-app immutable contract
-│   ├── HusRegistry.sol               #   Factory contract (timelocked upgrades)
-│   └── build/                        #   Compiled .tvc, .abi.json, .code
-├── sdk/                              # Core SDK (Rust → WASM / C FFI / staticlib)
-│   ├── src/
-│   │   ├── lib.rs                    #   HusClient, Modality, quality gate
-│   │   ├── projection.rs             #   BioHashing: derive_matrix + project
-│   │   ├── prover.rs                 #   Groth16 prove + verify (arkworks)
-│   │   ├── crypto.rs                 #   Poseidon hash
-│   │   ├── circuit/                  #   R1CS circuit + Poseidon constraints
-│   │   ├── capture.rs                #   Scanner image capture + validation
-│   │   ├── extract.rs               #   Feature extractors (ONNX)
-│   │   ├── iris/                    #   Iris code: segmentation, rubber sheet, Gabor phase bits, Hamming match
-│   │   ├── fingerprint/             #   Minutiae: Gabor enhancement, thinning, crossing number, aligned matching
-│   │   ├── enroll.rs                 #   Embedding → project → prove → attestation challenge
-│   │   ├── liveness.rs              #   Signal-presence checks (not liveness)
-│   │   ├── quality.rs               #   Per-modality quality checks
-│   │   ├── quality_gate.rs          #   Multi-modality quality fusion
-│   │   ├── key.rs                    #   Key derivation hierarchy
-│   │   ├── onnx.rs                   #   ONNX model inference (tract-onnx)
-│   │   ├── wasm.rs                   #   WASM bindings
-│   │   └── ffi.rs                    #   C FFI (Python/Go/Java bindings)
-│   ├── examples/
-│   │   └── keygen.rs                #   Generate Groth16 PK/VK
-│   └── js/                           #   @hus-js-sdk/sdk npm package
-├── onchain/                          # Rust wrappers for TVM SDK
-│   ├── src/
-│   │   ├── hus_app.rs               #   HusApp client (submit, query)
-│   │   ├── hus_registry.rs          #   HusRegistry client (register, set VK/PK)
-│   │   └── lib.rs                   #   Re-exports
-│   ├── abi/                          #   Contract ABIs
-│   └── examples/
-│       ├── verify_and_submit.rs     #   E2E: prove off-chain, submit on-chain
-│       ├── set_pk.rs                #   Upload proving key in chunks
-│       └── check_pk.rs              #   Verify uploaded PK integrity
-├── gateway/                          # REST API gateway (axum)
-├── circuits/                         # Halo2 circuits for TVM (earlier path; AVM registries use avm/contracts/membership); own workspace
-├── avm/contracts/                    # Rust AVM contracts (registry); own workspace
-│   └── src/main.rs                  #   11 endpoints, auth, CORS
-├── scripts/
-│   ├── deploy.sh                    #   Full deploy: compile → fund → deploy
-│   ├── download_models.sh           #   Fetch ONNX models from Hugging Face
-│   └── android-build.sh / ios-build.sh
-├── docs/
-│   ├── whitepaper.md                #   Technical whitepaper
-│   ├── codebase-overview.md         #   Full codebase walkthrough
-│   ├── api.md, api-gateway.md       #   API references
-│   ├── architecture.md              #   4-layer architecture
-│   ├── deployment.md                #   Deployment runbook
-│   ├── integration.md               #   Third-party integration guide
-│   ├── design-rationale.md          #   20 design decisions
-│   ├── security.md                  #   Threat model & mitigations
-│   └── proving-architecture.md      #   On-device proving details
-└── keep/                            # Dev notes, audit, RUNWASM smoke harness + tvc-utils
+├── sdk/                  # Core library: iris and fingerprint codes, liveness, records,
+│                         # evidence fusion, MPC engine, membership proof; C FFI for the app
+├── attest/               # Checks that submissions come from the genuine HUS app on a genuine device
+├── node/                 # njd-node: the matching operator (DKG, sealed records, MPC matching,
+│                         # committee signatures, hand-overs); Shellnet scripts and results
+├── avm/contracts/        # AVM contracts (own workspace)
+│   ├── registry/         #   per-app registry: enrol, revoke, rotate, sign up (STARK proof)
+│   ├── membership/       #   zero-knowledge STARK membership proof (Poseidon2 tree)
+│   ├── hybrid-sig/       #   Ed25519 + SLH-DSA committee signatures
+│   ├── node-registry/    #   operators, stakes and epochs
+│   ├── record-store/     #   encrypted enrolment records
+│   └── examples/         #   cost measurements (STARK, SLH-DSA, earlier Halo2/BN254 trials)
+├── avm/                  # earlier AVM/RUNWASM review material and Groth16 measurements
+├── models/               # model files
+├── scripts/              # Android/iOS library builds, model download
+└── docs/                 # protocol and design documents (below)
 ```
 
----
+## Documents
 
-## API Overview
+| Document | What it covers |
+|---|---|
+| [docs/enrollment.md](docs/enrollment.md) | The enrolment protocol and open problems |
+| [docs/anti-fraud.md](docs/anti-fraud.md) | Fake scanners, fake body parts, farms, sold credentials |
+| [docs/mpc-matching.md](docs/mpc-matching.md) | Matching on secret shares |
+| [docs/decentralised-custody.md](docs/decentralised-custody.md) | Records on chain, threshold keys, rotating committees |
+| [docs/attestation.md](docs/attestation.md) | Genuine-app and device attestation |
+| [docs/recovery.md](docs/recovery.md) | Recovery (design, not built) |
+| [docs/security.md](docs/security.md) | Threat model |
+| [node/README.md](node/README.md) | The operator node and every Shellnet result |
+| [avm/contracts/README.md](avm/contracts/README.md) | The contracts and what we learned about AVM |
 
-### REST Gateway (recommended for most integrators)
-
-See [docs/api-gateway.md](docs/api-gateway.md) for full reference.
-
-| Endpoint | Description |
-|----------|-------------|
-| `GET /api/v1/status` | Health check |
-| `POST /api/v1/register-app` | Deploy a new HusApp (takes appName + modalityIds) |
-| `POST /api/v1/app-info` | Query app info |
-| `POST /api/v1/project` | BioHashing projection |
-| `POST /api/v1/prove` | Generate Groth16 proof |
-| `POST /api/v1/verify` | Off-chain proof verification |
-| `POST /api/v1/submit` | Submit commitment + V_obf (legacy, no proof) |
-| `POST /api/v1/submit-with-proof` | Submit with Groth16 proof (blocked on Shellnet) |
-| `POST /api/v1/check` | Check duplicate by commitment hash |
-| `POST /api/v1/deposit` | Fund HusApp gas pool |
-
-### On-Chain Contracts
-
-#### HusRegistry (factory)
-
-| Method | Description |
-|--------|-------------|
-| `registerApp(appName, modalityIds)` | Deploy a new immutable HusApp (anyone can call) |
-| `setProvingKey(pk)` | Set proving key (owner only) |
-| `setVk(vk)` | Set verifying key (owner only) |
-| `setProvingKeyChunk(index, chunk)` | Upload PK in 32KB chunks (owner only) |
-| `proposeAppUpgrade(appId, newCode, newVk)` | Queue a timelocked upgrade (owner, 7-day delay) |
-| `executeAppUpgrade(appId)` | Execute after delay expires (anyone) |
-| `cancelAppUpgrade(appId)` | Cancel pending upgrade (owner only) |
-| `getAppAddress(appId)` | Lookup deployed app |
-| `getProvingKeyChunk(index)` / `getProvingKeyChunkCount()` | Fetch PK chunks |
-| `getProvingKeyHash()` | SHA-256 integrity hash |
-| `getVk()` / `getProvingKey()` | Get current VK / PK |
-| `getVersion()` | Returns "2.4.2" |
-
-#### HusApp (per-app, immutable)
-
-| Method | Description |
-|--------|-------------|
-| `submitWithProof(vObf, proof, commitment, modalityId)` | Submit with Groth16 proof (blocked — opcode uses ZkLogin VKs) |
-| `submitCommitment(commitmentHash, vObf, modalityId)` | Off-chain-verified submission (working path) |
-| `deposit(paymentId)` | Convert SHELL to VMSHELL for gas |
-| `getAppInfo()` | Return vk, appVersion, seedHash, registrationCount |
-| `getRegistrationCount()` | Total registrations |
-| `getRegistration(index)` | Registration details |
-| `getModalityConfigs()` | Modality configs (projDim=128, minScore=80) |
-| `getVerificationFee()` | Return 0.3 VMSHELL gas estimate per submission |
-| `getBalance()` | Contract balance |
-| `getVersion()` | Returns "2.5.0" |
-
----
-
-## Benchmarks
-
-| Operation | Time | Notes |
-|-----------|------|-------|
-| Matrix projection (128×512) | ~15 µs | Stack-allocated |
-| Euclidean distance (128-dim) | ~0.5 µs | Stack-allocated |
-| Poseidon commitment (64 inputs) | ~3 µs | |
-| Groth16 proof generation (~2k constraints) | 1–5 s | Native; 3–10 s WASM |
-| Groth16 proof verification (off-chain) | ~2 ms | arkworks BN254 pairing |
-| Key generation (128-dim circuit) | ~20 min | One-time per deployment |
+`docs/whitepaper.md`, `docs/architecture.md`, `docs/design-rationale.md` and `docs/codebase-overview.md` describe the earlier design (face and other modalities, Groth16, the REST gateway) and are due to be rewritten.
 
 ---
 
@@ -222,8 +90,6 @@ See [docs/api-gateway.md](docs/api-gateway.md) for full reference.
 - **Bindings:** Scanner signatures tie each capture to the session. The phone's hardware attestation (and the agent's signature, when there is one) covers the registry, a session nonce, the credential commitment and the commitment to the shares, so the scanned person, the compared codes and the registered credential can't be swapped. Fake scanners, fake body parts, farms and sold credentials: [docs/anti-fraud.md](docs/anti-fraud.md).
 - **Open:** who runs the operators, recovery that keeps nullifiers stable, calibration on real scanner images. See [docs/enrollment.md](docs/enrollment.md#open-problems).
 
-The sections above about the Solidity contracts, BioHashing, Groth16 and the gateway describe the earlier design, still running on Shellnet until HUS on AVM is live.
-
 See [docs/security.md](docs/security.md) for the full threat model.
 
 ---
@@ -232,20 +98,16 @@ See [docs/security.md](docs/security.md) for the full threat model.
 
 | Phase | Status |
 |-------|--------|
-| SDK: capture, extract, project, prove, verify | ✅ Complete |
-| Groth16 circuit (Poseidon + R1CS) | ✅ Complete |
-| Smart contracts (Registry + per-app HusApp) v2.5.0 | ✅ Deployed on Shellnet |
-| On-chain E2E: off-chain verify + submitCommitment | ✅ Working |
-| REST gateway + JS SDK | ✅ Complete |
-| C FFI for Python/Go/Java/iOS | ✅ Complete |
-| Face, voice, typing, touch and gait modalities | ❌ Removed (2026-11-27): they can't tell apart a whole population; Shellnet still runs the face build until HUS on AVM is live |
-| Iris + fingerprint via USB scanners (self-scan or agent-supervised) | 🚧 In progress |
-| HUS on AVM (Rust registry in `avm/contracts`) | 🚧 In progress |
-| Timelocked upgrade mechanism | ✅ Implemented |
-| Chunked proving key upload (17MB) | ✅ Implemented |
+| Iris and fingerprint codes, liveness, evidence fusion | ✅ Built (synthetic data; calibration on real scanners pending) |
+| Matching on secret shares by three operators (MPC) | ✅ Built, run across machines |
+| Ownerless per-app registries on AVM, STARK sign-up proofs | ✅ Live on Shellnet |
+| Post-quantum: links, records, STARK proof, hybrid committee signatures | ✅ Built |
+| Committee hand-over between epochs | ✅ Run on Shellnet |
+| HUS app (Android): USB scanners → enrol → sign up | 🚧 Next |
+| NotJustDex as the first app (link to the HUS app, read the registry) | 🚧 Next |
+| Real scanner hardware and calibrated models | 📅 Waiting on hardware |
+| iOS app, mainnet, who pays for sign-ups on mainnet | 📅 Later |
 | Production audit | 📅 Planned |
-
-
 
 ## License
 
