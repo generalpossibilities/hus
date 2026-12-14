@@ -145,7 +145,7 @@ mod tests {
     fn high_tag_and_long_length() {
         // [704] EXPLICIT, constructed, context: 0xbf 0x85 0x40
         let mut v = vec![0xbf, 0x85, 0x40, 0x81, 0x80];
-        v.extend(std::iter::repeat(0).take(128));
+        v.extend(std::iter::repeat_n(0, 128));
         let (t, rest) = read(&v).unwrap();
         assert_eq!(
             (t.class, t.constructed, t.tag, t.value.len()),

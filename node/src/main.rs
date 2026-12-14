@@ -54,6 +54,9 @@
 //! Registry messages carry both signatures; the links authenticate with the
 //! Ed25519 half.
 
+// Wire formats and job state are tuples of byte arrays by design.
+#![allow(clippy::type_complexity)]
+
 mod admission;
 mod chain;
 mod net;
@@ -1736,7 +1739,7 @@ fn run(args: &[String]) -> Res<Value> {
                 Some(_) => (0..groups_n).map(|g| e.fork(g as u64, Some(Box::new(channels.open(1 + g as u16))))).collect(),
                 None => Vec::new(),
             };
-            let positions = source.as_ref().map(|x| hus_sdk::mpc::job::PositionSource::len(x)).unwrap_or(0);
+            let positions = source.as_ref().map(hus_sdk::mpc::job::PositionSource::len).unwrap_or(0);
             // Everyone else enrolled is "recent": compared in full.
             let enrolled: Vec<([u8; 32], [u8; 32])> = enrolled.iter().filter(|(_, rc)| !in_epoch.contains(rc)).copied().collect();
             let tags: Vec<[u8; 32]> = enrolled.iter().map(|(_, rc)| shares.tag(rc, me, lanes)).collect();

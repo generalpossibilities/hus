@@ -347,7 +347,7 @@ impl Intent {
                     used_before: used.iter().any(|s| s.0 == nullifier),
                 })
             }
-            m => Err(format!("no intent for {m}").into()),
+            m => Err(format!("no intent for {m}")),
         }
     }
 
@@ -473,7 +473,7 @@ impl Chain {
         let short =
             njd_node_registry_core::shortfall(&raw).map_err(|e| format!("node registry: {e:?}"))?;
         if short > 0 {
-            return Err(format!("the node registry's committee is {short} member(s) short; waiting for eligible nodes").into());
+            return Err(format!("the node registry's committee is {short} member(s) short; waiting for eligible nodes"));
         }
         Ok(Some((epoch, t, members.into_iter().map(|m| m.1).collect())))
     }

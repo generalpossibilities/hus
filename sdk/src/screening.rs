@@ -137,6 +137,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::type_complexity)]
     fn clean_captures_take_the_iris_screen_and_anything_odd_the_full_path() {
         assert!(!assess(&clean()).needs_full());
         let cases: [(fn(&mut CaptureSignals), u8); 6] = [

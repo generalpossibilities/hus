@@ -356,10 +356,7 @@ mod tests {
             .chain(v_obf_frs.iter().copied())
             .chain(core::iter::once(checked_binding))
             .collect::<alloc::vec::Vec<_>>();
-        match G16::verify_proof(&pvk, &proof, &pub_inputs) {
-            Ok(b) => b,
-            Err(_) => false,
-        }
+        G16::verify_proof(&pvk, &proof, &pub_inputs).unwrap_or_default()
     }
 
     #[test]

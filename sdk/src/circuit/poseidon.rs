@@ -63,7 +63,7 @@ impl PoseidonConfig {
     }
 
     fn is_full(r: usize) -> bool {
-        r < FULL_ROUNDS / 2 || r >= FULL_ROUNDS / 2 + PARTIAL_ROUNDS
+        !(FULL_ROUNDS / 2..FULL_ROUNDS / 2 + PARTIAL_ROUNDS).contains(&r)
     }
 
     /// Native Poseidon hash (non-circuit)
@@ -194,7 +194,7 @@ fn lc_of(terms: &[(Variable, Fr)]) -> LinearCombination<Fr> {
     let mut lc = LinearCombination::zero();
     for &(var, coeff) in terms {
         if !var.is_zero() {
-            lc = lc + (coeff, var);
+            lc += (coeff, var);
         }
     }
     lc

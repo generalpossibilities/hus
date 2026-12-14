@@ -156,7 +156,7 @@ pub fn write_0600(p: &Path, data: &[u8]) -> Res<()> {
         let mut f = o
             .open(&tmp)
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(&data)
+        f.write_all(data)
             .and_then(|_| f.sync_all())
             .map_err(|e| e.to_string())?;
     }

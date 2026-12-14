@@ -124,7 +124,7 @@ impl IrisCode {
         }
         let rows = b[3] as usize;
         let cols = u16::from_le_bytes([b[4], b[5]]) as usize;
-        if rows == 0 || cols == 0 || cols % 32 != 0 {
+        if rows == 0 || cols == 0 || !cols.is_multiple_of(32) {
             return Err(IrisError::BadCode);
         }
         BitCode::read_words(rows, cols * 2, &b[6..])

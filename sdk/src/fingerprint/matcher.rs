@@ -108,7 +108,7 @@ fn similarity(a: &[Local], b: &[Local]) -> f32 {
             let dpsi = libm::fabsf(wrap_pi(la.psi - lb.psi));
             if dd < D_TOL && dphi < PHI_TOL && dpsi < PSI_TOL {
                 let e = dd / D_TOL + dphi / PHI_TOL + dpsi / PSI_TOL;
-                if best.map_or(true, |(_, be)| e < be) {
+                if best.is_none_or(|(_, be)| e < be) {
                     best = Some((k, e));
                 }
             }

@@ -248,6 +248,8 @@ pub(crate) fn thin(img: &mut [bool], w: usize, h: usize) {
                         continue;
                     }
                     let (p2, p4, p6, p8) = (p[0], p[2], p[4], p[6]);
+                    // Zhang–Suen conditions, written as in the paper.
+                    #[allow(clippy::nonminimal_bool)]
                     let ok = if step == 0 {
                         !(p2 && p4 && p6) && !(p4 && p6 && p8)
                     } else {

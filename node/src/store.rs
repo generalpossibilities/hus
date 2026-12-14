@@ -478,6 +478,7 @@ impl Epoch {
 /// `lacks[i][k]` is whether operator `i` lacks record `k`. Returns, per
 /// operator, the record indices it sends; `Err` names a record no operator
 /// has.
+#[allow(clippy::needless_range_loop)]
 pub fn plan(lacks: &[Vec<bool>; 3]) -> Result<[Vec<usize>; 3], usize> {
     let n = lacks[0].len();
     let mut sends: [Vec<usize>; 3] = Default::default();

@@ -8,8 +8,8 @@
 //! public key is `A·S + E` with a jointly drawn error `E` and no rounding,
 //! and a capsule's half is read from the top 4 bits of 64 sums). Saber's
 //! `s` is
-//! additively mod 2¹³ among three operators in replicated form: `s = x₀ + x₁
-//! + x₂`, and operator `i` holds `xᵢ` and `xᵢ₊₁` (as for bits in [`super::rss`];
+//! additively mod 2¹³ among three operators in replicated form:
+//! `s = x₀ + x₁ + x₂`, and operator `i` holds `xᵢ` and `xᵢ₊₁` (as for bits in [`super::rss`];
 //! any two operators together could reconstruct). Every step is either a
 //! linear map each operator applies to its own shares, or a 3-way addition
 //! of small numbers done on bit shares:

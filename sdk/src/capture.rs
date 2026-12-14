@@ -97,9 +97,7 @@ impl RawCapture {
         if self.meta.width == 0 || self.meta.height == 0 {
             return Err(CaptureError::InvalidMetadata("image width/height is 0"));
         }
-        let pixels = (self.meta.width as usize)
-            .checked_mul(self.meta.height as usize)
-            .unwrap_or(usize::MAX);
+        let pixels = (self.meta.width as usize).saturating_mul(self.meta.height as usize);
         if self.data.len() < pixels || self.data.len() > pixels.saturating_mul(8) {
             return Err(CaptureError::InvalidMetadata(
                 "image data size inconsistent with dimensions",

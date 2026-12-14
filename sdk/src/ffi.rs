@@ -96,7 +96,7 @@ unsafe fn free_buf<T>(ptr: *mut T) {
 #[no_mangle]
 #[allow(unsafe_code)]
 pub extern "C" fn hus_init(_k: u32) -> *mut c_void {
-    ptr::NonNull::dangling().as_ptr() as *mut c_void
+    ptr::NonNull::<c_void>::dangling().as_ptr()
 }
 
 /// Project an embedding through BioHashing.
@@ -503,31 +503,6 @@ pub extern "C" fn hus_free_string(s: *mut c_char) {
     }
 }
 
-#[cfg(test)]
-#[allow(unsafe_code)]
-mod tests {
-    use super::*;
-
-    fn pk_handle() -> *mut c_void {
-        let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../keep/pk.bin")).unwrap();
-        let k = hus_prover_key_load(b.as_ptr(), b.len());
-        assert!(!k.is_null());
-        k
-    }
-
-    #[test]
-    fn the_prover_key_must_be_the_pinned_one() {
-        let junk = [0u8; 64];
-        assert!(hus_prover_key_load(junk.as_ptr(), junk.len()).is_null());
-    }
-
-    #[test]
-    fn the_pinned_prover_key_loads_and_frees() {
-        hus_prover_key_free(pk_handle());
-        hus_prover_key_free(ptr::null_mut());
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The enrolment station (`station::seal_enrolment`)
 // ---------------------------------------------------------------------------
@@ -798,5 +773,30 @@ pub extern "C" fn hus_membership_signup(
             set_error(&alloc::format!("{e:?}"));
             -1
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod tests {
+    use super::*;
+
+    fn pk_handle() -> *mut c_void {
+        let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../keep/pk.bin")).unwrap();
+        let k = hus_prover_key_load(b.as_ptr(), b.len());
+        assert!(!k.is_null());
+        k
+    }
+
+    #[test]
+    fn the_prover_key_must_be_the_pinned_one() {
+        let junk = [0u8; 64];
+        assert!(hus_prover_key_load(junk.as_ptr(), junk.len()).is_null());
+    }
+
+    #[test]
+    fn the_pinned_prover_key_loads_and_frees() {
+        hus_prover_key_free(pk_handle());
+        hus_prover_key_free(ptr::null_mut());
     }
 }

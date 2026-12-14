@@ -90,7 +90,7 @@ fn check_chain<'a>(
     }
 
     let root = chain.last().expect("len checked");
-    if !anchors.contains(&root.public_key().raw) {
+    if !anchors.contains(root.public_key().raw) {
         return Err(AttestError::UntrustedRoot);
     }
 

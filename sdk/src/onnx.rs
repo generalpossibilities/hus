@@ -3,7 +3,6 @@
 //! Each modality has a known input shape and preprocessing pipeline.
 //! Models are loaded at runtime from bytes (HTTP or bundled asset).
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::f32;
 
@@ -58,7 +57,7 @@ pub const FINGERPRINT_MODEL: ModelMeta = ModelMeta {
 // ── Loaded ONNX model ──
 
 pub struct OnnxModel {
-    plan: SimplePlan<TypedFact, Box<dyn TypedOp>, Graph<TypedFact, Box<dyn TypedOp>>>,
+    plan: Arc<TypedRunnableModel>,
     meta: ModelMeta,
 }
 
@@ -110,7 +109,7 @@ impl OnnxModel {
             .map_err(|e| ExtractionError::OnnxInfer(format!("infer: {}", e)))?;
 
         let output = result[0]
-            .to_array_view::<f32>()
+            .to_plain_array_view::<f32>()
             .map_err(|e| ExtractionError::OnnxInfer(format!("output: {}", e)))?;
 
         let embedding: Vec<f32> = output.iter().copied().collect();
@@ -354,7 +353,7 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{}: inference failed: {}", spec.name, e));
 
                 let output = result[0]
-                    .to_array_view::<f32>()
+                    .to_plain_array_view::<f32>()
                     .unwrap_or_else(|e| panic!("{}: output read failed: {}", spec.name, e));
 
                 let shape: Vec<usize> = output.shape().iter().map(|&d| d).collect();

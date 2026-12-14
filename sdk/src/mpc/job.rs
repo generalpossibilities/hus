@@ -497,6 +497,9 @@ fn sub_coin(coin: &[u8; 32], what: &[u8]) -> [u8; 32] {
 /// registry order.
 pub trait PositionSource: Sync {
     fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     /// Position `k`: iris values ‖ tag.
     fn position(&self, k: usize, layout: &Layout) -> Arith;
 }
@@ -560,7 +563,6 @@ fn iris_parts(layout: &Layout, flat: &Auth) -> Vec<RingIris> {
 /// One group of stage 1: positions `range` of `source`, a batch at a time,
 /// on its own engine; check its MACs (keeping `α`) and gates, then open its
 /// close bits. Returns the close positions.
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn stage1_group(
     e: &mut Engine,

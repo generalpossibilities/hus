@@ -220,7 +220,7 @@ fn dark_blob(p: &Plane, t: f32) -> Option<(usize, f32, Circle)> {
             continue; // eyelashes, shadows: not round and full
         }
         let unround = libm::fabsf(fill - PI / 4.0) + libm::fabsf(libm::logf(aspect));
-        if best.map_or(true, |(a, _, _)| area > a) {
+        if best.is_none_or(|(a, _, _)| area > a) {
             let c = Circle {
                 x: (sx / area as f64) as f32 * S as f32,
                 y: (sy / area as f64) as f32 * S as f32,
@@ -315,7 +315,7 @@ fn eyelid(p: &Plane, pupil: &Circle, iris: &Circle, upper: bool) -> Option<Lid> 
             }
             if n >= 16 {
                 let step = (lid_sum - iris_sum) / n as f32;
-                if best.map_or(true, |(_, b)| step > b) {
+                if best.is_none_or(|(_, b)| step > b) {
                     best = Some((lid, step));
                 }
             }
@@ -376,7 +376,7 @@ fn best_circle(
                 if v.is_nan() {
                     continue;
                 }
-                if best.map_or(true, |(_, b)| v > b) {
+                if best.is_none_or(|(_, b)| v > b) {
                     best = Some((
                         Circle {
                             x: cx,

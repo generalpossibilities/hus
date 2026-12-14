@@ -34,6 +34,10 @@ jobs:
       - name: Check SDK
         run: cargo check --lib -p hus-sdk
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
       - name: Audit
         run: cargo audit
 

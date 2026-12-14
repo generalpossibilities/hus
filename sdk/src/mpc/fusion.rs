@@ -88,7 +88,10 @@ pub fn fuse(
     let stacked = Int::concat(&resized.iter().collect::<Vec<_>>());
     let mut consts = alloc::vec![10_000u64; lanes];
     for &(edge, _) in &IRIS_BINS {
-        consts.extend(core::iter::repeat(iris_edge_constant(edge, iris_reference)).take(lanes));
+        consts.extend(std::iter::repeat_n(
+            iris_edge_constant(edge, iris_reference),
+            lanes,
+        ));
     }
     let scaled = mul_const_lanes(e, &stacked, &consts, w);
     let lhs = scaled.slice(0, lanes);
@@ -126,11 +129,11 @@ pub fn fuse(
     let mut ks = Vec::new();
     for &(k, _) in &FINGER_BINS {
         stack.push(&fingers.rows);
-        ks.extend(core::iter::repeat(k as u64).take(fl));
+        ks.extend(std::iter::repeat_n(k as u64, fl));
     }
     for &(k, _) in &FINGER_BINS {
         stack.push(&fingers.cols);
-        ks.extend(core::iter::repeat(k as u64).take(fl));
+        ks.extend(std::iter::repeat_n(k as u64, fl));
     }
     let stacked: Vec<Int> = stack.iter().map(|i| i.resized(wc)).collect();
     let ge = at_least_lanes(

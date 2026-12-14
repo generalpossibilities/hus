@@ -1,5 +1,9 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
+// Bit-sliced, lattice and image code indexes several arrays with one loop
+// variable (shares i and i+1, rows and columns); index loops read clearer
+// there than zipped iterators.
+#![allow(clippy::needless_range_loop)]
 
 extern crate alloc;
 

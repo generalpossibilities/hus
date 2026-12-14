@@ -57,10 +57,10 @@ impl IrisCodeParams {
         let ok = self.code_rows > 0
             && self.code_rows <= 255
             && self.code_cols >= 32
-            && self.code_cols % 32 == 0
+            && self.code_cols.is_multiple_of(32)
             && self.code_cols <= u16::MAX as usize
-            && self.polar_rows % self.code_rows == 0
-            && self.polar_cols % self.code_cols == 0
+            && self.polar_rows.is_multiple_of(self.code_rows)
+            && self.polar_cols.is_multiple_of(self.code_cols)
             && self.wavelength > 2.0
             && self.sigma >= 1.0
             && (2.5 * self.sigma) < self.polar_cols as f32 / 2.0;

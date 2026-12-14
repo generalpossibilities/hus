@@ -69,7 +69,7 @@ synth = []
 ml = ["tract-onnx"]
 
 [dependencies.tract-onnx]
-version = "0.21"
+version = "0.23.1"  # RUSTSEC-2026-0217 (tract-nnef) fixed; 0.21.x caps time below its fix
 optional = true
 default-features = false
 

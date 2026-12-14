@@ -101,7 +101,7 @@ impl Bits {
         for v in p0.iter_mut().chain(p1.iter_mut()) {
             *v = rng.next_u64();
         }
-        if lanes % 64 != 0 {
+        if !lanes.is_multiple_of(64) {
             let mask = (1u64 << (lanes % 64)) - 1;
             p0[w - 1] &= mask;
             p1[w - 1] &= mask;
@@ -222,7 +222,7 @@ pub struct Party {
 }
 
 fn mask_tail(v: &mut [u64], lanes: usize) {
-    if lanes % 64 != 0 {
+    if !lanes.is_multiple_of(64) {
         if let Some(last) = v.get_mut(lanes / 64) {
             *last &= (1u64 << (lanes % 64)) - 1;
         }
@@ -559,7 +559,7 @@ impl Engine {
                 p
             }
         };
-        if lanes % 64 != 0 {
+        if !lanes.is_multiple_of(64) {
             let mask = (1u64 << (lanes % 64)) - 1;
             for p in parts.iter_mut() {
                 p[w - 1] &= mask;
@@ -612,7 +612,7 @@ impl Engine {
         }
         // Bits beyond the last lane are zero in value; keep them zero in
         // every share too.
-        if x.lanes % 64 != 0 {
+        if !x.lanes.is_multiple_of(64) {
             let mask = (1u64 << (x.lanes % 64)) - 1;
             for share in z.iter_mut() {
                 share[w - 1] &= mask;
@@ -659,7 +659,7 @@ impl Engine {
                     ^ rj[k]
             })
             .collect();
-        if x.lanes % 64 != 0 {
+        if !x.lanes.is_multiple_of(64) {
             zi[w - 1] &= (1u64 << (x.lanes % 64)) - 1;
         }
         if let Some(Tamper::FlipAnd { party, call, lane }) = self.tamper {

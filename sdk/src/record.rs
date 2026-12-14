@@ -100,8 +100,8 @@ pub fn parse_template(b: &[u8]) -> Result<PersonCodes, RecordError> {
         return Err(RecordError::Malformed);
     }
     let mut rest = &b[1..];
-    fn next<'a, T>(
-        rest: &mut &'a [u8],
+    fn next<T>(
+        rest: &mut &[u8],
         parse: impl Fn(&[u8]) -> Option<T>,
     ) -> Result<Slot<T>, RecordError> {
         let (&tag, tail) = rest.split_first().ok_or(RecordError::Malformed)?;

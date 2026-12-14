@@ -193,7 +193,7 @@ fn full_pipeline_multimodal() {
 
 #[test]
 fn v_obf_contract_conversion_roundtrip() {
-    let v = vec![0.5f32, -1.0f32, 3.14159f32, 0.0f32, 1.0f32];
+    let v = vec![0.5f32, -1.0f32, 2.5f32, 0.0f32, 1.0f32];
     let contract = hus_sdk::v_obf_to_contract(&v);
     assert_eq!(contract.len(), 128, "contract v_obf must be exactly 128");
     for (i, &val) in contract.iter().enumerate() {

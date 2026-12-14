@@ -61,7 +61,7 @@ impl FingerCodeParams {
         let ok = self.rows > 0
             && self.rows <= 255
             && self.cols >= 64
-            && self.cols % 64 == 0
+            && self.cols.is_multiple_of(64)
             && self.cols <= u16::MAX as usize
             && self.lambda_min > 0.0
             && self.lambda_max > self.lambda_min
@@ -218,7 +218,7 @@ impl FingerCode {
         }
         let rows = b[3] as usize;
         let cols = u16::from_le_bytes([b[4], b[5]]) as usize;
-        if rows == 0 || cols == 0 || cols % 64 != 0 {
+        if rows == 0 || cols == 0 || !cols.is_multiple_of(64) {
             return Err(FingerError::BadTemplate);
         }
         BitCode::read_words(rows, cols, &b[6..])

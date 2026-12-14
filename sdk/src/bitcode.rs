@@ -36,7 +36,7 @@ pub struct BitMatch {
 impl BitCode {
     pub fn new(rows: usize, row_bits: usize) -> Self {
         assert!(
-            row_bits > 0 && row_bits % 64 == 0,
+            row_bits > 0 && row_bits.is_multiple_of(64),
             "row_bits must be a positive multiple of 64"
         );
         let n = rows * row_bits / 64;
@@ -137,7 +137,7 @@ impl BitCode {
             }
             let hd = diff as f32 / count as f32;
             let hd_norm = 0.5 - (0.5 - hd) * libm::sqrtf(count as f32 / reference);
-            if best.map_or(true, |b| hd_norm < b.hd_norm) {
+            if best.is_none_or(|b| hd_norm < b.hd_norm) {
                 best = Some(BitMatch {
                     hd,
                     hd_norm,
@@ -193,7 +193,7 @@ impl BitCode {
     /// Inverse of [`write_words`](Self::write_words); `None` unless `b` is
     /// exactly the right length and canonical (no masked bit set).
     pub fn read_words(rows: usize, row_bits: usize, b: &[u8]) -> Option<Self> {
-        if row_bits == 0 || row_bits % 64 != 0 {
+        if row_bits == 0 || !row_bits.is_multiple_of(64) {
             return None;
         }
         let n = rows * row_bits / 64;

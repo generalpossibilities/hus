@@ -23,6 +23,7 @@ pub const MASTER_W: usize = 300;
 pub const MASTER_H: usize = 330;
 
 /// `seed % 3`: 0 loop, 1 whorl, 2 arch.
+#[allow(clippy::type_complexity)]
 pub fn master(seed: u64) -> Master {
     let (w, h) = (MASTER_W, MASTER_H);
     let mut rng = Rng::new(seed ^ 0xF1A9);
