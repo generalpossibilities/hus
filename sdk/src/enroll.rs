@@ -119,6 +119,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "needs keep/pk.bin, a local proving key not in the repo"]
     fn short_challenge_is_refused() {
         let r = seal(
             &[1; 4],
@@ -133,6 +134,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "needs keep/pk.bin, a local proving key not in the repo"]
     fn a_sealed_request_is_one_the_verifier_accepts() {
         let owner = [9u8; 32];
         let r = seal(

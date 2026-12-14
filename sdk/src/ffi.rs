@@ -795,6 +795,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs keep/pk.bin, a local proving key not in the repo"]
     fn the_pinned_prover_key_loads_and_frees() {
         hus_prover_key_free(pk_handle());
         hus_prover_key_free(ptr::null_mut());
