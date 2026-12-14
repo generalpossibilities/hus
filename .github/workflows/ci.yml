@@ -64,7 +64,7 @@ jobs:
   # sdk/src/ffi.rs). Built here since the build server node2 was retired;
   # the runner image ships the Android NDK.
   android-lib:
-    name: Android library
+    name: Android library and HUS app
     runs-on: ubuntu-latest
     if: github.event_name != 'pull_request'
     steps:
@@ -95,4 +95,39 @@ jobs:
         with:
           name: libhus_sdk-android
           path: target/android-libs
+          retention-days: 14
+
+      # The HUS app (app/): Dart tests against a host build of the library,
+      # then a debug APK with the Android builds above. No release key yet.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.29.0"
+          channel: stable
+          cache: true
+
+      - name: App analysis and tests
+        working-directory: app
+        run: |
+          cargo build --release -p hus-sdk --lib
+          flutter pub get
+          flutter analyze
+          HUS_SDK_LIB="$GITHUB_WORKSPACE/target/release/libhus_sdk.so" flutter test
+
+      - name: Build the debug APK
+        working-directory: app
+        run: |
+          mkdir -p android/app/src/main/jniLibs
+          cp -r ../target/android-libs/* android/app/src/main/jniLibs/
+          flutter build apk --debug
+          ls -l build/app/outputs/flutter-apk/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hus-app-debug-apk
+          path: app/build/app/outputs/flutter-apk/app-debug.apk
           retention-days: 14

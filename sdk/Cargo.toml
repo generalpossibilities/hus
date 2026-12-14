@@ -33,6 +33,7 @@ sha2_09 = { package = "sha2", version = "0.9", default-features = false }
 sha3 = { version = "0.10", default-features = false }
 # The membership proof (zero-knowledge STARK) a registry checks at sign-up
 hus-membership = { path = "../avm/contracts/membership" }
+hus-registry-core = { path = "../avm/contracts/registry/core" }
 
 # Structured logging (no_std safe, becomes no-op without a logger)
 log = { version = "0.4", default-features = false }
@@ -48,6 +49,9 @@ hex = { version = "0.4", optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # OS-native entropy
 getrandom = "0.2"
+
+[dev-dependencies]
+hus-hybrid-sig = { path = "../avm/contracts/hybrid-sig" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 proptest = "1.5"

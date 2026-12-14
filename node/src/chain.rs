@@ -142,8 +142,8 @@ pub fn enroll_message(
 }
 
 /// A Shellnet account's data (the contract's state), from the Block
-/// Manager's `GET /v2/account`: the payload `02000000`, then fixed-width
-/// little-endian fields (avm-sdk docs/network.md), the data last.
+/// Manager's `GET /v2/account`, decoded as the HUS app decodes it
+/// (`hus_sdk::app::account_data`).
 fn shellnet_data(reader: &str, address: &str) -> Res<Vec<u8>> {
     use base64::Engine;
     let (dapp, account) = address.split_once(':').ok_or("address is dapp:account")?;
@@ -161,47 +161,7 @@ fn shellnet_data(reader: &str, address: &str) -> Res<Vec<u8>> {
     let b = base64::engine::general_purpose::STANDARD
         .decode(v["boc"].as_str().ok_or("shellnet read: no boc")?)
         .map_err(|e| e.to_string())?;
-    let mut at = 0usize;
-    let mut take = |n: usize| -> Res<&[u8]> {
-        let s = b
-            .get(at..at + n)
-            .ok_or("shellnet read: truncated account")?;
-        at += n;
-        Ok(s)
-    };
-    if take(4)? != [2, 0, 0, 0] {
-        return Err("shellnet read: not an AVM account".into());
-    }
-    take(32 + 32 + 4 + 4)?; // account hash, id, storage used, last paid
-    if take(1)?[0] == 1 {
-        take(16)?; // storage due
-    }
-    take(8)?; // last transaction lt
-    let n = u64::from_le_bytes(take(8)?.try_into().unwrap()) as usize;
-    take(n * 20)?; // balances
-    if take(1)?[0] == 1 {
-        take(32)?; // init code hash
-    }
-    let state = u32::from_le_bytes(take(4)?.try_into().unwrap());
-    if state == 2 {
-        take(32)?;
-    }
-    if state != 1 {
-        return Err(format!(
-            "shellnet read {address}: account not active (state {state})"
-        ));
-    }
-    if take(1)?[0] == 1 {
-        take(32)?; // code hash
-    }
-    if take(1)?[0] == 1 {
-        take(32)?; // data hash
-    }
-    if take(1)?[0] != 1 {
-        return Err("shellnet read: no data".into());
-    }
-    let len = u64::from_le_bytes(take(8)?.try_into().unwrap()) as usize;
-    Ok(take(len)?.to_vec())
+    hus_sdk::app::account_data(&b).map_err(|e| format!("shellnet read {address}: {e}"))
 }
 
 /// A registry's state as the committee needs it.

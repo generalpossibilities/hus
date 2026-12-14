@@ -776,6 +776,172 @@ pub extern "C" fn hus_membership_signup(
     }
 }
 
+// ---------------------------------------------------------------------------
+// The HUS app's chain reads (`crate::app`)
+// ---------------------------------------------------------------------------
+
+/// `len` bytes at `p`, or an empty slice for `len == 0`.
+#[allow(unsafe_code)]
+fn bytes<'a>(p: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 {
+        &[]
+    } else {
+        unsafe { core::slice::from_raw_parts(p, len) }
+    }
+}
+
+#[allow(unsafe_code)]
+fn arr32(p: *const u8) -> [u8; 32] {
+    unsafe { core::slice::from_raw_parts(p, 32) }
+        .try_into()
+        .unwrap()
+}
+
+/// The contract data of a Block Manager account (`GET /v2/account`, its
+/// `boc` base64-decoded): `crate::app::account_data`. On success
+/// `*out_data`/`*out_len` receive the data (free with `hus_free_buffer`).
+/// Returns 0, or -1 (`hus_last_error`), e.g. for an inactive account.
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_account_data(
+    payload: *const u8,
+    payload_len: usize,
+    out_data: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    if (payload.is_null() && payload_len > 0) || out_data.is_null() || out_len.is_null() {
+        set_error("null pointer argument");
+        return -1;
+    }
+    match crate::app::account_data(bytes(payload, payload_len)) {
+        Ok(d) => unsafe {
+            *out_data = alloc_buf(&d);
+            *out_len = d.len();
+            0
+        },
+        Err(e) => {
+            set_error(&e);
+            -1
+        }
+    }
+}
+
+/// Bytes `hus_app_status` writes.
+pub const HUS_APP_STATUS_LEN: usize = 98;
+
+/// Where the person with identity `seed` stands in the registry whose
+/// contract data is `state`: `crate::app::status`. Writes 98 bytes to
+/// `out`: scope (32) ‖ enrolled (1: 0/1) ‖ nullifier (32) ‖ signed up
+/// (1: 0/1) ‖ the signal it signed up with (32, zero if none).
+/// Returns 0, or -1 (`hus_last_error`).
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_app_status(
+    seed: *const u8,
+    state: *const u8,
+    state_len: usize,
+    out: *mut u8,
+) -> i32 {
+    if seed.is_null() || (state.is_null() && state_len > 0) || out.is_null() {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let secret = crate::membership::secret_from_seed(&arr32(seed));
+    match crate::app::status(&secret, bytes(state, state_len)) {
+        Ok(s) => {
+            let mut b = [0u8; HUS_APP_STATUS_LEN];
+            b[..32].copy_from_slice(&s.scope);
+            b[32] = s.enrolled as u8;
+            b[33..65].copy_from_slice(&s.nullifier);
+            if let Some(signal) = s.signed_up {
+                b[65] = 1;
+                b[66..].copy_from_slice(&signal);
+            }
+            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len()) };
+            0
+        }
+        Err(e) => {
+            set_error(&e);
+            -1
+        }
+    }
+}
+
+/// The `registry.signup` body for the person with identity `seed`, bound to
+/// `signal` (32 bytes), from the registry's contract data `state`:
+/// `crate::app::signup`. `entropy` is 32 fresh random bytes for the proof's
+/// masking. On success `*out_body`/`*out_len` receive the body (free with
+/// `hus_free_buffer`). Returns 0; 1 if the person isn't enrolled; 2 if
+/// their nullifier already signed up; -1 on an error (`hus_last_error`).
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_app_signup(
+    seed: *const u8,
+    state: *const u8,
+    state_len: usize,
+    signal: *const u8,
+    entropy: *const u8,
+    out_body: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    if seed.is_null()
+        || (state.is_null() && state_len > 0)
+        || signal.is_null()
+        || entropy.is_null()
+        || out_body.is_null()
+        || out_len.is_null()
+    {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let secret = crate::membership::secret_from_seed(&arr32(seed));
+    let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::from_seed(arr32(entropy));
+    use crate::app::SignupRefused;
+    match crate::app::signup(&secret, bytes(state, state_len), &arr32(signal), &mut rng) {
+        Ok(body) => unsafe {
+            *out_body = alloc_buf(&body);
+            *out_len = body.len();
+            0
+        },
+        Err(SignupRefused::NotEnrolled) => {
+            set_error("not enrolled in this registry");
+            1
+        }
+        Err(SignupRefused::AlreadySignedUp(_)) => {
+            set_error("already signed up in this registry");
+            2
+        }
+        Err(SignupRefused::Error(e)) => {
+            set_error(&e);
+            -1
+        }
+    }
+}
+
+/// Whether the registry with contract data `state` logs the sign-up
+/// (`nullifier`, `signal`), 32 bytes each: `crate::app::landed`.
+/// Returns 1 (landed), 0 (not), or -1 (`hus_last_error`).
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_signup_landed(
+    state: *const u8,
+    state_len: usize,
+    nullifier: *const u8,
+    signal: *const u8,
+) -> i32 {
+    if (state.is_null() && state_len > 0) || nullifier.is_null() || signal.is_null() {
+        set_error("null pointer argument");
+        return -1;
+    }
+    match crate::app::landed(bytes(state, state_len), &arr32(nullifier), &arr32(signal)) {
+        Ok(l) => l as i32,
+        Err(e) => {
+            set_error(&e);
+            -1
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod tests {

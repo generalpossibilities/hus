@@ -46,6 +46,8 @@ The link format and the HUS app itself are being built; see the roadmap.
 
 ```
 hus/
+├── app/                  # The HUS app (Flutter, Android first): identity seed, sign-up proofs
+│                         # for other apps; see app/README.md
 ├── sdk/                  # Core library: iris and fingerprint codes, liveness, records,
 │                         # evidence fusion, MPC engine, membership proof; C FFI for the app
 ├── attest/               # Checks that submissions come from the genuine HUS app on a genuine device
