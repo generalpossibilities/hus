@@ -40,7 +40,12 @@ impl Matrix {
     pub fn apply(&self, v: &[u64]) -> BitVec {
         let mut out = alloc::vec![0u64; self.rows.len().div_ceil(64)];
         for (i, row) in self.rows.iter().enumerate() {
-            let parity = row.iter().zip(v).map(|(a, b)| (a & b).count_ones()).sum::<u32>() & 1;
+            let parity = row
+                .iter()
+                .zip(v)
+                .map(|(a, b)| (a & b).count_ones())
+                .sum::<u32>()
+                & 1;
             if parity == 1 {
                 flip(&mut out, i);
             }
@@ -99,7 +104,11 @@ impl Drbg {
             h.update(self.seed);
             h.update(self.counter.to_le_bytes());
             self.counter += 1;
-            self.buf = h.finalize().iter().flat_map(|b| (0..8).map(move |i| b >> i & 1)).collect();
+            self.buf = h
+                .finalize()
+                .iter()
+                .flat_map(|b| (0..8).map(move |i| b >> i & 1))
+                .collect();
         }
         self.buf.pop().unwrap() == 1
     }
@@ -117,7 +126,10 @@ impl Drbg {
     /// A random `rows × cols` matrix of full rank.
     fn matrix(&mut self, rows: usize, cols: usize) -> Matrix {
         loop {
-            let m = Matrix { rows: (0..rows).map(|_| self.vec(cols)).collect(), cols };
+            let m = Matrix {
+                rows: (0..rows).map(|_| self.vec(cols)).collect(),
+                cols,
+            };
             if m.rank() == rows.min(cols) {
                 return m;
             }
@@ -130,11 +142,23 @@ impl LowMc {
     /// `rounds` rounds, generated from `seed`.
     pub fn new(n: usize, k: usize, m: usize, rounds: usize, seed: [u8; 32]) -> Self {
         assert!(3 * m <= n);
-        let mut g = Drbg { seed, counter: 0, buf: Vec::new() };
+        let mut g = Drbg {
+            seed,
+            counter: 0,
+            buf: Vec::new(),
+        };
         let linear = (0..rounds).map(|_| g.matrix(n, n)).collect();
         let key = (0..=rounds).map(|_| g.matrix(n, k)).collect();
         let constants = (0..rounds).map(|_| g.vec(n)).collect();
-        LowMc { n, k, m, rounds, linear, key, constants }
+        LowMc {
+            n,
+            k,
+            m,
+            rounds,
+            linear,
+            key,
+            constants,
+        }
     }
 
     /// The prototype instance: 128-bit block and key, 10 S-boxes.
@@ -148,7 +172,11 @@ impl LowMc {
     }
 
     pub fn encrypt(&self, key: &[u64], block: &[u64]) -> BitVec {
-        let mut s: BitVec = block.iter().zip(self.key[0].apply(key)).map(|(a, b)| a ^ b).collect();
+        let mut s: BitVec = block
+            .iter()
+            .zip(self.key[0].apply(key))
+            .map(|(a, b)| a ^ b)
+            .collect();
         for r in 0..self.rounds {
             for j in 0..self.m {
                 let (a, b, c) = (bit(&s, 3 * j), bit(&s, 3 * j + 1), bit(&s, 3 * j + 2));
@@ -175,8 +203,14 @@ impl LowMc {
         data.chunks(16)
             .enumerate()
             .flat_map(|(b, chunk)| {
-                let ks = bits_to_bytes(&self.encrypt(&key, &bytes_to_bits(&super::ctr_block(nonce, b as u32))));
-                chunk.iter().zip(ks).map(|(d, k)| d ^ k).collect::<Vec<u8>>()
+                let ks = bits_to_bytes(
+                    &self.encrypt(&key, &bytes_to_bits(&super::ctr_block(nonce, b as u32))),
+                );
+                chunk
+                    .iter()
+                    .zip(ks)
+                    .map(|(d, k)| d ^ k)
+                    .collect::<Vec<u8>>()
             })
             .collect()
     }
@@ -184,7 +218,10 @@ impl LowMc {
 
 /// Bit `8i + j` is bit `j` of byte `i`.
 pub fn bytes_to_bits(b: &[u8; 16]) -> BitVec {
-    alloc::vec![u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..].try_into().unwrap())]
+    alloc::vec![
+        u64::from_le_bytes(b[..8].try_into().unwrap()),
+        u64::from_le_bytes(b[8..].try_into().unwrap())
+    ]
 }
 
 pub fn bits_to_bytes(v: &[u64]) -> [u8; 16] {

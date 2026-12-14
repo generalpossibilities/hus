@@ -15,18 +15,21 @@
 
 use alloc::vec::Vec;
 
+use super::arith::to_int;
+use super::arith::{auth_from_bits, stored, Arith, Auth, Macs};
 use super::cipher::{decrypt_into_shares as body_into_shares, record_keystream};
 use super::custody::{cipher_key, decrypt_into_shares, SharedSecret};
 use super::fusion::{fuse, fuse_iris_only};
-use super::iris::{iris_counts_auth, iris_shift_counts, iris_shift_counts_ring, to_ring_irises, RingIris, SharedIris};
-use crate::iris::MIN_COMPARED_BITS;
-use super::arith::to_int;
-use super::arith::{auth_from_bits, stored, Arith, Auth, Macs};
+use super::iris::{
+    iris_counts_auth, iris_shift_counts, iris_shift_counts_ring, to_ring_irises, RingIris,
+    SharedIris,
+};
 use super::malicious::{check_macs, verify_macs, verify_then_open, Abort};
 use super::mcc::{mcc_match, mcc_match_ring, or_groups, to_ring_fingers, RingFinger, SharedFinger};
 use super::rss::{Bits, Engine};
 use crate::cipher::RecordCipher;
 use crate::fingerprint::mcc::{MccMatchParams, MccParams, MccTemplate};
+use crate::iris::MIN_COMPARED_BITS;
 use crate::iris::{IrisCode, DEFAULT_MAX_SHIFT};
 use crate::lattice::capsule::{self, Ciphertext, CIPHERTEXT_BYTES};
 
@@ -42,7 +45,12 @@ pub struct Layout {
 impl Default for Layout {
     /// Default iris codes (8 × 256 bits) and four fingers.
     fn default() -> Self {
-        Layout { iris_rows: 8, iris_row_bits: 256, fingers: 4, mcc: MccParams::default() }
+        Layout {
+            iris_rows: 8,
+            iris_row_bits: 256,
+            fingers: 4,
+            mcc: MccParams::default(),
+        }
     }
 }
 
@@ -63,14 +71,24 @@ impl Layout {
 }
 
 /// The matching template, made on the phone.
-pub fn encode_template(layout: &Layout, irises: &[IrisCode; 2], fingers: &[MccTemplate]) -> Vec<u8> {
+pub fn encode_template(
+    layout: &Layout,
+    irises: &[IrisCode; 2],
+    fingers: &[MccTemplate],
+) -> Vec<u8> {
     assert_eq!(fingers.len(), layout.fingers);
     let mut bits: Vec<bool> = Vec::with_capacity(layout.bits());
     for c in irises {
         let b = c.bits();
-        assert_eq!((b.rows(), b.row_bits()), (layout.iris_rows, layout.iris_row_bits));
+        assert_eq!(
+            (b.rows(), b.row_bits()),
+            (layout.iris_rows, layout.iris_row_bits)
+        );
         let all = |f: &dyn Fn(Option<bool>) -> bool| -> Vec<bool> {
-            (0..b.rows()).flat_map(|r| (0..b.row_bits()).map(move |p| (r, p))).map(|(r, p)| f(b.bit(r, p))).collect()
+            (0..b.rows())
+                .flat_map(|r| (0..b.row_bits()).map(move |p| (r, p)))
+                .map(|(r, p)| f(b.bit(r, p)))
+                .collect()
         };
         bits.extend(all(&|v| v == Some(true)));
         bits.extend(all(&|v| v.is_some()));
@@ -97,13 +115,22 @@ pub struct Record {
 
 impl Record {
     /// Encrypt a matching template under the committee's public key.
-    pub fn seal(pk: &capsule::PublicKey, cipher: &RecordCipher, template: &[u8], rng: &mut impl rand::RngCore) -> Self {
+    pub fn seal(
+        pk: &capsule::PublicKey,
+        cipher: &RecordCipher,
+        template: &[u8],
+        rng: &mut impl rand::RngCore,
+    ) -> Self {
         let mut nonce = [0u8; 12];
         rng.fill_bytes(&mut nonce);
         let (mut key, ct) = capsule::seal(pk, rng);
         let body = cipher.ctr(&key, &nonce, template);
         zeroize::Zeroize::zeroize(&mut key);
-        Record { capsule: ct.to_bytes(), nonce, body }
+        Record {
+            capsule: ct.to_bytes(),
+            nonce,
+            body,
+        }
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -126,17 +153,30 @@ impl Record {
         }
         Some(Record {
             capsule: b[..CIPHERTEXT_BYTES].to_vec(),
-            nonce: b[CIPHERTEXT_BYTES..CIPHERTEXT_BYTES + 12].try_into().unwrap(),
+            nonce: b[CIPHERTEXT_BYTES..CIPHERTEXT_BYTES + 12]
+                .try_into()
+                .unwrap(),
             body: b[CIPHERTEXT_BYTES + 12..].to_vec(),
         })
     }
 }
 
 /// Decrypt a record into template shares (lane `8·byte + bit`).
-pub fn open_record(e: &mut Engine, sk: &SharedSecret, cipher: &RecordCipher, r: &Record) -> Option<Bits> {
+pub fn open_record(
+    e: &mut Engine,
+    sk: &SharedSecret,
+    cipher: &RecordCipher,
+    r: &Record,
+) -> Option<Bits> {
     let ct = Ciphertext::from_bytes(&r.capsule)?;
     let key = decrypt_into_shares(e, sk, &ct);
-    let ks = record_keystream(e, cipher, &cipher_key(&key), &r.nonce, r.body.len().div_ceil(16));
+    let ks = record_keystream(
+        e,
+        cipher,
+        &cipher_key(&key),
+        &r.nonce,
+        r.body.len().div_ceil(16),
+    );
     Some(body_into_shares(&ks, &r.body))
 }
 
@@ -153,7 +193,11 @@ pub fn split(layout: &Layout, bits: &Bits) -> ([SharedIris; 2], Vec<SharedFinger
     let fingers = (0..layout.fingers)
         .map(|f| {
             let at = base + f * layout.finger_bits();
-            SharedFinger { planes: (0..nb).map(|t| bits.gather(&(0..m).map(|c| at + c * nb + t).collect::<Vec<_>>())).collect() }
+            SharedFinger {
+                planes: (0..nb)
+                    .map(|t| bits.gather(&(0..m).map(|c| at + c * nb + t).collect::<Vec<_>>()))
+                    .collect(),
+            }
         })
         .collect();
     ([iris(0), iris(1)], fingers)
@@ -187,7 +231,12 @@ pub fn match_records(
     let mut mark = (trace::Clock::now(), e.and_gates, e.rounds);
     let mut phase = |e: &Engine, name: &str| {
         if trace {
-            trace::line(&alloc::format!("phase {name:<10} {:>7.2} s {:>11} ANDs {:>4} rounds", mark.0.secs(), e.and_gates - mark.1, e.rounds - mark.2));
+            trace::line(&alloc::format!(
+                "phase {name:<10} {:>7.2} s {:>11} ANDs {:>4} rounds",
+                mark.0.secs(),
+                e.and_gates - mark.1,
+                e.rounds - mark.2
+            ));
         }
         mark = (trace::Clock::now(), e.and_gates, e.rounds);
     };
@@ -215,12 +264,28 @@ pub fn match_records(
     let fingers = mcc_match(e, &finger_pairs, &mp);
     phase(e, "mcc");
     let reference = 0.85 * layout.iris_bits() as f32;
-    let score = fuse(e, 1, &counts, reference, &fingers, nf.len(), sf.len(), threshold);
+    let score = fuse(
+        e,
+        1,
+        &counts,
+        reference,
+        &fingers,
+        nf.len(),
+        sf.len(),
+        threshold,
+    );
     phase(e, "fuse");
     let opened = verify_then_open(e, coin, &score.duplicate)?;
     phase(e, "verify");
     e.log = None;
-    Ok((opened[0], JobCost { and_gates: e.and_gates - g0, rounds: e.rounds - r0, sent_bits: e.sent_bits - s0 }))
+    Ok((
+        opened[0],
+        JobCost {
+            and_gates: e.and_gates - g0,
+            rounds: e.rounds - r0,
+            sent_bits: e.sent_bits - s0,
+        },
+    ))
 }
 
 /// [`match_records`] with the sums of products on the ring
@@ -273,20 +338,39 @@ pub fn match_records_ring(
             iris_pairs.push((&irises[i], &irises[2 + j]));
         }
     }
-    let finger_pairs: Vec<(&RingFinger, &RingFinger)> = rnf.iter().flat_map(|a| rsf.iter().map(move |b| (a, b))).collect();
+    let finger_pairs: Vec<(&RingFinger, &RingFinger)> = rnf
+        .iter()
+        .flat_map(|a| rsf.iter().map(move |b| (a, b)))
+        .collect();
     let counts = iris_shift_counts_ring(e, &mut macs, &iris_pairs, DEFAULT_MAX_SHIFT, 2);
     phase(e, "iris");
     let fingers = mcc_match_ring(e, &mut macs, &finger_pairs, &MccMatchParams::default());
     phase(e, "mcc");
     let reference = 0.85 * layout.iris_bits() as f32;
-    let score = fuse(e, 1, &counts, reference, &fingers, nf.len(), sf.len(), threshold);
+    let score = fuse(
+        e,
+        1,
+        &counts,
+        reference,
+        &fingers,
+        nf.len(),
+        sf.len(),
+        threshold,
+    );
     phase(e, "fuse");
     verify_macs(e, &mut macs, coin)?;
     phase(e, "macs");
     let opened = verify_then_open(e, coin, &score.duplicate)?;
     phase(e, "verify");
     e.log = None;
-    Ok((opened[0], JobCost { and_gates: e.and_gates - g0, rounds: e.rounds - r0, sent_bits: e.sent_bits - s0 }))
+    Ok((
+        opened[0],
+        JobCost {
+            and_gates: e.and_gates - g0,
+            rounds: e.rounds - r0,
+            sent_bits: e.sent_bits - s0,
+        },
+    ))
 }
 
 /// Candidates compared per batch in [`screen`]: bounds memory (about
@@ -308,9 +392,20 @@ fn to_ring(e: &mut Engine, macs: &mut Macs, layout: &Layout, templates: &[Bits])
     if templates.is_empty() {
         return Vec::new();
     }
-    let parts: Vec<([SharedIris; 2], Vec<SharedFinger>)> = templates.iter().map(|t| split(layout, t)).collect();
-    let codes = Bits::concat(&parts.iter().flat_map(|(i, _)| i.iter().map(|x| &x.code)).collect::<Vec<_>>());
-    let masks = Bits::concat(&parts.iter().flat_map(|(i, _)| i.iter().map(|x| &x.mask)).collect::<Vec<_>>());
+    let parts: Vec<([SharedIris; 2], Vec<SharedFinger>)> =
+        templates.iter().map(|t| split(layout, t)).collect();
+    let codes = Bits::concat(
+        &parts
+            .iter()
+            .flat_map(|(i, _)| i.iter().map(|x| &x.code))
+            .collect::<Vec<_>>(),
+    );
+    let masks = Bits::concat(
+        &parts
+            .iter()
+            .flat_map(|(i, _)| i.iter().map(|x| &x.mask))
+            .collect::<Vec<_>>(),
+    );
     let masked = e.and(&codes, &masks);
     let ib = layout.iris_bits();
     let mut inputs: Vec<Bits> = Vec::new();
@@ -326,12 +421,18 @@ fn to_ring(e: &mut Engine, macs: &mut Macs, layout: &Layout, templates: &[Bits])
     }
     let ring = auth_from_bits(e, macs, &inputs.iter().collect::<Vec<_>>());
     let per = 4 + layout.fingers * layout.mcc.bits();
-    ring.chunks(per).map(|c| Auth::concat(&c.iter().collect::<Vec<_>>())).collect()
+    ring.chunks(per)
+        .map(|c| Auth::concat(&c.iter().collect::<Vec<_>>()))
+        .collect()
 }
 
 /// The irises and fingers of a template's ring values.
 fn ring_parts(layout: &Layout, flat: &Auth) -> (Vec<RingIris>, Vec<RingFinger>) {
-    let (ib, nb, m) = (layout.iris_bits(), layout.mcc.bits(), layout.mcc.max_cylinders);
+    let (ib, nb, m) = (
+        layout.iris_bits(),
+        layout.mcc.bits(),
+        layout.mcc.max_cylinders,
+    );
     let irises = (0..2)
         .map(|eye| RingIris {
             rows: layout.iris_rows,
@@ -341,7 +442,11 @@ fn ring_parts(layout: &Layout, flat: &Auth) -> (Vec<RingIris>, Vec<RingFinger>) 
         })
         .collect();
     let fingers = (0..layout.fingers)
-        .map(|f| RingFinger { planes: (0..nb).map(|t| flat.slice(4 * ib + (f * nb + t) * m, m)).collect() })
+        .map(|f| RingFinger {
+            planes: (0..nb)
+                .map(|t| flat.slice(4 * ib + (f * nb + t) * m, m))
+                .collect(),
+        })
         .collect();
     (irises, fingers)
 }
@@ -490,7 +595,11 @@ fn stage1_group(
     super::dzk::verify_gates(e, sub_coin(&coin, b"stage1-gates"))?;
     let opened = super::dzk::open_checked(e, &bits)?;
     e.log = None;
-    Ok(range.zip(opened).filter(|(_, c)| *c).map(|(k, _)| k).collect())
+    Ok(range
+        .zip(opened)
+        .filter(|(_, c)| *c)
+        .map(|(k, _)| k)
+        .collect())
 }
 
 /// One shared bit per position: its tag matches none of `revoked`. The tag
@@ -498,11 +607,17 @@ fn stage1_group(
 /// check), turned into bits (the low bit of each), and compared with every
 /// revoked tag; nothing is opened, so no one learns which position was
 /// revoked.
-fn not_revoked(e: &mut Engine, macs: &mut Macs, tags: &[Arith], revoked: &[[bool; TAG_BITS]]) -> Bits {
+fn not_revoked(
+    e: &mut Engine,
+    macs: &mut Macs,
+    tags: &[Arith],
+    revoked: &[[bool; TAG_BITS]],
+) -> Bits {
     let n = tags.len();
-    let auth = super::arith::authenticate(e, macs, &Arith::concat(&tags.iter().collect::<Vec<_>>()));
+    let auth =
+        super::arith::authenticate(e, macs, &Arith::concat(&tags.iter().collect::<Vec<_>>()));
     let bits = to_int(e, &auth.v, 1).planes.pop().unwrap(); // lane p·TAG_BITS + t
-    // For revoked r, lane (r, p, t) is 1 where the bits differ.
+                                                            // For revoked r, lane (r, p, t) is 1 where the bits differ.
     let differ: Vec<Bits> = revoked
         .iter()
         .map(|tag| {
@@ -510,8 +625,12 @@ fn not_revoked(e: &mut Engine, macs: &mut Macs, tags: &[Arith], revoked: &[[bool
             bits.xor(&Bits::public(&mask))
         })
         .collect();
-    let mismatch = or_groups(e, &Bits::concat(&differ.iter().collect::<Vec<_>>()), TAG_BITS); // lane (r, p)
-    // Revoked if some r has no mismatch: alive = AND over r of mismatch.
+    let mismatch = or_groups(
+        e,
+        &Bits::concat(&differ.iter().collect::<Vec<_>>()),
+        TAG_BITS,
+    ); // lane (r, p)
+       // Revoked if some r has no mismatch: alive = AND over r of mismatch.
     let r = revoked.len();
     let by_pos: Vec<usize> = (0..n * r).map(|l| (l % r) * n + l / r).collect(); // lane (p, r)
     or_groups(e, &mismatch.gather(&by_pos).not(), r).not()
@@ -521,7 +640,13 @@ fn not_revoked(e: &mut Engine, macs: &mut Macs, tags: &[Arith], revoked: &[[bool
 /// close at some shift" ([`STAGE1_NUM`]/[`STAGE1_DEN`]). The counts are dot
 /// products on the ring (stored irises as second operands, no MACs
 /// needed); only the two signs per lane go back to bits.
-fn iris_screen(e: &mut Engine, macs: &mut Macs, layout: &Layout, ni: &[RingIris], shuffled: &[Arith]) -> Bits {
+fn iris_screen(
+    e: &mut Engine,
+    macs: &mut Macs,
+    layout: &Layout,
+    ni: &[RingIris],
+    shuffled: &[Arith],
+) -> Bits {
     let mut out = Vec::new();
     for chunk in shuffled.chunks(STAGE1_CHUNK) {
         let flats: Vec<Auth> = chunk.iter().map(stored).collect();
@@ -537,7 +662,10 @@ fn iris_screen(e: &mut Engine, macs: &mut Macs, layout: &Layout, ni: &[RingIris]
         let (both, shifts) = iris_counts_auth(e, macs, &pairs, DEFAULT_MAX_SHIFT, 2);
         let lanes = both.lanes() / 2;
         let (d, n) = (both.slice(0, lanes), both.slice(lanes, lanes));
-        let close = n.scale(STAGE1_NUM).sub(&d.scale(STAGE1_DEN)).add_const(macs, u64::MAX);
+        let close = n
+            .scale(STAGE1_NUM)
+            .sub(&d.scale(STAGE1_DEN))
+            .add_const(macs, u64::MAX);
         let enough = n.add_const(macs, (MIN_COMPARED_BITS as u64).wrapping_neg());
         // |3n|, |8d| ≤ 8·2048 < 2¹⁵: 16 bits hold both signs.
         let int = to_int(e, &Arith::concat(&[&close.v, &enough.v]), 16);
@@ -573,7 +701,9 @@ pub fn screen(
     threshold: u32,
     coin: [u8; 32],
 ) -> Result<Screening, Abort> {
-    screen_epoch(e, sk, cipher, layout, new, None, candidates, threshold, coin)
+    screen_epoch(
+        e, sk, cipher, layout, new, None, candidates, threshold, coin,
+    )
 }
 
 /// The epoch's shuffled store for [`screen_epoch`], and the engines that
@@ -651,10 +781,15 @@ pub fn screen_epoch(
         let g = st.groups.len().clamp(1, n.max(1));
         let per = n.div_ceil(g);
         let ni_ref = &ni;
-        assert!(st.revoked.len() <= MAX_REVOKED_PER_EPOCH, "too many revocations for one epoch; reshuffle");
+        assert!(
+            st.revoked.len() <= MAX_REVOKED_PER_EPOCH,
+            "too many revocations for one epoch; reshuffle"
+        );
         let revoked_tags: Vec<[bool; TAG_BITS]> = st.revoked.iter().map(member_tag).collect();
         let rt = &revoked_tags;
-        type GroupRun<'a> = alloc::boxed::Box<dyn FnOnce() -> (Result<Vec<usize>, Abort>, (u64, u64, u64)) + Send + 'a>;
+        type GroupRun<'a> = alloc::boxed::Box<
+            dyn FnOnce() -> (Result<Vec<usize>, Abort>, (u64, u64, u64)) + Send + 'a,
+        >;
         let jobs: Vec<GroupRun> = st.groups[..g]
             .iter_mut()
             .enumerate()
@@ -666,7 +801,14 @@ pub fn screen_epoch(
                 alloc::boxed::Box::new(move || {
                     let before = (ge.and_gates, ge.rounds, ge.sent_bits);
                     let r = stage1_group(ge, m, layout, ni_ref, src, lo..hi, rt, gc);
-                    (r, (ge.and_gates - before.0, ge.rounds - before.1, ge.sent_bits - before.2))
+                    (
+                        r,
+                        (
+                            ge.and_gates - before.0,
+                            ge.rounds - before.1,
+                            ge.sent_bits - before.2,
+                        ),
+                    )
                 }) as GroupRun
             })
             .collect();
@@ -683,7 +825,10 @@ pub fn screen_epoch(
             close.extend(r?);
         }
         close.sort_unstable();
-        loaded = close.iter().map(|&k| st.source.position(k, layout).slice(0, iris_values(layout))).collect();
+        loaded = close
+            .iter()
+            .map(|&k| st.source.position(k, layout).slice(0, iris_values(layout)))
+            .collect();
         phase(e, "stage 1");
     }
     let mut verdicts = Vec::new();
@@ -702,7 +847,13 @@ pub fn screen_epoch(
         }
         let counts = iris_shift_counts_ring(e, &mut macs, &pairs, DEFAULT_MAX_SHIFT, 2);
         let reference = 0.85 * layout.iris_bits() as f32;
-        verdicts.push(fuse_iris_only(e, loaded.len(), &counts, reference, threshold));
+        verdicts.push(fuse_iris_only(
+            e,
+            loaded.len(),
+            &counts,
+            reference,
+            threshold,
+        ));
         phase(e, "stage 2");
     }
     let all: Vec<Candidate> = recent.to_vec();
@@ -733,7 +884,8 @@ pub fn screen_epoch(
             })
             .collect();
         phase(e, "candidates");
-        let parts: Vec<(Vec<RingIris>, Vec<RingFinger>)> = flats.iter().map(|f| ring_parts(layout, f)).collect();
+        let parts: Vec<(Vec<RingIris>, Vec<RingFinger>)> =
+            flats.iter().map(|f| ring_parts(layout, f)).collect();
         let mut iris_pairs = Vec::new();
         let mut finger_pairs = Vec::new();
         for (si, sf) in &parts {
@@ -752,13 +904,26 @@ pub fn screen_epoch(
         let fingers = mcc_match_ring(e, &mut macs, &finger_pairs, &MccMatchParams::default());
         phase(e, "compare");
         let reference = 0.85 * layout.iris_bits() as f32;
-        let score = fuse(e, chunk.len(), &counts, reference, &fingers, layout.fingers, layout.fingers, threshold);
+        let score = fuse(
+            e,
+            chunk.len(),
+            &counts,
+            reference,
+            &fingers,
+            layout.fingers,
+            layout.fingers,
+            threshold,
+        );
         verdicts.push(score.duplicate);
         phase(e, "fuse");
     }
     // 4. One bit: any candidate.
     let joined = Bits::concat(&verdicts.iter().collect::<Vec<_>>());
-    let duplicate = if joined.lanes == 0 { Bits::zero(1) } else { or_groups(e, &joined, joined.lanes) };
+    let duplicate = if joined.lanes == 0 {
+        Bits::zero(1)
+    } else {
+        or_groups(e, &joined, joined.lanes)
+    };
     verify_macs(e, &mut macs, coin)?;
     let opened = verify_then_open(e, coin, &duplicate)?;
     phase(e, "verify");
@@ -797,7 +962,10 @@ pub fn shares_from_bytes(me: usize, b: &[u8], lanes: usize) -> Option<Arith> {
     }
     let mut a = Arith::zero(lanes);
     for (k, p) in [me, (me + 1) % 3].into_iter().enumerate() {
-        a.parts[p] = b[2 * k * lanes..2 * (k + 1) * lanes].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]) as u64).collect();
+        a.parts[p] = b[2 * k * lanes..2 * (k + 1) * lanes]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]) as u64)
+            .collect();
     }
     Some(a)
 }
@@ -818,8 +986,16 @@ pub fn demo_template(layout: &Layout, eyes: u64, id: u64, visit: u64) -> Vec<u8>
         Scene::standard()
     } else {
         Scene {
-            pupil: Circle { x: 300.0, y: 252.0, r: 50.0 },
-            iris: Circle { x: 303.0, y: 249.0, r: 112.0 },
+            pupil: Circle {
+                x: 300.0,
+                y: 252.0,
+                r: 50.0,
+            },
+            iris: Circle {
+                x: 303.0,
+                y: 249.0,
+                r: 112.0,
+            },
             rotation: 0.04,
             noise: 6.0,
             upper_lid: Some(249.0 - 0.65 * 112.0),
@@ -829,19 +1005,40 @@ pub fn demo_template(layout: &Layout, eyes: u64, id: u64, visit: u64) -> Vec<u8>
     };
     let iris = |t: u64| {
         let px = render(&Texture::new(t), &scene);
-        iris_code(&GrayImage::new(scene.width, scene.height, &px).unwrap(), &IrisCodeParams::default()).unwrap().0
+        iris_code(
+            &GrayImage::new(scene.width, scene.height, &px).unwrap(),
+            &IrisCodeParams::default(),
+        )
+        .unwrap()
+        .0
     };
     let irises = [iris(1000 + 2 * eyes), iris(1001 + 2 * eyes)];
     let fingers: Vec<MccTemplate> = (0..layout.fingers as u64)
         .map(|k| {
             let seed = 9700 + 4 * id + k;
             let press = if visit == 0 {
-                Press { seed, ..Press::clean() }
+                Press {
+                    seed,
+                    ..Press::clean()
+                }
             } else {
-                Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 60 + seed }
+                Press {
+                    rotation: 0.15,
+                    dx: 10.0,
+                    dy: -8.0,
+                    distortion: 2.0,
+                    noise: 9.0,
+                    dry: 0.2,
+                    seed: 60 + seed,
+                }
             };
             let px = impression(&master(seed), &press);
-            mcc_template(fingerprint_template(&FingerImage::new(IMP_W, IMP_H, &px).unwrap()).unwrap().minutiae(), &layout.mcc)
+            mcc_template(
+                fingerprint_template(&FingerImage::new(IMP_W, IMP_H, &px).unwrap())
+                    .unwrap()
+                    .minutiae(),
+                &layout.mcc,
+            )
         })
         .collect();
     encode_template(layout, &irises, &fingers)
@@ -854,7 +1051,9 @@ fn run_all<T: Send>(jobs: Vec<alloc::boxed::Box<dyn FnOnce() -> T + Send + '_>>)
     {
         std::thread::scope(|s| {
             let hs: Vec<_> = jobs.into_iter().map(|j| s.spawn(j)).collect();
-            hs.into_iter().map(|h| h.join().expect("a stage-1 group panicked")).collect()
+            hs.into_iter()
+                .map(|h| h.join().expect("a stage-1 group panicked"))
+                .collect()
         })
     }
     #[cfg(not(feature = "std"))]
@@ -921,7 +1120,9 @@ mod tests {
         let mut rng = rand::rngs::StdRng::seed_from_u64(115);
         let t = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
         let r = Record::seal(&pk, &cipher, &template(&layout, 81, 81, 0), &mut rng);
-        let one = screen(&mut e, &sk, &cipher, &layout, &r, &[], t, [116; 32]).unwrap().new_shares;
+        let one = screen(&mut e, &sk, &cipher, &layout, &r, &[], t, [116; 32])
+            .unwrap()
+            .new_shares;
         let probe = Record::seal(&pk, &cipher, &template(&layout, 85, 85, 1), &mut rng);
         let mut prev: Option<(u64, u64, f64)> = None;
         for n in [64usize, 320] {
@@ -929,7 +1130,22 @@ mod tests {
             let store = vec![ep; n];
             let mut groups = vec![e.fork(0, None)];
             let t0 = std::time::Instant::now();
-            let s = screen_epoch(&mut e, &sk, &cipher, &layout, &probe, Some(Stage1 { source: &store, groups: &mut groups, revoked: &[] }), &[], t, [117; 32]).unwrap();
+            let s = screen_epoch(
+                &mut e,
+                &sk,
+                &cipher,
+                &layout,
+                &probe,
+                Some(Stage1 {
+                    source: &store,
+                    groups: &mut groups,
+                    revoked: &[],
+                }),
+                &[],
+                t,
+                [117; 32],
+            )
+            .unwrap();
             let secs = t0.elapsed().as_secs_f64();
             assert!(!s.duplicate && s.close.is_empty());
             if let Some((b, g, t)) = prev {
@@ -944,13 +1160,32 @@ mod tests {
             prev = Some((s.cost.sent_bits, s.cost.and_gates, secs));
         }
         // The same 320 positions in 1, 2 and 4 concurrent groups.
-        let store = vec![Arith::concat(&[&one.slice(0, iris_values(&layout)), &tag_values(&[0; 32])]); 320];
+        let store =
+            vec![Arith::concat(&[&one.slice(0, iris_values(&layout)), &tag_values(&[0; 32])]); 320];
         for g in [1u64, 2, 4] {
             let mut groups: Vec<Engine> = (0..g).map(|i| e.fork(i, None)).collect();
             let t0 = std::time::Instant::now();
-            let s = screen_epoch(&mut e, &sk, &cipher, &layout, &probe, Some(Stage1 { source: &store, groups: &mut groups, revoked: &[] }), &[], t, [118; 32]).unwrap();
+            let s = screen_epoch(
+                &mut e,
+                &sk,
+                &cipher,
+                &layout,
+                &probe,
+                Some(Stage1 {
+                    source: &store,
+                    groups: &mut groups,
+                    revoked: &[],
+                }),
+                &[],
+                t,
+                [118; 32],
+            )
+            .unwrap();
             assert!(!s.duplicate && s.close.is_empty());
-            std::println!("320 positions in {g} group(s): {:.2} s for the whole job", t0.elapsed().as_secs_f64());
+            std::println!(
+                "320 positions in {g} group(s): {:.2} s for the whole job",
+                t0.elapsed().as_secs_f64()
+            );
         }
     }
 
@@ -959,16 +1194,23 @@ mod tests {
         use super::super::arith::Macs;
         use super::super::malicious::verify_macs;
         use super::super::shuffle::shuffle_block;
-        let layout = Layout { fingers: 2, ..Layout::default() };
+        let layout = Layout {
+            fingers: 2,
+            ..Layout::default()
+        };
         let cipher = RecordCipher::RECORDS;
         let mut e = Engine::new([90; 32]);
         let (pk, sk) = super::super::custody::dkg(&mut e, &[91; 32], [92; 32]).unwrap();
         let mut rng = rand::rngs::StdRng::seed_from_u64(95);
         let t = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
-        let seal = |rng: &mut rand::rngs::StdRng, eyes, id, visit| Record::seal(&pk, &cipher, &template(&layout, eyes, id, visit), rng);
+        let seal = |rng: &mut rand::rngs::StdRng, eyes, id, visit| {
+            Record::seal(&pk, &cipher, &template(&layout, eyes, id, visit), rng)
+        };
         let keep = |a: &Arith| -> Arith {
             let mut b = a.clone();
-            b.parts.iter_mut().for_each(|p| p.iter_mut().for_each(|v| *v &= 0xffff));
+            b.parts
+                .iter_mut()
+                .for_each(|p| p.iter_mut().for_each(|v| *v &= 0xffff));
             b
         };
         // Four enrolled people, their kept shares shuffled for the epoch.
@@ -977,7 +1219,20 @@ mod tests {
             .enumerate()
             .map(|(k, &id)| {
                 let r = seal(&mut rng, id, id, 0);
-                keep(&screen(&mut e, &sk, &cipher, &layout, &r, &[], t, [100 + k as u8; 32]).unwrap().new_shares)
+                keep(
+                    &screen(
+                        &mut e,
+                        &sk,
+                        &cipher,
+                        &layout,
+                        &r,
+                        &[],
+                        t,
+                        [100 + k as u8; 32],
+                    )
+                    .unwrap()
+                    .new_shares,
+                )
             })
             .collect();
         let mut macs = Macs::new(&mut e);
@@ -986,39 +1241,165 @@ mod tests {
         let irises: Vec<Arith> = enrolled
             .iter()
             .enumerate()
-            .map(|(k, a)| Arith::concat(&[&a.slice(0, iris_values(&layout)), &tag_values(&[k as u8; 32])]))
+            .map(|(k, a)| {
+                Arith::concat(&[
+                    &a.slice(0, iris_values(&layout)),
+                    &tag_values(&[k as u8; 32]),
+                ])
+            })
             .collect();
-        let shuffled: Vec<Arith> = shuffle_block(&mut e, &mut macs, &irises, b"test epoch", 0).iter().map(keep).collect();
+        let shuffled: Vec<Arith> = shuffle_block(&mut e, &mut macs, &irises, b"test epoch", 0)
+            .iter()
+            .map(keep)
+            .collect();
         verify_macs(&mut e, &mut macs, [96; 32]).unwrap();
 
         let again = seal(&mut rng, 80, 80, 1);
         let mut groups: Vec<Engine> = (0..3).map(|g| e.fork(g, None)).collect();
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &shuffled, groups: &mut groups, revoked: &[] }), &[], t, [97; 32]).unwrap();
+        let s = screen_epoch(
+            &mut e,
+            &sk,
+            &cipher,
+            &layout,
+            &again,
+            Some(Stage1 {
+                source: &shuffled,
+                groups: &mut groups,
+                revoked: &[],
+            }),
+            &[],
+            t,
+            [97; 32],
+        )
+        .unwrap();
         assert!(s.duplicate, "the same person, found through stage 1");
         assert_eq!(s.close.len(), 1, "one close position: {:?}", s.close);
         let one = s.cost;
         let stranger = seal(&mut rng, 84, 84, 1);
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &stranger, Some(Stage1 { source: &shuffled, groups: &mut groups, revoked: &[] }), &[], t, [98; 32]).unwrap();
-        assert!(!s.duplicate && s.close.is_empty(), "a stranger: nothing close ({:?})", s.close);
+        let s = screen_epoch(
+            &mut e,
+            &sk,
+            &cipher,
+            &layout,
+            &stranger,
+            Some(Stage1 {
+                source: &shuffled,
+                groups: &mut groups,
+                revoked: &[],
+            }),
+            &[],
+            t,
+            [98; 32],
+        )
+        .unwrap();
+        assert!(
+            !s.duplicate && s.close.is_empty(),
+            "a stranger: nothing close ({:?})",
+            s.close
+        );
         let none = s.cost;
         // Enrolled since the shuffle: compared in full as recent.
-        let others: Vec<Arith> = shuffled.iter().filter(|a| !a.parts.is_empty()).cloned().collect();
-        let without: Vec<Arith> = others.into_iter().enumerate().filter(|(k, _)| *k != 0).map(|(_, a)| a).collect();
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &without, groups: &mut groups, revoked: &[] }), &[Candidate::Shares(&enrolled[0])], t, [99; 32]).unwrap();
+        let others: Vec<Arith> = shuffled
+            .iter()
+            .filter(|a| !a.parts.is_empty())
+            .cloned()
+            .collect();
+        let without: Vec<Arith> = others
+            .into_iter()
+            .enumerate()
+            .filter(|(k, _)| *k != 0)
+            .map(|(_, a)| a)
+            .collect();
+        let s = screen_epoch(
+            &mut e,
+            &sk,
+            &cipher,
+            &layout,
+            &again,
+            Some(Stage1 {
+                source: &without,
+                groups: &mut groups,
+                revoked: &[],
+            }),
+            &[Candidate::Shares(&enrolled[0])],
+            t,
+            [99; 32],
+        )
+        .unwrap();
         assert!(s.duplicate, "found among the recent");
         // Person 80 (member 0) revoked since the shuffle: masked by tag, so
         // their return finds nothing close, and a stranger is unaffected.
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &shuffled, groups: &mut groups, revoked: &[[0; 32]] }), &[], t, [103; 32]).unwrap();
-        assert!(!s.duplicate && s.close.is_empty(), "a revoked member no longer counts ({:?})", s.close);
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &again, Some(Stage1 { source: &shuffled, groups: &mut groups, revoked: &[[1; 32], [9; 32]] }), &[], t, [104; 32]).unwrap();
-        assert!(s.duplicate && s.close.len() == 1, "other revocations leave person 80 in place");
+        let s = screen_epoch(
+            &mut e,
+            &sk,
+            &cipher,
+            &layout,
+            &again,
+            Some(Stage1 {
+                source: &shuffled,
+                groups: &mut groups,
+                revoked: &[[0; 32]],
+            }),
+            &[],
+            t,
+            [103; 32],
+        )
+        .unwrap();
+        assert!(
+            !s.duplicate && s.close.is_empty(),
+            "a revoked member no longer counts ({:?})",
+            s.close
+        );
+        let s = screen_epoch(
+            &mut e,
+            &sk,
+            &cipher,
+            &layout,
+            &again,
+            Some(Stage1 {
+                source: &shuffled,
+                groups: &mut groups,
+                revoked: &[[1; 32], [9; 32]],
+            }),
+            &[],
+            t,
+            [104; 32],
+        )
+        .unwrap();
+        assert!(
+            s.duplicate && s.close.len() == 1,
+            "other revocations leave person 80 in place"
+        );
         // Behind patterned lenses: stage 1 can't see the irises, so only the
         // full screen (the flagged path) catches it.
         let lenses = seal(&mut rng, 95, 80, 1);
-        let s = screen_epoch(&mut e, &sk, &cipher, &layout, &lenses, Some(Stage1 { source: &shuffled, groups: &mut groups, revoked: &[] }), &[], t, [101; 32]).unwrap();
-        assert!(!s.duplicate && s.close.is_empty(), "lenses pass the two-stage screen: the residual risk");
+        let s = screen_epoch(
+            &mut e,
+            &sk,
+            &cipher,
+            &layout,
+            &lenses,
+            Some(Stage1 {
+                source: &shuffled,
+                groups: &mut groups,
+                revoked: &[],
+            }),
+            &[],
+            t,
+            [101; 32],
+        )
+        .unwrap();
+        assert!(
+            !s.duplicate && s.close.is_empty(),
+            "lenses pass the two-stage screen: the residual risk"
+        );
         let all: Vec<Candidate> = enrolled.iter().map(Candidate::Shares).collect();
-        assert!(screen(&mut e, &sk, &cipher, &layout, &lenses, &all, t, [102; 32]).unwrap().duplicate, "the flagged path catches it");
+        assert!(
+            screen(&mut e, &sk, &cipher, &layout, &lenses, &all, t, [102; 32])
+                .unwrap()
+                .duplicate,
+            "the flagged path catches it"
+        );
         std::println!(
             "two-stage, 4 shuffled positions, 2 fingers: nothing close {} KiB, {} ANDs; one close {} KiB, {} ANDs (all three operators)",
             none.sent_bits / 8 / 1024,
@@ -1030,7 +1411,10 @@ mod tests {
 
     #[test]
     fn a_simulated_committee_matches_records_from_the_chain() {
-        let layout = Layout { fingers: 2, ..Layout::default() };
+        let layout = Layout {
+            fingers: 2,
+            ..Layout::default()
+        };
         let cipher = RecordCipher::RECORDS;
         let mut e = Engine::new([70; 32]);
         let (pk, sk) = super::super::custody::dkg(&mut e, &[71; 32], [72; 32]).unwrap();
@@ -1041,46 +1425,119 @@ mod tests {
         assert_eq!(Record::from_bytes(&again.to_bytes()).unwrap(), again);
         // Only a body of the job's layout is taken.
         let lay = Layout::default();
-        let fit = Record { capsule: vec![0; CIPHERTEXT_BYTES], nonce: [0; 12], body: vec![0; lay.bytes()] };
+        let fit = Record {
+            capsule: vec![0; CIPHERTEXT_BYTES],
+            nonce: [0; 12],
+            body: vec![0; lay.bytes()],
+        };
         assert!(Record::from_bytes_for(&fit.to_bytes(), &lay).is_some());
         for n in [lay.bytes() - 1, lay.bytes() + 1] {
-            let off = Record { body: vec![0; n], ..fit.clone() };
-            assert!(Record::from_bytes(&off.to_bytes()).is_some() && Record::from_bytes_for(&off.to_bytes(), &lay).is_none());
+            let off = Record {
+                body: vec![0; n],
+                ..fit.clone()
+            };
+            assert!(
+                Record::from_bytes(&off.to_bytes()).is_some()
+                    && Record::from_bytes_for(&off.to_bytes(), &lay).is_none()
+            );
         }
-        let three = Layout { fingers: 3, ..Layout::default() };
-        assert!(Record::from_bytes_for(&fit.to_bytes(), &three).is_none(), "a four-finger record in a three-finger registry");
+        let three = Layout {
+            fingers: 3,
+            ..Layout::default()
+        };
+        assert!(
+            Record::from_bytes_for(&fit.to_bytes(), &three).is_none(),
+            "a four-finger record in a three-finger registry"
+        );
         let t = threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
-        let (dup, cost) = match_records(&mut e, &sk, &cipher, &layout, &stored, &again, t, [76; 32]).unwrap();
+        let (dup, cost) =
+            match_records(&mut e, &sk, &cipher, &layout, &stored, &again, t, [76; 32]).unwrap();
         assert!(dup, "the same person");
         assert!(cost.and_gates > 0);
-        let (dup, _) = match_records(&mut e, &sk, &cipher, &layout, &stored, &stranger, t, [77; 32]).unwrap();
+        let (dup, _) = match_records(
+            &mut e, &sk, &cipher, &layout, &stored, &stranger, t, [77; 32],
+        )
+        .unwrap();
         assert!(!dup, "a stranger");
 
         // The same decisions with the sums of products on the ring.
-        let (dup, ring) = match_records_ring(&mut e, &sk, &cipher, &layout, &stored, &again, t, [78; 32]).unwrap();
+        let (dup, ring) =
+            match_records_ring(&mut e, &sk, &cipher, &layout, &stored, &again, t, [78; 32])
+                .unwrap();
         assert!(dup, "the same person, on the ring");
-        let (dup, _) = match_records_ring(&mut e, &sk, &cipher, &layout, &stored, &stranger, t, [79; 32]).unwrap();
+        let (dup, _) = match_records_ring(
+            &mut e, &sk, &cipher, &layout, &stored, &stranger, t, [79; 32],
+        )
+        .unwrap();
         assert!(!dup, "a stranger, on the ring");
         // Screening: the first time from records, then from kept shares
         // (truncated to 16 bits as on disk), several candidates at once.
         let keep = |a: &Arith| -> Arith {
             let mut b = a.clone();
-            b.parts.iter_mut().for_each(|p| p.iter_mut().for_each(|v| *v &= 0xffff));
+            b.parts
+                .iter_mut()
+                .for_each(|p| p.iter_mut().for_each(|v| *v &= 0xffff));
             b
         };
         let first = screen(&mut e, &sk, &cipher, &layout, &stored, &[], t, [80; 32]).unwrap();
         assert!(!first.duplicate, "no one to match");
         let stored_shares = keep(&first.new_shares);
-        let s = screen(&mut e, &sk, &cipher, &layout, &stranger, &[Candidate::Shares(&stored_shares)], t, [81; 32]).unwrap();
+        let s = screen(
+            &mut e,
+            &sk,
+            &cipher,
+            &layout,
+            &stranger,
+            &[Candidate::Shares(&stored_shares)],
+            t,
+            [81; 32],
+        )
+        .unwrap();
         assert!(!s.duplicate, "a stranger against kept shares");
         let stranger_shares = keep(&s.new_shares);
-        let s = screen(&mut e, &sk, &cipher, &layout, &again, &[Candidate::Shares(&stranger_shares), Candidate::Shares(&stored_shares)], t, [82; 32]).unwrap();
+        let s = screen(
+            &mut e,
+            &sk,
+            &cipher,
+            &layout,
+            &again,
+            &[
+                Candidate::Shares(&stranger_shares),
+                Candidate::Shares(&stored_shares),
+            ],
+            t,
+            [82; 32],
+        )
+        .unwrap();
         assert!(s.duplicate, "the same person, second of two candidates");
         let kept_cost = s.cost;
-        let s = screen(&mut e, &sk, &cipher, &layout, &again, &[Candidate::Shares(&stranger_shares), Candidate::Record(&stored)], t, [83; 32]).unwrap();
+        let s = screen(
+            &mut e,
+            &sk,
+            &cipher,
+            &layout,
+            &again,
+            &[
+                Candidate::Shares(&stranger_shares),
+                Candidate::Record(&stored),
+            ],
+            t,
+            [83; 32],
+        )
+        .unwrap();
         assert!(s.duplicate, "the same person, from the record");
         assert_eq!(s.converted.len(), 1);
-        let s = screen(&mut e, &sk, &cipher, &layout, &again, &[Candidate::Shares(&stranger_shares)], t, [84; 32]).unwrap();
+        let s = screen(
+            &mut e,
+            &sk,
+            &cipher,
+            &layout,
+            &again,
+            &[Candidate::Shares(&stranger_shares)],
+            t,
+            [84; 32],
+        )
+        .unwrap();
         assert!(!s.duplicate, "only the stranger");
         std::println!(
             "screening 2 kept candidates with 2 fingers: {} ANDs, {} KiB in all",

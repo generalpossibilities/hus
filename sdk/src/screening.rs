@@ -140,9 +140,18 @@ mod tests {
     fn clean_captures_take_the_iris_screen_and_anything_odd_the_full_path() {
         assert!(!assess(&clean()).needs_full());
         let cases: [(fn(&mut CaptureSignals), u8); 6] = [
-            (|s| s.lens[1] = Some(LensCheck::Suspect { distance: 0.4 }), reason::LENS_SUSPECT),
-            (|s| s.lens[0] = Some(LensCheck::Inconclusive), reason::LENS_INCONCLUSIVE),
-            (|s| s.iris_valid_fraction[0] = Some(0.5), reason::LOW_IRIS_QUALITY),
+            (
+                |s| s.lens[1] = Some(LensCheck::Suspect { distance: 0.4 }),
+                reason::LENS_SUSPECT,
+            ),
+            (
+                |s| s.lens[0] = Some(LensCheck::Inconclusive),
+                reason::LENS_INCONCLUSIVE,
+            ),
+            (
+                |s| s.iris_valid_fraction[0] = Some(0.5),
+                reason::LOW_IRIS_QUALITY,
+            ),
             (|s| s.reflex_correlation = 0.88, reason::WEAK_REFLEX),
             (|s| s.lens[1] = None, reason::MISSING_PART),
             (|s| s.agent_flag = true, reason::AGENT),

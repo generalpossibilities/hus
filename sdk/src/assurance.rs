@@ -79,7 +79,10 @@ impl Default for Policy {
     /// Self-scans accepted (the easiest to use), 16 enrolments per scanner
     /// per month.
     fn default() -> Self {
-        Policy { min_assurance: Assurance::SelfScan, scanner_quota: 16 }
+        Policy {
+            min_assurance: Assurance::SelfScan,
+            scanner_quota: 16,
+        }
     }
 }
 
@@ -107,7 +110,12 @@ impl Policy {
 /// session, the record slot (0 left iris, 1 right iris, 2.. fingers in
 /// [`Finger::ALL`](crate::person::Finger::ALL) order), the scanner's
 /// monotonic capture counter and the SHA-256 of the image it delivered.
-pub fn capture_statement(session_nonce: &[u8; 32], slot: u8, counter: u64, image: &[u8]) -> [u8; 32] {
+pub fn capture_statement(
+    session_nonce: &[u8; 32],
+    slot: u8,
+    counter: u64,
+    image: &[u8],
+) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(CAPTURE_DOMAIN);
     h.update(session_nonce);
@@ -172,16 +180,22 @@ impl ApprovedScanners {
 
     /// Check every capture of one scan session: an approved scanner signed
     /// it for this session, and each scanner's counter strictly increases.
-    pub fn verify(&self, session_nonce: &[u8; 32], captures: &[SignedCapture<'_>]) -> Result<(), CaptureError> {
+    pub fn verify(
+        &self,
+        session_nonce: &[u8; 32],
+        captures: &[SignedCapture<'_>],
+    ) -> Result<(), CaptureError> {
         use ed25519_dalek::{Signature, VerifyingKey};
         let mut last: Vec<([u8; 32], u64)> = Vec::new();
         for c in captures {
             if !self.is_approved(&c.scanner) {
                 return Err(CaptureError::UnknownScanner);
             }
-            let key = VerifyingKey::from_bytes(&c.scanner).map_err(|_| CaptureError::UnknownScanner)?;
+            let key =
+                VerifyingKey::from_bytes(&c.scanner).map_err(|_| CaptureError::UnknownScanner)?;
             let msg = capture_statement(session_nonce, c.slot, c.counter, c.image);
-            key.verify_strict(&msg, &Signature::from_bytes(&c.signature)).map_err(|_| CaptureError::BadSignature)?;
+            key.verify_strict(&msg, &Signature::from_bytes(&c.signature))
+                .map_err(|_| CaptureError::BadSignature)?;
             match last.iter_mut().find(|(k, _)| *k == c.scanner) {
                 Some((_, n)) if c.counter <= *n => return Err(CaptureError::Replayed),
                 Some((_, n)) => *n = c.counter,
@@ -208,13 +222,20 @@ fn usage_point(registry: &[u8; 64], epoch: u32, k: u32) -> bls12_381::G2Projecti
     m.extend_from_slice(registry);
     m.extend_from_slice(&epoch.to_le_bytes());
     m.extend_from_slice(&k.to_le_bytes());
-    <bls12_381::G2Projective as HashToCurve<ExpandMsgXmd<sha2_09::Sha256>>>::hash_to_curve(&m, USAGE_DST)
+    <bls12_381::G2Projective as HashToCurve<ExpandMsgXmd<sha2_09::Sha256>>>::hash_to_curve(
+        &m, USAGE_DST,
+    )
 }
 
 /// What the scanner computes in its secure element for its `k`-th
 /// enrolment in `registry` during `epoch`: a BLS signature (min-pk: key in
 /// G1, signature in G2, compressed).
-pub fn sign_usage(usage_secret: &bls12_381::Scalar, registry: &[u8; 64], epoch: u32, k: u32) -> [u8; 96] {
+pub fn sign_usage(
+    usage_secret: &bls12_381::Scalar,
+    registry: &[u8; 64],
+    epoch: u32,
+    k: u32,
+) -> [u8; 96] {
     bls12_381::G2Affine::from(usage_point(registry, epoch, k) * usage_secret).to_compressed()
 }
 
@@ -286,8 +307,10 @@ impl ApprovedScanners {
         if u.k >= policy.scanner_quota {
             return Err(UsageError::OverQuota);
         }
-        let pk = Option::<G1Affine>::from(G1Affine::from_compressed(&keys.usage)).ok_or(UsageError::UnknownScanner)?;
-        let sig = Option::<G2Affine>::from(G2Affine::from_compressed(&u.usage_signature)).ok_or(UsageError::BadSignature)?;
+        let pk = Option::<G1Affine>::from(G1Affine::from_compressed(&keys.usage))
+            .ok_or(UsageError::UnknownScanner)?;
+        let sig = Option::<G2Affine>::from(G2Affine::from_compressed(&u.usage_signature))
+            .ok_or(UsageError::BadSignature)?;
         if bool::from(pk.is_identity()) || bool::from(sig.is_identity()) {
             return Err(UsageError::BadSignature);
         }
@@ -297,8 +320,11 @@ impl ApprovedScanners {
         }
         let tag = usage_tag(&u.usage_signature);
         let key = VerifyingKey::from_bytes(&u.scanner).map_err(|_| UsageError::UnknownScanner)?;
-        key.verify_strict(&usage_statement(session_nonce, registry, &tag), &Signature::from_bytes(&u.session_signature))
-            .map_err(|_| UsageError::BadSignature)?;
+        key.verify_strict(
+            &usage_statement(session_nonce, registry, &tag),
+            &Signature::from_bytes(&u.session_signature),
+        )
+        .map_err(|_| UsageError::BadSignature)?;
         Ok(tag)
     }
 }
@@ -344,20 +370,32 @@ mod tests {
     }
 
     fn usage_secret(seed: u8) -> bls12_381::Scalar {
-        bls12_381::Scalar::from(1000 + seed as u64) * bls12_381::Scalar::from(0x1234_5678_9abc_def1u64)
+        bls12_381::Scalar::from(1000 + seed as u64)
+            * bls12_381::Scalar::from(0x1234_5678_9abc_def1u64)
     }
 
     fn keys(seed: u8) -> ScannerKeys {
-        ScannerKeys { capture: scanner(seed).verifying_key().to_bytes(), usage: usage_public(&usage_secret(seed)) }
+        ScannerKeys {
+            capture: scanner(seed).verifying_key().to_bytes(),
+            usage: usage_public(&usage_secret(seed)),
+        }
     }
 
-    fn signed<'a>(k: &SigningKey, nonce: &[u8; 32], slot: u8, counter: u64, image: &'a [u8]) -> SignedCapture<'a> {
+    fn signed<'a>(
+        k: &SigningKey,
+        nonce: &[u8; 32],
+        slot: u8,
+        counter: u64,
+        image: &'a [u8],
+    ) -> SignedCapture<'a> {
         SignedCapture {
             scanner: k.verifying_key().to_bytes(),
             slot,
             counter,
             image,
-            signature: k.sign(&capture_statement(nonce, slot, counter, image)).to_bytes(),
+            signature: k
+                .sign(&capture_statement(nonce, slot, counter, image))
+                .to_bytes(),
         }
     }
 
@@ -367,25 +405,50 @@ mod tests {
         let list = ApprovedScanners::new(alloc::vec![keys(1), keys(2)], alloc::vec![]);
         let nonce = [7u8; 32];
         let (eye, thumb) = (alloc::vec![10u8; 64], alloc::vec![20u8; 64]);
-        let good = [signed(&iris, &nonce, 0, 5, &eye), signed(&iris, &nonce, 1, 6, &eye), signed(&finger, &nonce, 2, 1, &thumb)];
+        let good = [
+            signed(&iris, &nonce, 0, 5, &eye),
+            signed(&iris, &nonce, 1, 6, &eye),
+            signed(&finger, &nonce, 2, 1, &thumb),
+        ];
         assert_eq!(list.verify(&nonce, &good), Ok(()));
 
         // A board pretending to be a scanner.
-        assert_eq!(list.verify(&nonce, &[signed(&fake, &nonce, 0, 1, &eye)]), Err(CaptureError::UnknownScanner));
+        assert_eq!(
+            list.verify(&nonce, &[signed(&fake, &nonce, 0, 1, &eye)]),
+            Err(CaptureError::UnknownScanner)
+        );
         // A capture signed for another session.
-        assert_eq!(list.verify(&[8; 32], &good[..1]), Err(CaptureError::BadSignature));
+        assert_eq!(
+            list.verify(&[8; 32], &good[..1]),
+            Err(CaptureError::BadSignature)
+        );
         // An image swapped after signing.
         let mut swapped = signed(&iris, &nonce, 0, 5, &eye);
         swapped.image = &thumb;
-        assert_eq!(list.verify(&nonce, &[swapped]), Err(CaptureError::BadSignature));
+        assert_eq!(
+            list.verify(&nonce, &[swapped]),
+            Err(CaptureError::BadSignature)
+        );
         // The same capture twice.
         assert_eq!(
-            list.verify(&nonce, &[signed(&iris, &nonce, 0, 5, &eye), signed(&iris, &nonce, 1, 5, &eye)]),
+            list.verify(
+                &nonce,
+                &[
+                    signed(&iris, &nonce, 0, 5, &eye),
+                    signed(&iris, &nonce, 1, 5, &eye)
+                ]
+            ),
             Err(CaptureError::Replayed)
         );
         // A revoked key.
-        let list = ApprovedScanners::new(alloc::vec![keys(1)], alloc::vec![iris.verifying_key().to_bytes()]);
-        assert_eq!(list.verify(&nonce, &good[..1]), Err(CaptureError::UnknownScanner));
+        let list = ApprovedScanners::new(
+            alloc::vec![keys(1)],
+            alloc::vec![iris.verifying_key().to_bytes()],
+        );
+        assert_eq!(
+            list.verify(&nonce, &good[..1]),
+            Err(CaptureError::UnknownScanner)
+        );
     }
 
     #[test]
@@ -393,7 +456,10 @@ mod tests {
         let k_sign = scanner(1);
         let secret = usage_secret(1);
         let list = ApprovedScanners::new(alloc::vec![keys(1)], alloc::vec![]);
-        let policy = Policy { scanner_quota: 3, ..Policy::default() };
+        let policy = Policy {
+            scanner_quota: 3,
+            ..Policy::default()
+        };
         let (reg_a, reg_b) = ([1u8; 64], [2u8; 64]);
         let epoch = epoch_of(1_800_000_000);
         let usage = |reg: &[u8; 64], nonce: &[u8; 32], k: u32, epoch: u32| {
@@ -410,13 +476,26 @@ mod tests {
         let mut ledger = UsageLedger::default();
         for k in 0..3 {
             let nonce = [k as u8; 32];
-            let tag = list.verify_usage(&usage(&reg_a, &nonce, k, epoch), &nonce, &reg_a, epoch, &policy).unwrap();
+            let tag = list
+                .verify_usage(
+                    &usage(&reg_a, &nonce, k, epoch),
+                    &nonce,
+                    &reg_a,
+                    epoch,
+                    &policy,
+                )
+                .unwrap();
             assert_eq!(ledger.admit(epoch, tag), Ok(()));
         }
         // A fourth: k = 3 is over quota, and reusing k = 0 repeats its tag.
         let n = [9u8; 32];
-        assert_eq!(list.verify_usage(&usage(&reg_a, &n, 3, epoch), &n, &reg_a, epoch, &policy), Err(UsageError::OverQuota));
-        let again = list.verify_usage(&usage(&reg_a, &n, 0, epoch), &n, &reg_a, epoch, &policy).unwrap();
+        assert_eq!(
+            list.verify_usage(&usage(&reg_a, &n, 3, epoch), &n, &reg_a, epoch, &policy),
+            Err(UsageError::OverQuota)
+        );
+        let again = list
+            .verify_usage(&usage(&reg_a, &n, 0, epoch), &n, &reg_a, epoch, &policy)
+            .unwrap();
         assert_eq!(ledger.admit(epoch, again), Err(UsageError::TagSeen));
 
         // Even with the keys extracted, a made-up signature for k = 0 isn't
@@ -425,15 +504,33 @@ mod tests {
         forged.usage_signature = sign_usage(&usage_secret(2), &reg_a, epoch, 0);
         let tag = usage_tag(&forged.usage_signature);
         forged.session_signature = k_sign.sign(&usage_statement(&n, &reg_a, &tag)).to_bytes();
-        assert_eq!(list.verify_usage(&forged, &n, &reg_a, epoch, &policy), Err(UsageError::BadSignature));
+        assert_eq!(
+            list.verify_usage(&forged, &n, &reg_a, epoch, &policy),
+            Err(UsageError::BadSignature)
+        );
         // A slot signed for another registry.
         let mut moved = usage(&reg_b, &n, 1, epoch);
         let tag = usage_tag(&moved.usage_signature);
         moved.session_signature = k_sign.sign(&usage_statement(&n, &reg_a, &tag)).to_bytes();
-        assert_eq!(list.verify_usage(&moved, &n, &reg_a, epoch, &policy), Err(UsageError::BadSignature));
+        assert_eq!(
+            list.verify_usage(&moved, &n, &reg_a, epoch, &policy),
+            Err(UsageError::BadSignature)
+        );
         // Tied to its session; current epoch only.
-        assert_eq!(list.verify_usage(&usage(&reg_a, &n, 1, epoch), &[8; 32], &reg_a, epoch, &policy), Err(UsageError::BadSignature));
-        assert_eq!(list.verify_usage(&usage(&reg_a, &n, 1, epoch), &n, &reg_a, epoch + 1, &policy), Err(UsageError::WrongEpoch));
+        assert_eq!(
+            list.verify_usage(
+                &usage(&reg_a, &n, 1, epoch),
+                &[8; 32],
+                &reg_a,
+                epoch,
+                &policy
+            ),
+            Err(UsageError::BadSignature)
+        );
+        assert_eq!(
+            list.verify_usage(&usage(&reg_a, &n, 1, epoch), &n, &reg_a, epoch + 1, &policy),
+            Err(UsageError::WrongEpoch)
+        );
 
         // Tags of one scanner in two registries or two months differ.
         let t = |reg: &[u8; 64], e: u32| usage_tag(&sign_usage(&secret, reg, e, 0));
@@ -447,11 +544,26 @@ mod tests {
     fn policy_levels() {
         let open = Policy::default();
         assert_eq!(open.accepts(Assurance::SelfScan, Profile::Standard), Ok(()));
-        assert_eq!(open.accepts(Assurance::SelfScan, Profile::Exception), Err(PolicyError::ExceptionNeedsAgent));
-        assert_eq!(open.accepts(Assurance::AgentSupervised, Profile::Exception), Ok(()));
-        let strict = Policy { min_assurance: Assurance::AgentSupervised, ..Policy::default() };
-        assert_eq!(strict.accepts(Assurance::SelfScan, Profile::Standard), Err(PolicyError::AssuranceTooLow));
-        assert_eq!(strict.accepts(Assurance::AgentSupervised, Profile::Standard), Ok(()));
+        assert_eq!(
+            open.accepts(Assurance::SelfScan, Profile::Exception),
+            Err(PolicyError::ExceptionNeedsAgent)
+        );
+        assert_eq!(
+            open.accepts(Assurance::AgentSupervised, Profile::Exception),
+            Ok(())
+        );
+        let strict = Policy {
+            min_assurance: Assurance::AgentSupervised,
+            ..Policy::default()
+        };
+        assert_eq!(
+            strict.accepts(Assurance::SelfScan, Profile::Standard),
+            Err(PolicyError::AssuranceTooLow)
+        );
+        assert_eq!(
+            strict.accepts(Assurance::AgentSupervised, Profile::Standard),
+            Ok(())
+        );
         assert_eq!(Assurance::from_id(2), Some(Assurance::AgentSupervised));
         assert_eq!(Assurance::from_id(0), None);
     }

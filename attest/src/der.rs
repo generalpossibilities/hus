@@ -72,7 +72,15 @@ pub fn read(input: &[u8]) -> Result<(Tlv<'_>, &[u8]), AttestError> {
     };
     let end = i.checked_add(len).ok_or(bad("length overflow"))?;
     let value = input.get(i..end).ok_or(bad("value past end"))?;
-    Ok((Tlv { class, constructed, tag, value }, &input[end..]))
+    Ok((
+        Tlv {
+            class,
+            constructed,
+            tag,
+            value,
+        },
+        &input[end..],
+    ))
 }
 
 /// Read one TLV that must be the given universal type.
@@ -139,7 +147,10 @@ mod tests {
         let mut v = vec![0xbf, 0x85, 0x40, 0x81, 0x80];
         v.extend(std::iter::repeat(0).take(128));
         let (t, rest) = read(&v).unwrap();
-        assert_eq!((t.class, t.constructed, t.tag, t.value.len()), (CLASS_CONTEXT, true, 704, 128));
+        assert_eq!(
+            (t.class, t.constructed, t.tag, t.value.len()),
+            (CLASS_CONTEXT, true, 704, 128)
+        );
         assert!(rest.is_empty());
     }
 
@@ -153,7 +164,12 @@ mod tests {
 
     #[test]
     fn integers() {
-        let t = |v: &'static [u8]| Tlv { class: 0, constructed: false, tag: INTEGER, value: v };
+        let t = |v: &'static [u8]| Tlv {
+            class: 0,
+            constructed: false,
+            tag: INTEGER,
+            value: v,
+        };
         assert_eq!(int(&t(&[0x01])).unwrap(), 1);
         assert_eq!(int(&t(&[0xff])).unwrap(), -1);
         assert_eq!(int(&t(&[0x00, 0x80])).unwrap(), 128);

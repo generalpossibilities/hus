@@ -48,7 +48,9 @@ pub fn is_same_iris(m: &IrisMatch) -> bool {
 impl IrisCode {
     /// `cols` must be a multiple of 32 so each row fills whole 64-bit words.
     pub(crate) fn empty(rows: usize, cols: usize) -> Self {
-        IrisCode { code: BitCode::new(rows, cols * 2) }
+        IrisCode {
+            code: BitCode::new(rows, cols * 2),
+        }
     }
 
     pub fn rows(&self) -> usize {
@@ -90,7 +92,8 @@ impl IrisCode {
     /// shape or no shift leaves [`MIN_COMPARED_BITS`] jointly valid bits.
     pub fn compare(&self, other: &IrisCode, max_shift: usize) -> Option<IrisMatch> {
         let reference = REFERENCE_FRACTION * self.total_bits() as f32;
-        self.code.compare(&other.code, max_shift, 2, MIN_COMPARED_BITS, reference)
+        self.code
+            .compare(&other.code, max_shift, 2, MIN_COMPARED_BITS, reference)
     }
 
     /// `"IC"`, version, rows (u8), cols (u16 LE), then the bit words and the
@@ -124,6 +127,8 @@ impl IrisCode {
         if rows == 0 || cols == 0 || cols % 32 != 0 {
             return Err(IrisError::BadCode);
         }
-        BitCode::read_words(rows, cols * 2, &b[6..]).map(|code| IrisCode { code }).ok_or(IrisError::BadCode)
+        BitCode::read_words(rows, cols * 2, &b[6..])
+            .map(|code| IrisCode { code })
+            .ok_or(IrisError::BadCode)
     }
 }

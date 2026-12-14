@@ -56,7 +56,14 @@ fn zip3(a: &[u64], b: &[u64], f: impl Fn(u64, u64) -> u64) -> Vec<u64> {
 
 impl Arith {
     pub fn zero(lanes: usize) -> Self {
-        Arith { lanes, parts: [alloc::vec![0; lanes], alloc::vec![0; lanes], alloc::vec![0; lanes]] }
+        Arith {
+            lanes,
+            parts: [
+                alloc::vec![0; lanes],
+                alloc::vec![0; lanes],
+                alloc::vec![0; lanes],
+            ],
+        }
     }
 
     /// Public values, held in share 0.
@@ -70,13 +77,24 @@ impl Arith {
     pub fn share(values: &[u64], rng: &mut impl rand::RngCore) -> Self {
         let p0: Vec<u64> = values.iter().map(|_| rng.next_u64()).collect();
         let p1: Vec<u64> = values.iter().map(|_| rng.next_u64()).collect();
-        let p2 = values.iter().zip(&p0).zip(&p1).map(|((v, a), b)| v.wrapping_sub(*a).wrapping_sub(*b)).collect();
-        Arith { lanes: values.len(), parts: [p0, p1, p2] }
+        let p2 = values
+            .iter()
+            .zip(&p0)
+            .zip(&p1)
+            .map(|((v, a), b)| v.wrapping_sub(*a).wrapping_sub(*b))
+            .collect();
+        Arith {
+            lanes: values.len(),
+            parts: [p0, p1, p2],
+        }
     }
 
     fn map2(&self, o: &Arith, f: impl Fn(u64, u64) -> u64 + Copy) -> Arith {
         debug_assert_eq!(self.lanes, o.lanes);
-        Arith { lanes: self.lanes, parts: core::array::from_fn(|i| zip3(&self.parts[i], &o.parts[i], f)) }
+        Arith {
+            lanes: self.lanes,
+            parts: core::array::from_fn(|i| zip3(&self.parts[i], &o.parts[i], f)),
+        }
     }
 
     pub fn add(&self, o: &Arith) -> Arith {
@@ -89,7 +107,12 @@ impl Arith {
 
     /// Times a public constant (two's complement for negatives).
     pub fn scale(&self, k: u64) -> Arith {
-        Arith { lanes: self.lanes, parts: core::array::from_fn(|i| self.parts[i].iter().map(|v| v.wrapping_mul(k)).collect()) }
+        Arith {
+            lanes: self.lanes,
+            parts: core::array::from_fn(|i| {
+                self.parts[i].iter().map(|v| v.wrapping_mul(k)).collect()
+            }),
+        }
     }
 
     /// Plus a public constant in every lane.
@@ -101,25 +124,38 @@ impl Arith {
 
     /// Lane `l` of the result is lane `idx[l]`: local.
     pub fn gather(&self, idx: &[usize]) -> Arith {
-        Arith { lanes: idx.len(), parts: core::array::from_fn(|i| idx.iter().map(|&k| self.parts[i][k]).collect()) }
+        Arith {
+            lanes: idx.len(),
+            parts: core::array::from_fn(|i| idx.iter().map(|&k| self.parts[i][k]).collect()),
+        }
     }
 
     pub fn concat(xs: &[&Arith]) -> Arith {
         Arith {
             lanes: xs.iter().map(|x| x.lanes).sum(),
-            parts: core::array::from_fn(|i| xs.iter().flat_map(|x| x.parts[i].iter().copied()).collect()),
+            parts: core::array::from_fn(|i| {
+                xs.iter().flat_map(|x| x.parts[i].iter().copied()).collect()
+            }),
         }
     }
 
     pub fn slice(&self, from: usize, lanes: usize) -> Arith {
-        Arith { lanes, parts: core::array::from_fn(|i| self.parts[i][from..from + lanes].to_vec()) }
+        Arith {
+            lanes,
+            parts: core::array::from_fn(|i| self.parts[i][from..from + lanes].to_vec()),
+        }
     }
 
     /// The sum over lanes `k·group .. (k + 1)·group` for every `k`: local.
     pub fn sum_groups(&self, group: usize) -> Arith {
         Arith {
             lanes: self.lanes / group,
-            parts: core::array::from_fn(|i| self.parts[i].chunks(group).map(|c| c.iter().fold(0u64, |s, v| s.wrapping_add(*v))).collect()),
+            parts: core::array::from_fn(|i| {
+                self.parts[i]
+                    .chunks(group)
+                    .map(|c| c.iter().fold(0u64, |s, v| s.wrapping_add(*v)))
+                    .collect()
+            }),
         }
     }
 
@@ -141,12 +177,17 @@ pub fn dot(e: &mut Engine, x: &[Arith], y: &[Arith]) -> Arith {
             let (ai, aj, bi, bj) = (&a.parts[i], &a.parts[j], &b.parts[i], &b.parts[j]);
             for l in 0..lanes {
                 // xᵢyᵢ + xᵢyⱼ + xⱼyᵢ = xᵢ(yᵢ + yⱼ) + xⱼyᵢ
-                z[l] = z[l].wrapping_add(ai[l].wrapping_mul(bi[l].wrapping_add(bj[l]))).wrapping_add(aj[l].wrapping_mul(bi[l]));
+                z[l] = z[l]
+                    .wrapping_add(ai[l].wrapping_mul(bi[l].wrapping_add(bj[l])))
+                    .wrapping_add(aj[l].wrapping_mul(bi[l]));
             }
         }
         z
     };
-    Arith { lanes, parts: e.reshare_ring(lanes, &local) }
+    Arith {
+        lanes,
+        parts: e.reshare_ring(lanes, &local),
+    }
 }
 
 /// Lane-by-lane products.
@@ -169,7 +210,11 @@ pub fn from_bits(e: &mut Engine, bits: &[&Bits]) -> Vec<Arith> {
         lanes,
         parts: e.reshare_ring(lanes, &|i: usize| {
             if i == 0 {
-                word_bits(&all.parts[0], lanes).iter().zip(word_bits(&all.parts[1], lanes)).map(|(a, b)| a ^ b).collect()
+                word_bits(&all.parts[0], lanes)
+                    .iter()
+                    .zip(word_bits(&all.parts[1], lanes))
+                    .map(|(a, b)| a ^ b)
+                    .collect()
             } else {
                 alloc::vec![0; lanes]
             }
@@ -205,7 +250,9 @@ pub fn to_int(e: &mut Engine, a: &Arith, k: usize) -> Int {
         b.parts[j] = w;
         b
     };
-    let columns: Vec<Vec<Bits>> = (0..k).map(|t| (0..3).map(|j| plane(j, t)).collect()).collect();
+    let columns: Vec<Vec<Bits>> = (0..k)
+        .map(|t| (0..3).map(|j| plane(j, t)).collect())
+        .collect();
     compress(e, lanes, columns, k)
 }
 
@@ -225,14 +272,23 @@ pub struct Macs {
 
 impl Macs {
     pub fn new(e: &mut Engine) -> Self {
-        Macs { alpha: Arith { lanes: 1, parts: e.random_ring(1) }, wires: Vec::new() }
+        Macs {
+            alpha: Arith {
+                lanes: 1,
+                parts: e.random_ring(1),
+            },
+            wires: Vec::new(),
+        }
     }
 
     /// The same key with no recorded products: for a concurrent group of
     /// the same job, which checks its own products ([`super::malicious::check_macs`]
     /// keeps `α` secret, so the key stays usable by all).
     pub fn sibling(&self) -> Macs {
-        Macs { alpha: self.alpha.clone(), wires: Vec::new() }
+        Macs {
+            alpha: self.alpha.clone(),
+            wires: Vec::new(),
+        }
     }
 
     pub(crate) fn alpha(&self) -> &Arith {
@@ -245,7 +301,10 @@ impl Macs {
 
     /// The public value 1 in every lane, authenticated (its MAC is `α`).
     pub fn one(&self, lanes: usize) -> Auth {
-        Auth { v: Arith::public(&alloc::vec![1; lanes]), m: self.alpha_lanes(lanes) }
+        Auth {
+            v: Arith::public(&alloc::vec![1; lanes]),
+            m: self.alpha_lanes(lanes),
+        }
     }
 
     fn record(&mut self, a: &Auth) {
@@ -255,7 +314,10 @@ impl Macs {
 
 impl Auth {
     pub fn zero(lanes: usize) -> Self {
-        Auth { v: Arith::zero(lanes), m: Arith::zero(lanes) }
+        Auth {
+            v: Arith::zero(lanes),
+            m: Arith::zero(lanes),
+        }
     }
 
     pub fn lanes(&self) -> usize {
@@ -263,24 +325,39 @@ impl Auth {
     }
 
     pub fn add(&self, o: &Auth) -> Auth {
-        Auth { v: self.v.add(&o.v), m: self.m.add(&o.m) }
+        Auth {
+            v: self.v.add(&o.v),
+            m: self.m.add(&o.m),
+        }
     }
 
     pub fn sub(&self, o: &Auth) -> Auth {
-        Auth { v: self.v.sub(&o.v), m: self.m.sub(&o.m) }
+        Auth {
+            v: self.v.sub(&o.v),
+            m: self.m.sub(&o.m),
+        }
     }
 
     pub fn scale(&self, k: u64) -> Auth {
-        Auth { v: self.v.scale(k), m: self.m.scale(k) }
+        Auth {
+            v: self.v.scale(k),
+            m: self.m.scale(k),
+        }
     }
 
     /// Plus a public constant: the MAC gains `c·α`.
     pub fn add_const(&self, macs: &Macs, c: u64) -> Auth {
-        Auth { v: self.v.add_const(c), m: self.m.add(&macs.alpha_lanes(self.lanes()).scale(c)) }
+        Auth {
+            v: self.v.add_const(c),
+            m: self.m.add(&macs.alpha_lanes(self.lanes()).scale(c)),
+        }
     }
 
     pub fn gather(&self, idx: &[usize]) -> Auth {
-        Auth { v: self.v.gather(idx), m: self.m.gather(idx) }
+        Auth {
+            v: self.v.gather(idx),
+            m: self.m.gather(idx),
+        }
     }
 
     pub fn concat(xs: &[&Auth]) -> Auth {
@@ -291,7 +368,10 @@ impl Auth {
     }
 
     pub fn slice(&self, from: usize, lanes: usize) -> Auth {
-        Auth { v: self.v.slice(from, lanes), m: self.m.slice(from, lanes) }
+        Auth {
+            v: self.v.slice(from, lanes),
+            m: self.m.slice(from, lanes),
+        }
     }
 }
 
@@ -303,7 +383,10 @@ pub fn auth_dot(e: &mut Engine, macs: &mut Macs, x: &[Auth], y: &[Auth]) -> Auth
     let xs: Vec<Arith> = x.iter().map(|a| Arith::concat(&[&a.v, &a.m])).collect();
     let ys: Vec<Arith> = y.iter().map(|b| Arith::concat(&[&b.v, &b.v])).collect();
     let both = dot(e, &xs, &ys);
-    let out = Auth { v: both.slice(0, lanes), m: both.slice(lanes, lanes) };
+    let out = Auth {
+        v: both.slice(0, lanes),
+        m: both.slice(lanes, lanes),
+    };
     macs.record(&out);
     out
 }
@@ -314,7 +397,12 @@ pub fn auth_dot(e: &mut Engine, macs: &mut Macs, x: &[Auth], y: &[Auth]) -> Auth
 /// from the values (`mac = false`) or their MACs (`mac = true`) and `y`
 /// always from the values. One round, two elements per lane, recorded for
 /// the check.
-pub fn auth_dot_local(e: &mut Engine, macs: &mut Macs, lanes: usize, local: &(dyn Fn(usize, bool) -> Vec<u64> + Sync)) -> Auth {
+pub fn auth_dot_local(
+    e: &mut Engine,
+    macs: &mut Macs,
+    lanes: usize,
+    local: &(dyn Fn(usize, bool) -> Vec<u64> + Sync),
+) -> Auth {
     let both = Arith {
         lanes: 2 * lanes,
         parts: e.reshare_ring(2 * lanes, &|i: usize| {
@@ -323,7 +411,10 @@ pub fn auth_dot_local(e: &mut Engine, macs: &mut Macs, lanes: usize, local: &(dy
             z
         }),
     };
-    let out = Auth { v: both.slice(0, lanes), m: both.slice(lanes, lanes) };
+    let out = Auth {
+        v: both.slice(0, lanes),
+        m: both.slice(lanes, lanes),
+    };
     macs.record(&out);
     out
 }
@@ -335,7 +426,10 @@ pub fn auth_dot_local(e: &mut Engine, macs: &mut Macs, lanes: usize, local: &(dy
 /// `α`, so the check catches it. Linear functions of stored values become
 /// dot products with [`Macs::one`].
 pub fn stored(x: &Arith) -> Auth {
-    Auth { v: x.clone(), m: Arith::zero(x.lanes) }
+    Auth {
+        v: x.clone(),
+        m: Arith::zero(x.lanes),
+    }
 }
 
 /// MACs for ring shares kept from an earlier job: `α·x` in one round, one
@@ -377,17 +471,28 @@ pub fn auth_from_bits(e: &mut Engine, macs: &mut Macs, bits: &[&Bits]) -> Vec<Au
         &[Arith::concat(&[&al, &al, &al, &x[0]])],
         &[Arith::concat(&[&x[0], &x[1], &x[2], &x[1]])],
     );
-    let xa: [Auth; 3] = core::array::from_fn(|j| Auth { v: x[j].clone(), m: r1.slice(j * lanes, lanes) });
+    let xa: [Auth; 3] = core::array::from_fn(|j| Auth {
+        v: x[j].clone(),
+        m: r1.slice(j * lanes, lanes),
+    });
     for a in &xa {
         macs.record(a);
     }
     let z01 = r1.slice(3 * lanes, lanes);
     // 2. MAC of x₀·x₁ = (α·x₀)·x₁.
-    let p01 = Auth { v: z01, m: mul(e, &xa[0].m, &x[1]) };
+    let p01 = Auth {
+        v: z01,
+        m: mul(e, &xa[0].m, &x[1]),
+    };
     macs.record(&p01);
     let y = xa[0].add(&xa[1]).sub(&p01.scale(2));
     // 3. y·x₂ with its MAC.
-    let yx2 = auth_dot(e, macs, core::slice::from_ref(&y), core::slice::from_ref(&xa[2]));
+    let yx2 = auth_dot(
+        e,
+        macs,
+        core::slice::from_ref(&y),
+        core::slice::from_ref(&xa[2]),
+    );
     let out = y.add(&xa[2]).sub(&yx2.scale(2));
     let mut at = 0;
     bits.iter()
@@ -409,14 +514,24 @@ mod tests {
         let mut rng = rand::rngs::StdRng::seed_from_u64(1);
         let mut e = Engine::new([2; 32]);
         let (n, terms) = (50usize, 40usize);
-        let xv: Vec<Vec<u64>> = (0..terms).map(|_| (0..n).map(|_| rng.gen_range(0..1000)).collect()).collect();
-        let yv: Vec<Vec<u64>> = (0..terms).map(|_| (0..n).map(|_| rng.gen_range(0..1000)).collect()).collect();
+        let xv: Vec<Vec<u64>> = (0..terms)
+            .map(|_| (0..n).map(|_| rng.gen_range(0..1000)).collect())
+            .collect();
+        let yv: Vec<Vec<u64>> = (0..terms)
+            .map(|_| (0..n).map(|_| rng.gen_range(0..1000)).collect())
+            .collect();
         let x: Vec<Arith> = xv.iter().map(|v| Arith::share(v, &mut rng)).collect();
         let y: Vec<Arith> = yv.iter().map(|v| Arith::share(v, &mut rng)).collect();
         let (r0, s0) = (e.rounds, e.sent_bits);
         let d = dot(&mut e, &x, &y);
-        assert_eq!((e.rounds - r0, e.sent_bits - s0), (1, 3 * 64 * n as u64), "one element per lane, however many terms");
-        let want: Vec<u64> = (0..n).map(|l| (0..terms).map(|t| xv[t][l] * yv[t][l]).sum()).collect();
+        assert_eq!(
+            (e.rounds - r0, e.sent_bits - s0),
+            (1, 3 * 64 * n as u64),
+            "one element per lane, however many terms"
+        );
+        let want: Vec<u64> = (0..n)
+            .map(|l| (0..terms).map(|t| xv[t][l] * yv[t][l]).sum())
+            .collect();
         assert_eq!(d.reveal(&mut e), want);
 
         // Bits to ring.
@@ -424,12 +539,21 @@ mod tests {
         let cv: Vec<bool> = (0..70).map(|_| rng.gen()).collect();
         let (b, c) = (Bits::share(&bv, &mut rng), Bits::share(&cv, &mut rng));
         let r = from_bits(&mut e, &[&b, &c]);
-        assert_eq!(r[0].reveal(&mut e), bv.iter().map(|&v| v as u64).collect::<Vec<_>>());
-        assert_eq!(r[1].reveal(&mut e), cv.iter().map(|&v| v as u64).collect::<Vec<_>>());
+        assert_eq!(
+            r[0].reveal(&mut e),
+            bv.iter().map(|&v| v as u64).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            r[1].reveal(&mut e),
+            cv.iter().map(|&v| v as u64).collect::<Vec<_>>()
+        );
 
         // Ring to bits, negatives included: the sign is plane k − 1.
         let vals: Vec<i64> = (0..200).map(|_| rng.gen_range(-2000..2000)).collect();
-        let a = Arith::share(&vals.iter().map(|&v| v as u64).collect::<Vec<_>>(), &mut rng);
+        let a = Arith::share(
+            &vals.iter().map(|&v| v as u64).collect::<Vec<_>>(),
+            &mut rng,
+        );
         let k = 12;
         let int = to_int(&mut e, &a, k);
         let low = int.reveal(&mut e);

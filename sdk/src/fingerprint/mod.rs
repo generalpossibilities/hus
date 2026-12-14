@@ -30,8 +30,8 @@ use alloc::vec::Vec;
 use core::f32::consts::PI;
 
 pub use code::{
-    finger_code, is_same_finger_code, FingerCode, FingerCodeMatch, FingerCodeParams, FINGER_CODE_MAX_SHIFT,
-    FINGER_CODE_MIN_BITS, FINGER_CODE_THRESHOLD,
+    finger_code, is_same_finger_code, FingerCode, FingerCodeMatch, FingerCodeParams,
+    FINGER_CODE_MAX_SHIFT, FINGER_CODE_MIN_BITS, FINGER_CODE_THRESHOLD,
 };
 pub use image::{FingerImage, MAX_SIZE, MIN_SIZE};
 pub use matcher::{FingerMatch, FINGER_MATCH_MIN, FINGER_MIN_SCORE};
@@ -47,7 +47,9 @@ pub enum FingerError {
     BadImage,
     /// No finger on the scanner, or too little of one.
     NoFinger,
-    TooFewMinutiae { found: usize },
+    TooFewMinutiae {
+        found: usize,
+    },
     /// Serialized template or code is malformed.
     BadTemplate,
     BadParams,
@@ -91,7 +93,12 @@ fn quantize(m: &Minutia) -> (u16, u16, u8, u8) {
 }
 
 fn dequantize(x: u16, y: u16, a: u8, kind: MinutiaKind) -> Minutia {
-    Minutia { x: x as f32, y: y as f32, angle: a as f32 * ANGLE_STEP, kind }
+    Minutia {
+        x: x as f32,
+        y: y as f32,
+        angle: a as f32 * ANGLE_STEP,
+        kind,
+    }
 }
 
 impl FingerTemplate {
@@ -103,7 +110,11 @@ impl FingerTemplate {
                 dequantize(x, y, a, m.kind)
             })
             .collect();
-        FingerTemplate { width: width as u16, height: height as u16, minutiae }
+        FingerTemplate {
+            width: width as u16,
+            height: height as u16,
+            minutiae,
+        }
     }
 
     pub fn minutiae(&self) -> &[Minutia] {
@@ -146,7 +157,10 @@ impl FingerTemplate {
         }
         let mut minutiae = Vec::with_capacity(n);
         for r in b[8..].chunks_exact(6) {
-            let (x, y) = (u16::from_le_bytes([r[0], r[1]]), u16::from_le_bytes([r[2], r[3]]));
+            let (x, y) = (
+                u16::from_le_bytes([r[0], r[1]]),
+                u16::from_le_bytes([r[2], r[3]]),
+            );
             let kind = match r[5] {
                 0 => MinutiaKind::Ending,
                 1 => MinutiaKind::Bifurcation,
@@ -157,7 +171,11 @@ impl FingerTemplate {
             }
             minutiae.push(dequantize(x, y, r[4], kind));
         }
-        Ok(FingerTemplate { width, height, minutiae })
+        Ok(FingerTemplate {
+            width,
+            height,
+            minutiae,
+        })
     }
 }
 
@@ -166,13 +184,18 @@ pub fn fingerprint_template(img: &FingerImage) -> Result<FingerTemplate, FingerE
     let prepared = enhance::prepare(img)?;
     let minutiae = minutiae::extract(&prepared);
     if minutiae.len() < MIN_MINUTIAE {
-        return Err(FingerError::TooFewMinutiae { found: minutiae.len() });
+        return Err(FingerError::TooFewMinutiae {
+            found: minutiae.len(),
+        });
     }
     Ok(FingerTemplate::new(img.width(), img.height(), &minutiae))
 }
 
 /// The whole pipeline to the fixed-length code.
-pub fn fingerprint_code(img: &FingerImage, params: &FingerCodeParams) -> Result<FingerCode, FingerError> {
+pub fn fingerprint_code(
+    img: &FingerImage,
+    params: &FingerCodeParams,
+) -> Result<FingerCode, FingerError> {
     finger_code(fingerprint_template(img)?.minutiae(), params)
 }
 
@@ -187,7 +210,15 @@ mod tests {
     }
 
     fn other_press() -> Press {
-        Press { rotation: 0.2, dx: 12.0, dy: -10.0, distortion: 2.0, noise: 10.0, dry: 0.3, seed: 2 }
+        Press {
+            rotation: 0.2,
+            dx: 12.0,
+            dy: -10.0,
+            distortion: 2.0,
+            noise: 10.0,
+            dry: 0.3,
+            seed: 2,
+        }
     }
 
     #[test]
@@ -195,7 +226,11 @@ mod tests {
         for seed in 0..3u64 {
             let t = template_of(&master(seed), &Press::clean());
             let n = t.minutiae().len();
-            assert!((20..=MAX_MINUTIAE).contains(&n), "finger {seed} (class {}): {n} minutiae", seed % 3);
+            assert!(
+                (20..=MAX_MINUTIAE).contains(&n),
+                "finger {seed} (class {}): {n} minutiae",
+                seed % 3
+            );
         }
     }
 
@@ -203,10 +238,21 @@ mod tests {
     fn the_same_finger_matches_across_presses() {
         for seed in 0..5u64 {
             let m = master(seed);
-            let (a, b) = (template_of(&m, &Press::clean()), template_of(&m, &other_press()));
+            let (a, b) = (
+                template_of(&m, &Press::clean()),
+                template_of(&m, &other_press()),
+            );
             let r = a.compare(&b);
-            assert!(r.is_same_finger(), "finger {seed}: {r:?} ({} vs {} minutiae)", a.minutiae().len(), b.minutiae().len());
-            assert!(libm::fabsf(r.rotation - 0.2) < 0.15, "finger {seed}: rotation {r:?}");
+            assert!(
+                r.is_same_finger(),
+                "finger {seed}: {r:?} ({} vs {} minutiae)",
+                a.minutiae().len(),
+                b.minutiae().len()
+            );
+            assert!(
+                libm::fabsf(r.rotation - 0.2) < 0.15,
+                "finger {seed}: rotation {r:?}"
+            );
         }
     }
 
@@ -214,15 +260,33 @@ mod tests {
     fn a_strongly_rotated_press_still_matches() {
         let m = master(4);
         let a = template_of(&m, &Press::clean());
-        let b = template_of(&m, &Press { rotation: -0.5, dx: -8.0, dy: 6.0, seed: 3, ..other_press() });
+        let b = template_of(
+            &m,
+            &Press {
+                rotation: -0.5,
+                dx: -8.0,
+                dy: 6.0,
+                seed: 3,
+                ..other_press()
+            },
+        );
         let r = a.compare(&b);
         assert!(r.is_same_finger(), "{r:?}");
     }
 
     #[test]
     fn different_fingers_do_not_match() {
-        let ts: Vec<FingerTemplate> =
-            (10..22u64).map(|s| template_of(&master(s), &Press { seed: s, ..Press::clean() })).collect();
+        let ts: Vec<FingerTemplate> = (10..22u64)
+            .map(|s| {
+                template_of(
+                    &master(s),
+                    &Press {
+                        seed: s,
+                        ..Press::clean()
+                    },
+                )
+            })
+            .collect();
         for i in 0..ts.len() {
             for j in i + 1..ts.len() {
                 let r = ts[i].compare(&ts[j]);
@@ -237,22 +301,40 @@ mod tests {
         let bytes = t.to_bytes();
         assert_eq!(bytes.len(), 8 + 6 * t.minutiae().len());
         assert_eq!(FingerTemplate::from_bytes(&bytes).unwrap(), t);
-        assert_eq!(FingerTemplate::from_bytes(&bytes[..bytes.len() - 1]), Err(FingerError::BadTemplate));
+        assert_eq!(
+            FingerTemplate::from_bytes(&bytes[..bytes.len() - 1]),
+            Err(FingerError::BadTemplate)
+        );
         let mut bad = bytes.clone();
         bad[8 + 5] = 7; // unknown minutia kind
-        assert_eq!(FingerTemplate::from_bytes(&bad), Err(FingerError::BadTemplate));
+        assert_eq!(
+            FingerTemplate::from_bytes(&bad),
+            Err(FingerError::BadTemplate)
+        );
         let mut bad = bytes;
         bad[8..10].copy_from_slice(&999u16.to_le_bytes()); // x beyond the width
-        assert_eq!(FingerTemplate::from_bytes(&bad), Err(FingerError::BadTemplate));
+        assert_eq!(
+            FingerTemplate::from_bytes(&bad),
+            Err(FingerError::BadTemplate)
+        );
     }
 
     #[test]
     fn unusable_images_are_refused() {
-        assert_eq!(FingerImage::new(64, 64, &[0; 4096]).err(), Some(FingerError::ImageSize));
-        assert_eq!(FingerImage::new(256, 288, &[0; 10]).err(), Some(FingerError::BadImage));
+        assert_eq!(
+            FingerImage::new(64, 64, &[0; 4096]).err(),
+            Some(FingerError::ImageSize)
+        );
+        assert_eq!(
+            FingerImage::new(256, 288, &[0; 10]).err(),
+            Some(FingerError::BadImage)
+        );
         let blank = alloc::vec![210u8; IMP_W * IMP_H];
         let img = FingerImage::new(IMP_W, IMP_H, &blank).unwrap();
-        assert_eq!(fingerprint_template(&img).err(), Some(FingerError::NoFinger));
+        assert_eq!(
+            fingerprint_template(&img).err(),
+            Some(FingerError::NoFinger)
+        );
     }
 
     #[test]
@@ -269,15 +351,26 @@ mod tests {
         let t2 = std::time::Instant::now();
         let r = a.compare(&b);
         let cmp_us = t2.elapsed().as_secs_f64() * 1e6;
-        std::println!("master {gen_ms:.0} ms, template {ext_ms:.1} ms, compare {cmp_us:.0} µs: {r:?}");
+        std::println!(
+            "master {gen_ms:.0} ms, template {ext_ms:.1} ms, compare {cmp_us:.0} µs: {r:?}"
+        );
         let mut genuine = Vec::new();
         for s in 0..10u64 {
             let m = master(s);
             let r = template_of(&m, &Press::clean()).compare(&template_of(&m, &other_press()));
             genuine.push((r.matched, (r.score * 100.0) as u32));
         }
-        let ts: Vec<FingerTemplate> =
-            (10..30u64).map(|s| template_of(&master(s), &Press { seed: s, ..Press::clean() })).collect();
+        let ts: Vec<FingerTemplate> = (10..30u64)
+            .map(|s| {
+                template_of(
+                    &master(s),
+                    &Press {
+                        seed: s,
+                        ..Press::clean()
+                    },
+                )
+            })
+            .collect();
         let mut impostor = Vec::new();
         for i in 0..ts.len() {
             for j in i + 1..ts.len() {
@@ -316,8 +409,20 @@ mod tests {
                 for x in 0..IMP_W {
                     let i = y * IMP_W + x;
                     out[y * IMP_W * 3 + x] = px[i];
-                    out[y * IMP_W * 3 + IMP_W + x] = if p.ridges[i] { 0 } else if p.mask[i] { 255 } else { 128 };
-                    out[y * IMP_W * 3 + 2 * IMP_W + x] = if sk[i] { 0 } else if p.mask[i] { 255 } else { 128 };
+                    out[y * IMP_W * 3 + IMP_W + x] = if p.ridges[i] {
+                        0
+                    } else if p.mask[i] {
+                        255
+                    } else {
+                        128
+                    };
+                    out[y * IMP_W * 3 + 2 * IMP_W + x] = if sk[i] {
+                        0
+                    } else if p.mask[i] {
+                        255
+                    } else {
+                        128
+                    };
                 }
             }
             for m in &ms {
@@ -342,7 +447,9 @@ mod tests {
     fn the_same_finger_gives_close_codes() {
         for seed in 0..5u64 {
             let m = master(seed);
-            let r = code_of(&m, &Press::clean()).compare(&code_of(&m, &other_press()), FINGER_CODE_MAX_SHIFT).unwrap();
+            let r = code_of(&m, &Press::clean())
+                .compare(&code_of(&m, &other_press()), FINGER_CODE_MAX_SHIFT)
+                .unwrap();
             assert!(is_same_finger_code(&r), "finger {seed}: {r:?}");
             // The press turned the finger by 0.2 rad ≈ 4 columns of 128.
             assert!((3..=5).contains(&r.shift.abs()), "finger {seed}: {r:?}");
@@ -351,7 +458,17 @@ mod tests {
 
     #[test]
     fn different_fingers_give_distant_codes() {
-        let cs: Vec<FingerCode> = (10..22u64).map(|s| code_of(&master(s), &Press { seed: s, ..Press::clean() })).collect();
+        let cs: Vec<FingerCode> = (10..22u64)
+            .map(|s| {
+                code_of(
+                    &master(s),
+                    &Press {
+                        seed: s,
+                        ..Press::clean()
+                    },
+                )
+            })
+            .collect();
         for i in 0..cs.len() {
             for j in i + 1..cs.len() {
                 let r = cs[i].compare(&cs[j], FINGER_CODE_MAX_SHIFT).unwrap();
@@ -366,14 +483,26 @@ mod tests {
         let bytes = c.to_bytes();
         assert_eq!(bytes.len(), 6 + 16 * 24 * 2);
         assert_eq!(FingerCode::from_bytes(&bytes).unwrap(), c);
-        assert_eq!(FingerCode::from_bytes(&bytes[..50]), Err(FingerError::BadTemplate));
+        assert_eq!(
+            FingerCode::from_bytes(&bytes[..50]),
+            Err(FingerError::BadTemplate)
+        );
         let mut bad = bytes;
         bad[0] = b'X';
         assert_eq!(FingerCode::from_bytes(&bad), Err(FingerError::BadTemplate));
         let t = template_of(&master(2), &Press::clean());
-        assert_eq!(finger_code(&t.minutiae()[..5], &FingerCodeParams::default()), Err(FingerError::TooFewMinutiae { found: 5 }));
-        let bad_params = FingerCodeParams { cols: 100, ..FingerCodeParams::default() };
-        assert_eq!(finger_code(t.minutiae(), &bad_params), Err(FingerError::BadParams));
+        assert_eq!(
+            finger_code(&t.minutiae()[..5], &FingerCodeParams::default()),
+            Err(FingerError::TooFewMinutiae { found: 5 })
+        );
+        let bad_params = FingerCodeParams {
+            cols: 100,
+            ..FingerCodeParams::default()
+        };
+        assert_eq!(
+            finger_code(t.minutiae(), &bad_params),
+            Err(FingerError::BadParams)
+        );
     }
 
     #[test]
@@ -381,30 +510,88 @@ mod tests {
     fn code_statistics() {
         let variants = [
             ("default", FingerCodeParams::default()),
-            ("positions only", FingerCodeParams { orientation: false, ..FingerCodeParams::default() }),
-            ("to 0.2", FingerCodeParams { lambda_max: 0.2, ..FingerCodeParams::default() }),
-            ("to 0.4", FingerCodeParams { lambda_max: 0.4, ..FingerCodeParams::default() }),
-            ("fragile 0.5", FingerCodeParams { fragile: 0.5, ..FingerCodeParams::default() }),
+            (
+                "positions only",
+                FingerCodeParams {
+                    orientation: false,
+                    ..FingerCodeParams::default()
+                },
+            ),
+            (
+                "to 0.2",
+                FingerCodeParams {
+                    lambda_max: 0.2,
+                    ..FingerCodeParams::default()
+                },
+            ),
+            (
+                "to 0.4",
+                FingerCodeParams {
+                    lambda_max: 0.4,
+                    ..FingerCodeParams::default()
+                },
+            ),
+            (
+                "fragile 0.5",
+                FingerCodeParams {
+                    fragile: 0.5,
+                    ..FingerCodeParams::default()
+                },
+            ),
         ];
         let masters: Vec<Master> = (0..30u64).map(master).collect();
-        let clean: Vec<FingerTemplate> =
-            masters.iter().enumerate().map(|(s, m)| template_of(m, &Press { seed: 100 + s as u64, ..Press::clean() })).collect();
-        let pressed: Vec<FingerTemplate> = masters[..10].iter().map(|m| template_of(m, &other_press())).collect();
+        let clean: Vec<FingerTemplate> = masters
+            .iter()
+            .enumerate()
+            .map(|(s, m)| {
+                template_of(
+                    m,
+                    &Press {
+                        seed: 100 + s as u64,
+                        ..Press::clean()
+                    },
+                )
+            })
+            .collect();
+        let pressed: Vec<FingerTemplate> = masters[..10]
+            .iter()
+            .map(|m| template_of(m, &other_press()))
+            .collect();
         for (label, p) in variants {
-            let codes: Vec<FingerCode> = clean.iter().map(|t| finger_code(t.minutiae(), &p).unwrap()).collect();
+            let codes: Vec<FingerCode> = clean
+                .iter()
+                .map(|t| finger_code(t.minutiae(), &p).unwrap())
+                .collect();
             let genuine: Vec<f32> = (0..10)
-                .map(|k| codes[k].compare(&finger_code(pressed[k].minutiae(), &p).unwrap(), FINGER_CODE_MAX_SHIFT).unwrap().hd_norm)
+                .map(|k| {
+                    codes[k]
+                        .compare(
+                            &finger_code(pressed[k].minutiae(), &p).unwrap(),
+                            FINGER_CODE_MAX_SHIFT,
+                        )
+                        .unwrap()
+                        .hd_norm
+                })
                 .collect();
             let (mut h0, mut hs) = (Vec::new(), Vec::new());
             for i in 0..codes.len() {
                 for j in i + 1..codes.len() {
                     h0.push(codes[i].compare(&codes[j], 0).unwrap().hd);
-                    hs.push(codes[i].compare(&codes[j], FINGER_CODE_MAX_SHIFT).unwrap().hd_norm);
+                    hs.push(
+                        codes[i]
+                            .compare(&codes[j], FINGER_CODE_MAX_SHIFT)
+                            .unwrap()
+                            .hd_norm,
+                    );
                 }
             }
             let mean = h0.iter().sum::<f32>() / h0.len() as f32;
             let var = h0.iter().map(|h| (h - mean) * (h - mean)).sum::<f32>() / h0.len() as f32;
-            let valid = codes.iter().map(|c| c.valid_bits() as f32 / c.total_bits() as f32).sum::<f32>() / codes.len() as f32;
+            let valid = codes
+                .iter()
+                .map(|c| c.valid_bits() as f32 / c.total_bits() as f32)
+                .sum::<f32>()
+                / codes.len() as f32;
             let gmax = genuine.iter().cloned().fold(0.0, f32::max);
             let imin = hs.iter().cloned().fold(1.0, f32::min);
             std::println!(

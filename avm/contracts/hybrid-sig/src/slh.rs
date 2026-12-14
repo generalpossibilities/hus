@@ -133,7 +133,14 @@ impl<S: Fn(&[u8]) -> [u8; 32]> Hasher<'_, S> {
 
     /// Climbs an authentication path from `node` at leaf `idx`; `adrs` has
     /// its type, key pair and starting tree index set (algorithms 11, 17).
-    fn climb(&mut self, mut node: [u8; N], idx: u32, auth: &[u8], height: usize, adrs: &mut Adrs) -> [u8; N] {
+    fn climb(
+        &mut self,
+        mut node: [u8; N],
+        idx: u32,
+        auth: &[u8],
+        height: usize,
+        adrs: &mut Adrs,
+    ) -> [u8; N] {
         for k in 0..height {
             adrs.set_tree_height(k as u32 + 1);
             let a = &auth[k * N..(k + 1) * N];
@@ -149,7 +156,13 @@ impl<S: Fn(&[u8]) -> [u8; 32]> Hasher<'_, S> {
     }
 
     /// Algorithm 11: an XMSS root from a signature of `msg` at leaf `idx`.
-    fn xmss_pk_from_sig(&mut self, idx: u32, sig: &[u8], msg: &[u8; N], adrs: &mut Adrs) -> [u8; N] {
+    fn xmss_pk_from_sig(
+        &mut self,
+        idx: u32,
+        sig: &[u8],
+        msg: &[u8; N],
+        adrs: &mut Adrs,
+    ) -> [u8; N] {
         adrs.set_type_and_clear(WOTS_HASH);
         adrs.set_key_pair(idx);
         let node = self.wots_pk_from_sig(&sig[..LEN * N], msg, adrs);
@@ -159,7 +172,14 @@ impl<S: Fn(&[u8]) -> [u8; 32]> Hasher<'_, S> {
     }
 
     /// Algorithm 13: the hypertree, from the FORS key up to the root.
-    fn ht_verify(&mut self, msg: &[u8; N], sig: &[u8], mut idx_tree: u64, mut idx_leaf: u32, root: &[u8]) -> bool {
+    fn ht_verify(
+        &mut self,
+        msg: &[u8; N],
+        sig: &[u8],
+        mut idx_tree: u64,
+        mut idx_leaf: u32,
+        root: &[u8],
+    ) -> bool {
         let mut adrs = Adrs([0; 22]);
         adrs.set_tree(idx_tree);
         let mut node = self.xmss_pk_from_sig(idx_leaf, &sig[..XMSS_BYTES], msg, &mut adrs);
@@ -168,7 +188,12 @@ impl<S: Fn(&[u8]) -> [u8; 32]> Hasher<'_, S> {
             idx_tree >>= H_PRIME;
             adrs.set_layer(j as u8);
             adrs.set_tree(idx_tree);
-            node = self.xmss_pk_from_sig(idx_leaf, &sig[j * XMSS_BYTES..(j + 1) * XMSS_BYTES], &node, &mut adrs);
+            node = self.xmss_pk_from_sig(
+                idx_leaf,
+                &sig[j * XMSS_BYTES..(j + 1) * XMSS_BYTES],
+                &node,
+                &mut adrs,
+            );
         }
         node[..] == *root
     }
@@ -209,7 +234,12 @@ fn base_2b(x: &[u8], b: usize, out: &mut [u32]) {
 
 /// Algorithms 24 and 20: does `sig` sign `msg` (pure mode, empty context)
 /// under `pk` = PK.seed ‖ PK.root? `sha256` is any SHA-256.
-pub fn verify(pk: &[u8; PK_BYTES], sig: &[u8], msg: &[u8], sha256: impl Fn(&[u8]) -> [u8; 32]) -> bool {
+pub fn verify(
+    pk: &[u8; PK_BYTES],
+    sig: &[u8],
+    msg: &[u8],
+    sha256: impl Fn(&[u8]) -> [u8; 32],
+) -> bool {
     if sig.len() != SIG_BYTES {
         return false;
     }
@@ -234,12 +264,17 @@ pub fn verify(pk: &[u8; PK_BYTES], sig: &[u8], msg: &[u8], sha256: impl Fn(&[u8]
     let md = &digest[..(K * A).div_ceil(8)];
     let tree_bytes = &digest[21..28];
     let leaf_bytes = &digest[28..30];
-    let idx_tree = tree_bytes.iter().fold(0u64, |t, &b| (t << 8) | b as u64) & ((1u64 << (H_PRIME * (D - 1))) - 1);
-    let idx_leaf = (u16::from_be_bytes([leaf_bytes[0], leaf_bytes[1]]) as u32) & ((1 << H_PRIME) - 1);
+    let idx_tree = tree_bytes.iter().fold(0u64, |t, &b| (t << 8) | b as u64)
+        & ((1u64 << (H_PRIME * (D - 1))) - 1);
+    let idx_leaf =
+        (u16::from_be_bytes([leaf_bytes[0], leaf_bytes[1]]) as u32) & ((1 << H_PRIME) - 1);
 
     let mut buf = alloc::vec![0u8; AT + LEN * N];
     buf[..N].copy_from_slice(seed);
-    let mut h = Hasher { sha256: &sha256, buf };
+    let mut h = Hasher {
+        sha256: &sha256,
+        buf,
+    };
     let mut adrs = Adrs([0; 22]);
     adrs.set_tree(idx_tree);
     adrs.set_type_and_clear(FORS_TREE);

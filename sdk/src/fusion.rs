@@ -32,7 +32,8 @@ use crate::person::PersonCodes;
 /// below the edge. Conservative: below both the binomial model of iris codes
 /// (249 degrees of freedom: 0.32 → about 1 in 250 million) and Daugman's
 /// published odds. Recalibrate on real scans.
-pub const IRIS_BINS: [(f32, u32); 5] = [(0.34, 45), (0.32, 65), (0.30, 80), (0.28, 100), (0.26, 120)];
+pub const IRIS_BINS: [(f32, u32); 5] =
+    [(0.34, 45), (0.32, 65), (0.30, 80), (0.28, 100), (0.26, 120)];
 
 /// Finger evidence: (strong cylinders in both directions, decibans).
 /// Conservative placeholders (synthetic impostors never exceeded 2).
@@ -88,7 +89,12 @@ pub fn iris_weight(shifts: &[(u32, u32)], reference: f32) -> u32 {
 
 /// Evidence from one finger pair.
 pub fn finger_weight(rows: u32, cols: u32) -> u32 {
-    FINGER_BINS.iter().filter(|&&(k, _)| rows >= k && cols >= k).map(|&(_, w)| w).max().unwrap_or(0)
+    FINGER_BINS
+        .iter()
+        .filter(|&&(k, _)| rows >= k && cols >= k)
+        .map(|&(_, w)| w)
+        .max()
+        .unwrap_or(0)
 }
 
 /// What fusion compares: everything measurable between two records.
@@ -135,7 +141,11 @@ impl Evidence {
                     .collect()
             })
             .collect();
-        Evidence { iris, iris_reference: reference, fingers }
+        Evidence {
+            iris,
+            iris_reference: reference,
+            fingers,
+        }
     }
 }
 
@@ -170,11 +180,25 @@ impl Score {
 
 pub fn score(ev: &Evidence) -> Score {
     let w = |i: usize, j: usize| iris_weight(&ev.iris[i][j], ev.iris_reference);
-    let fw: Vec<Vec<u32>> = ev.fingers.iter().map(|r| r.iter().map(|&(a, b)| finger_weight(a, b)).collect()).collect();
-    let finger_rows = fw.iter().map(|r| r.iter().copied().max().unwrap_or(0)).sum();
+    let fw: Vec<Vec<u32>> = ev
+        .fingers
+        .iter()
+        .map(|r| r.iter().map(|&(a, b)| finger_weight(a, b)).collect())
+        .collect();
+    let finger_rows = fw
+        .iter()
+        .map(|r| r.iter().copied().max().unwrap_or(0))
+        .sum();
     let n_stored = fw.first().map_or(0, |r| r.len());
-    let finger_cols = (0..n_stored).map(|j| fw.iter().map(|r| r[j]).max().unwrap_or(0)).sum();
-    Score { iris_straight: w(0, 0) + w(1, 1), iris_crossed: w(0, 1) + w(1, 0), finger_rows, finger_cols }
+    let finger_cols = (0..n_stored)
+        .map(|j| fw.iter().map(|r| r[j]).max().unwrap_or(0))
+        .sum();
+    Score {
+        iris_straight: w(0, 0) + w(1, 1),
+        iris_crossed: w(0, 1) + w(1, 0),
+        finger_rows,
+        finger_cols,
+    }
 }
 
 /// Iris codes compared for evidence with the default shifts.
@@ -198,7 +222,15 @@ mod tests {
     }
 
     fn hard(seed: u64) -> Press {
-        Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 60 + seed }
+        Press {
+            rotation: 0.15,
+            dx: 10.0,
+            dy: -8.0,
+            distortion: 2.0,
+            noise: 9.0,
+            dry: 0.2,
+            seed: 60 + seed,
+        }
     }
 
     /// Irises of body `id` (visit), and MCC cylinders of its 4 standard
@@ -206,14 +238,23 @@ mod tests {
     fn person(id: u64, visit: u64) -> (PersonCodes, Vec<MccTemplate>) {
         let b = body(id);
         let codes = PersonCodes {
-            irises: [Slot::Code(capture_iris(&b, Eye::Left, visit)), Slot::Code(capture_iris(&b, Eye::Right, visit))],
+            irises: [
+                Slot::Code(capture_iris(&b, Eye::Left, visit)),
+                Slot::Code(capture_iris(&b, Eye::Right, visit)),
+            ],
             fingers: core::array::from_fn(|_| Slot::Skipped),
         };
         let fingers = (0..4)
             .map(|k| {
                 let seed = 9000 + 4 * id + k;
                 if visit == 0 {
-                    mcc(seed, &Press { seed, ..Press::clean() })
+                    mcc(
+                        seed,
+                        &Press {
+                            seed,
+                            ..Press::clean()
+                        },
+                    )
                 } else {
                     mcc(seed, &hard(seed))
                 }
@@ -222,8 +263,17 @@ mod tests {
         (codes, fingers)
     }
 
-    fn evidence(new: &(PersonCodes, Vec<MccTemplate>), stored: &(PersonCodes, Vec<MccTemplate>)) -> Evidence {
-        Evidence::gather(&new.0, &stored.0, &new.1, &stored.1, &MccMatchParams::default())
+    fn evidence(
+        new: &(PersonCodes, Vec<MccTemplate>),
+        stored: &(PersonCodes, Vec<MccTemplate>),
+    ) -> Evidence {
+        Evidence::gather(
+            &new.0,
+            &stored.0,
+            &new.1,
+            &stored.1,
+            &MccMatchParams::default(),
+        )
     }
 
     #[test]
@@ -245,7 +295,11 @@ mod tests {
                     let hd_norm = 0.5 - (0.5 - d as f32 / n as f32) * libm::sqrtf(n as f32 / r);
                     // Equal away from the edge (rounding of K aside).
                     if (hd_norm - edge).abs() > 1e-3 {
-                        assert_eq!(iris_within(d, n, k), hd_norm <= edge, "e {edge} d {d} n {n} hd {hd_norm}");
+                        assert_eq!(
+                            iris_within(d, n, k),
+                            hd_norm <= edge,
+                            "e {edge} d {d} n {n} hd {hd_norm}"
+                        );
                     }
                 }
             }
@@ -274,7 +328,10 @@ mod tests {
         // Patterned lenses: the irises seen belong to nobody enrolled.
         let mut back = person(56, 1);
         let lens = body(57);
-        back.0.irises = [Slot::Code(capture_iris(&lens, Eye::Left, 1)), Slot::Code(capture_iris(&lens, Eye::Right, 1))];
+        back.0.irises = [
+            Slot::Code(capture_iris(&lens, Eye::Left, 1)),
+            Slot::Code(capture_iris(&lens, Eye::Right, 1)),
+        ];
         let s = score(&evidence(&back, &stored));
         assert_eq!(s.iris_straight.max(s.iris_crossed), 0, "{s:?}");
         assert!(s.is_duplicate(t), "fingers alone: {s:?}");
@@ -282,13 +339,27 @@ mod tests {
         let mut swapped = person(56, 1);
         swapped.0.irises.swap(0, 1);
         let s = score(&evidence(&swapped, &stored));
-        assert!(s.iris_crossed > s.iris_straight && s.is_duplicate(t), "{s:?}");
+        assert!(
+            s.iris_crossed > s.iris_straight && s.is_duplicate(t),
+            "{s:?}"
+        );
     }
 
     #[test]
     fn is_duplicate_equals_total_at_threshold() {
-        for (a, b, r, c) in [(0, 0, 0, 0), (120, 80, 40, 25), (65, 0, 50, 50), (0, 45, 100, 25), (200, 120, 0, 0)] {
-            let s = Score { iris_straight: a, iris_crossed: b, finger_rows: r, finger_cols: c };
+        for (a, b, r, c) in [
+            (0, 0, 0, 0),
+            (120, 80, 40, 25),
+            (65, 0, 50, 50),
+            (0, 45, 100, 25),
+            (200, 120, 0, 0),
+        ] {
+            let s = Score {
+                iris_straight: a,
+                iris_crossed: b,
+                finger_rows: r,
+                finger_cols: c,
+            };
             for t in [50, 80, 100, 110, 130, 200] {
                 assert_eq!(s.is_duplicate(t), s.total() >= t, "{s:?} at {t}");
             }

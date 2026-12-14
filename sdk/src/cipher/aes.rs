@@ -36,7 +36,11 @@ pub fn sbox(x: u8) -> u8 {
     let b = gf_inv(x);
     let mut out = 0u8;
     for i in 0..8 {
-        let bit = (b >> i) ^ (b >> ((i + 4) % 8)) ^ (b >> ((i + 5) % 8)) ^ (b >> ((i + 6) % 8)) ^ (b >> ((i + 7) % 8));
+        let bit = (b >> i)
+            ^ (b >> ((i + 4) % 8))
+            ^ (b >> ((i + 5) % 8))
+            ^ (b >> ((i + 6) % 8))
+            ^ (b >> ((i + 7) % 8));
         out |= (bit & 1) << i;
     }
     out ^ 0x63
@@ -61,7 +65,9 @@ pub fn round_keys(key: &[u8]) -> Vec<[u8; 16]> {
         }
         w.push(core::array::from_fn(|b| w[i - nk][b] ^ t[b]));
     }
-    w.chunks(4).map(|c| core::array::from_fn(|k| c[k / 4][k % 4])).collect()
+    w.chunks(4)
+        .map(|c| core::array::from_fn(|k| c[k / 4][k % 4]))
+        .collect()
 }
 
 /// The 11 round keys of AES-128.
@@ -82,7 +88,8 @@ fn mix_columns(s: &mut [u8; 16]) {
     for c in 0..4 {
         let a = [s[4 * c], s[4 * c + 1], s[4 * c + 2], s[4 * c + 3]];
         for r in 0..4 {
-            s[4 * c + r] = gf_mul(a[r], 2) ^ gf_mul(a[(r + 1) % 4], 3) ^ a[(r + 2) % 4] ^ a[(r + 3) % 4];
+            s[4 * c + r] =
+                gf_mul(a[r], 2) ^ gf_mul(a[(r + 1) % 4], 3) ^ a[(r + 2) % 4] ^ a[(r + 3) % 4];
         }
     }
 }
@@ -133,7 +140,11 @@ fn ctr_with(rk: &[[u8; 16]], nonce: &[u8; 12], data: &[u8]) -> Vec<u8> {
         .enumerate()
         .flat_map(|(b, chunk)| {
             let ks = encrypt_with(rk, &super::ctr_block(nonce, b as u32));
-            chunk.iter().zip(ks).map(|(d, k)| d ^ k).collect::<Vec<u8>>()
+            chunk
+                .iter()
+                .zip(ks)
+                .map(|(d, k)| d ^ k)
+                .collect::<Vec<u8>>()
         })
         .collect()
 }
@@ -147,19 +158,29 @@ mod tests {
         // FIPS-197 Appendix C.1.
         let key: [u8; 16] = core::array::from_fn(|i| i as u8);
         let pt: [u8; 16] = core::array::from_fn(|i| (i as u8) * 0x11);
-        let ct = [0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a];
+        let ct = [
+            0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4,
+            0xc5, 0x5a,
+        ];
         assert_eq!(encrypt_block(&key, &pt), ct);
         assert_eq!((sbox(0x00), sbox(0x53), sbox(0xff)), (0x63, 0xed, 0x16));
         // FIPS-197 Appendix C.3 (AES-256).
         let key: [u8; 32] = core::array::from_fn(|i| i as u8);
-        let ct = [0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89];
+        let ct = [
+            0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49,
+            0x60, 0x89,
+        ];
         assert_eq!(encrypt_block_256(&key, &pt), ct);
         // FIPS-197 Appendix A.3: the last round key of the 256-bit example.
         let key: [u8; 32] = [
-            0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe, 0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d, 0x77, 0x81, 0x1f, 0x35, 0x2c,
-            0x07, 0x3b, 0x61, 0x08, 0xd7, 0x2d, 0x98, 0x10, 0xa3, 0x09, 0x14, 0xdf, 0xf4,
+            0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe, 0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d,
+            0x77, 0x81, 0x1f, 0x35, 0x2c, 0x07, 0x3b, 0x61, 0x08, 0xd7, 0x2d, 0x98, 0x10, 0xa3,
+            0x09, 0x14, 0xdf, 0xf4,
         ];
-        let last = [0xfe, 0x48, 0x90, 0xd1, 0xe6, 0x18, 0x8d, 0x0b, 0x04, 0x6d, 0xf3, 0x44, 0x70, 0x6c, 0x63, 0x1e];
+        let last = [
+            0xfe, 0x48, 0x90, 0xd1, 0xe6, 0x18, 0x8d, 0x0b, 0x04, 0x6d, 0xf3, 0x44, 0x70, 0x6c,
+            0x63, 0x1e,
+        ];
         assert_eq!(round_keys(&key)[14], last);
     }
 

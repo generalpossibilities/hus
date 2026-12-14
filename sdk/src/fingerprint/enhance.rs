@@ -38,8 +38,16 @@ pub(crate) fn prepare(img: &FingerImage) -> Result<Prepared, FingerError> {
     // Local normalization removes uneven pressure and lighting.
     let mean = raw.box_mean(WIN);
     let sq = raw.map(|v| v * v).box_mean(WIN);
-    let std: Vec<f32> = (0..w * h).map(|i| libm::sqrtf((sq.v[i] - mean.v[i] * mean.v[i]).max(0.0))).collect();
-    let norm = Field { w, h, v: (0..w * h).map(|i| (raw.v[i] - mean.v[i]) / std[i].max(4.0)).collect() };
+    let std: Vec<f32> = (0..w * h)
+        .map(|i| libm::sqrtf((sq.v[i] - mean.v[i] * mean.v[i]).max(0.0)))
+        .collect();
+    let norm = Field {
+        w,
+        h,
+        v: (0..w * h)
+            .map(|i| (raw.v[i] - mean.v[i]) / std[i].max(4.0))
+            .collect(),
+    };
 
     // Foreground: where the ridges make the image vary.
     let mut sorted = std.clone();
@@ -48,7 +56,14 @@ pub(crate) fn prepare(img: &FingerImage) -> Result<Prepared, FingerError> {
     if p90 < 10.0 {
         return Err(FingerError::NoFinger);
     }
-    let raw_mask = Field { w, h, v: std.iter().map(|&s| if s > 0.35 * p90 { 1.0 } else { 0.0 }).collect() };
+    let raw_mask = Field {
+        w,
+        h,
+        v: std
+            .iter()
+            .map(|&s| if s > 0.35 * p90 { 1.0 } else { 0.0 })
+            .collect(),
+    };
     let mask: Vec<bool> = raw_mask.box_mean(WIN).v.iter().map(|&m| m > 0.5).collect();
     let fg = mask.iter().filter(|m| **m).count() as f32 / (w * h) as f32;
     if fg < MIN_FOREGROUND {
@@ -61,7 +76,14 @@ pub(crate) fn prepare(img: &FingerImage) -> Result<Prepared, FingerError> {
     let enhanced = bank.apply(&norm, &orient, Some(&mask));
     // Ridges are dark, so the even Gabor response is negative on them.
     let ridges = (0..w * h).map(|i| mask[i] && enhanced.v[i] < 0.0).collect();
-    Ok(Prepared { w, h, mask, coherence, period, ridges })
+    Ok(Prepared {
+        w,
+        h,
+        mask,
+        coherence,
+        period,
+        ridges,
+    })
 }
 
 /// Ridge orientation from smoothed squared gradients (doubled angles, so
@@ -71,7 +93,8 @@ pub(crate) fn orientation(f: &Field) -> (Vec<f32>, Vec<f32>) {
     let (mut gxx, mut gyy, mut gxy) = (Field::new(w, h), Field::new(w, h), Field::new(w, h));
     for y in 1..h - 1 {
         for x in 1..w - 1 {
-            let p = |dx: isize, dy: isize| f.at((x as isize + dx) as usize, (y as isize + dy) as usize);
+            let p =
+                |dx: isize, dy: isize| f.at((x as isize + dx) as usize, (y as isize + dy) as usize);
             let gx = (p(1, -1) + 2.0 * p(1, 0) + p(1, 1)) - (p(-1, -1) + 2.0 * p(-1, 0) + p(-1, 1));
             let gy = (p(-1, 1) + 2.0 * p(0, 1) + p(1, 1)) - (p(-1, -1) + 2.0 * p(0, -1) + p(1, -1));
             let i = y * w + x;
@@ -81,9 +104,27 @@ pub(crate) fn orientation(f: &Field) -> (Vec<f32>, Vec<f32>) {
         }
     }
     let (a, b, c) = (gxx.box_mean(WIN), gyy.box_mean(WIN), gxy.box_mean(WIN));
-    let vx = Field { w, h, v: (0..w * h).map(|i| a.v[i] - b.v[i]).collect() }.box_mean(6).box_mean(6);
-    let vy = Field { w, h, v: (0..w * h).map(|i| 2.0 * c.v[i]).collect() }.box_mean(6).box_mean(6);
-    let energy = Field { w, h, v: (0..w * h).map(|i| a.v[i] + b.v[i]).collect() }.box_mean(6).box_mean(6);
+    let vx = Field {
+        w,
+        h,
+        v: (0..w * h).map(|i| a.v[i] - b.v[i]).collect(),
+    }
+    .box_mean(6)
+    .box_mean(6);
+    let vy = Field {
+        w,
+        h,
+        v: (0..w * h).map(|i| 2.0 * c.v[i]).collect(),
+    }
+    .box_mean(6)
+    .box_mean(6);
+    let energy = Field {
+        w,
+        h,
+        v: (0..w * h).map(|i| a.v[i] + b.v[i]).collect(),
+    }
+    .box_mean(6)
+    .box_mean(6);
     let mut orient = Vec::with_capacity(w * h);
     let mut coherence = Vec::with_capacity(w * h);
     for i in 0..w * h {
@@ -126,17 +167,27 @@ fn ridge_period(f: &Field, mask: &[bool], orient: &[f32], coherence: &[f32]) -> 
                     .collect();
                 let mean = sig.iter().sum::<f32>() / B as f32;
                 sig.iter_mut().for_each(|v| *v -= mean);
-                let ac = |l: usize| (0..B - l).map(|k| sig[k] * sig[k + l]).sum::<f32>() / (B - l) as f32;
+                let ac = |l: usize| {
+                    (0..B - l).map(|k| sig[k] * sig[k + l]).sum::<f32>() / (B - l) as f32
+                };
                 let (lo, hi) = (MIN_PERIOD as usize, MAX_PERIOD as usize);
                 let acs: Vec<f32> = (lo - 1..=hi + 1).map(ac).collect();
                 let peak = (1..acs.len() - 1)
                     .filter(|&k| acs[k] > 0.0 && acs[k] >= acs[k - 1] && acs[k] >= acs[k + 1])
-                    .max_by(|&a, &b| acs[a].partial_cmp(&acs[b]).unwrap_or(core::cmp::Ordering::Equal));
+                    .max_by(|&a, &b| {
+                        acs[a]
+                            .partial_cmp(&acs[b])
+                            .unwrap_or(core::cmp::Ordering::Equal)
+                    });
                 if let Some(k) = peak {
                     // Parabolic refinement around the peak lag.
                     let (a, b, c) = (acs[k - 1], acs[k], acs[k + 1]);
                     let den = a - 2.0 * b + c;
-                    let off = if den < 0.0 { (0.5 * (a - c) / den).clamp(-0.5, 0.5) } else { 0.0 };
+                    let off = if den < 0.0 {
+                        (0.5 * (a - c) / den).clamp(-0.5, 0.5)
+                    } else {
+                        0.0
+                    };
                     periods.push((lo - 1 + k) as f32 + off);
                 }
             }
@@ -183,7 +234,11 @@ impl GaborBank {
                 k
             })
             .collect();
-        GaborBank { half, bins, kernels }
+        GaborBank {
+            half,
+            bins,
+            kernels,
+        }
     }
 
     /// Filter each pixel with the kernel of its orientation. Pixels outside

@@ -112,7 +112,10 @@ fn full_pipeline_small_circuit() {
         Groth16::<Bn254, LibsnarkReduction>::verify_proof(&pvk, &proof, inputs).unwrap()
     };
     assert!(verify(&inputs(binding)), "proof must verify");
-    assert!(!verify(&inputs(Fr::from(43u64))), "another binding must not verify");
+    assert!(
+        !verify(&inputs(Fr::from(43u64))),
+        "another binding must not verify"
+    );
 }
 
 /// Test using the SDK's prove_projected / verify_projected with a
@@ -134,12 +137,23 @@ fn full_pipeline_full_circuit() {
     let (proof_bytes, commitment) = prove_projected(&pk, &v_obf, &binding).unwrap();
     assert!(!proof_bytes.is_empty());
 
-    let valid = verify_projected(&vk, &proof_bytes, &commitment, &hus_sdk::v_obf_to_contract(&v_obf), &binding).unwrap();
+    let valid = verify_projected(
+        &vk,
+        &proof_bytes,
+        &commitment,
+        &hus_sdk::v_obf_to_contract(&v_obf),
+        &binding,
+    )
+    .unwrap();
     assert!(valid, "proof must verify");
 
     // v_obf_to_contract uses fixed-point ×10⁶, zero-padded to MAX_PROJ_DIM=128
     let contract_v_obf = hus_sdk::v_obf_to_contract(&v_obf);
-    assert_eq!(contract_v_obf.len(), 128, "contract v_obf must be exactly 128");
+    assert_eq!(
+        contract_v_obf.len(),
+        128,
+        "contract v_obf must be exactly 128"
+    );
     for (i, &val) in contract_v_obf.iter().enumerate() {
         let expected = match v_obf.get(i) {
             Some(&x) => (x as f64 * 1_000_000.0) as i64,
@@ -164,8 +178,15 @@ fn full_pipeline_multimodal() {
         let v_obf = derive_and_project(&seed, &embedding, cfg.proj_dim).unwrap();
 
         let binding = hus_sdk::proof_binding(b"owner", b"challenge-e2e-0001");
-    let (proof_bytes, commitment) = prove_projected(&pk, &v_obf, &binding).unwrap();
-        let valid = verify_projected(&vk, &proof_bytes, &commitment, &hus_sdk::v_obf_to_contract(&v_obf), &binding).unwrap();
+        let (proof_bytes, commitment) = prove_projected(&pk, &v_obf, &binding).unwrap();
+        let valid = verify_projected(
+            &vk,
+            &proof_bytes,
+            &commitment,
+            &hus_sdk::v_obf_to_contract(&v_obf),
+            &binding,
+        )
+        .unwrap();
         assert!(valid, "proof must verify for {:?}", modality);
     }
 }

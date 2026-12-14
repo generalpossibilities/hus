@@ -209,7 +209,10 @@ impl PublicKey {
             return None;
         }
         let c = |k: usize| u16::from_le_bytes([b[32 + 2 * k], b[33 + 2 * k]]);
-        Some(PublicKey { seed_a: b[..32].try_into().unwrap(), b: core::array::from_fn(|i| core::array::from_fn(|j| c(i * N + j))) })
+        Some(PublicKey {
+            seed_a: b[..32].try_into().unwrap(),
+            b: core::array::from_fn(|i| core::array::from_fn(|j| c(i * N + j))),
+        })
     }
 }
 
@@ -224,7 +227,9 @@ impl Ciphertext {
         for &c in &self.cm {
             bits.extend((0..ET).map(|t| c >> t & 1 == 1));
         }
-        bits.chunks(8).map(|c| c.iter().enumerate().map(|(i, &b)| (b as u8) << i).sum()).collect()
+        bits.chunks(8)
+            .map(|c| c.iter().enumerate().map(|(i, &b)| (b as u8) << i).sum())
+            .collect()
     }
 
     pub fn from_bytes(b: &[u8]) -> Option<Self> {

@@ -34,7 +34,12 @@ pub fn deal(part: &[u16], seed: &[u8; 32], label: &[u8]) -> [Vec<u16>; 3] {
     let mut rng = rand::rngs::StdRng::from_seed(h.finalize().into());
     let y0: Vec<u16> = part.iter().map(|_| rng.next_u32() as u16).collect();
     let y1: Vec<u16> = part.iter().map(|_| rng.next_u32() as u16).collect();
-    let y2 = part.iter().zip(&y0).zip(&y1).map(|((x, a), b)| x.wrapping_sub(*a).wrapping_sub(*b)).collect();
+    let y2 = part
+        .iter()
+        .zip(&y0)
+        .zip(&y1)
+        .map(|((x, a), b)| x.wrapping_sub(*a).wrapping_sub(*b))
+        .collect();
     [y0, y1, y2]
 }
 
@@ -64,21 +69,43 @@ mod tests {
         let x: Vec<u16> = (0..500).map(|_| rng.gen()).collect();
         let p0: Vec<u16> = (0..500).map(|_| rng.gen()).collect();
         let p1: Vec<u16> = (0..500).map(|_| rng.gen()).collect();
-        let p2: Vec<u16> = x.iter().zip(&p0).zip(&p1).map(|((v, a), b)| v.wrapping_sub(*a).wrapping_sub(*b)).collect();
+        let p2: Vec<u16> = x
+            .iter()
+            .zip(&p0)
+            .zip(&p1)
+            .map(|((v, a), b)| v.wrapping_sub(*a).wrapping_sub(*b))
+            .collect();
         let old = [p0, p1, p2];
         let seeds: [[u8; 32]; 3] = core::array::from_fn(|j| [j as u8 + 7; 32]);
         // Part j is dealt by old operators j and j − 1: both deals agree.
-        let deals: Vec<[Vec<u16>; 3]> = (0..3).map(|j| deal(&old[j], &seeds[j], b"epoch 2")).collect();
+        let deals: Vec<[Vec<u16>; 3]> = (0..3)
+            .map(|j| deal(&old[j], &seeds[j], b"epoch 2"))
+            .collect();
         for j in 0..3 {
-            assert_eq!(deal(&old[j], &seeds[j], b"epoch 2"), deals[j], "the second holder deals the same");
+            assert_eq!(
+                deal(&old[j], &seeds[j], b"epoch 2"),
+                deals[j],
+                "the second holder deals the same"
+            );
         }
-        let new: Vec<[Vec<u16>; 2]> =
-            (0..3).map(|k| collect(&core::array::from_fn(|j| [deals[j][k].clone(), deals[j][(k + 1) % 3].clone()]))).collect();
+        let new: Vec<[Vec<u16>; 2]> = (0..3)
+            .map(|k| {
+                collect(&core::array::from_fn(|j| {
+                    [deals[j][k].clone(), deals[j][(k + 1) % 3].clone()]
+                }))
+            })
+            .collect();
         // New operator k holds parts k and k + 1; neighbours agree on the shared one.
         for k in 0..3 {
             assert_eq!(new[k][1], new[(k + 1) % 3][0]);
         }
-        let back: Vec<u16> = (0..500).map(|l| new[0][0][l].wrapping_add(new[1][0][l]).wrapping_add(new[2][0][l])).collect();
+        let back: Vec<u16> = (0..500)
+            .map(|l| {
+                new[0][0][l]
+                    .wrapping_add(new[1][0][l])
+                    .wrapping_add(new[2][0][l])
+            })
+            .collect();
         assert_eq!(back, x, "the same value");
         assert_ne!(new[0][0], old[0], "fresh shares");
         // Another hand-over label gives other shares of the same value.

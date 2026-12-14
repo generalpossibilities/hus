@@ -51,7 +51,11 @@ impl LensCheck {
 }
 
 /// Compare the iris codes of a constricted and a dilated frame of one eye.
-pub fn texture_follows_pupil(constricted: &GrayImage, dilated: &GrayImage, params: &IrisCodeParams) -> Result<LensCheck, IrisError> {
+pub fn texture_follows_pupil(
+    constricted: &GrayImage,
+    dilated: &GrayImage,
+    params: &IrisCodeParams,
+) -> Result<LensCheck, IrisError> {
     let (a, sa) = iris_code(constricted, params)?;
     let (b, sb) = iris_code(dilated, params)?;
     let ratio = |s: &super::Segmentation| s.pupil.r / s.iris.r;
@@ -59,8 +63,12 @@ pub fn texture_follows_pupil(constricted: &GrayImage, dilated: &GrayImage, param
         return Ok(LensCheck::Inconclusive);
     }
     Ok(match a.compare(&b, DEFAULT_MAX_SHIFT) {
-        Some(m) if m.hd_norm > LENS_SUSPECT_DISTANCE => LensCheck::Suspect { distance: m.hd_norm },
-        Some(m) => LensCheck::Follows { distance: m.hd_norm },
+        Some(m) if m.hd_norm > LENS_SUSPECT_DISTANCE => LensCheck::Suspect {
+            distance: m.hd_norm,
+        },
+        Some(m) => LensCheck::Follows {
+            distance: m.hd_norm,
+        },
         None => LensCheck::Inconclusive,
     })
 }
@@ -84,8 +92,12 @@ mod tests {
         let (a, b) = (eye(tex, small, 1, lens), eye(tex, large, 2, lens));
         let (w, h) = (Scene::standard().width, Scene::standard().height);
         let p = IrisCodeParams::default();
-        texture_follows_pupil(&GrayImage::new(w, h, &a).unwrap(), &GrayImage::new(w, h, &b).unwrap(), &p)
-            .unwrap_or_else(|e| panic!("lens {lens:?}, pupil {small}–{large}: {e:?}"))
+        texture_follows_pupil(
+            &GrayImage::new(w, h, &a).unwrap(),
+            &GrayImage::new(w, h, &b).unwrap(),
+            &p,
+        )
+        .unwrap_or_else(|e| panic!("lens {lens:?}, pupil {small}–{large}: {e:?}"))
     }
 
     #[test]
@@ -97,7 +109,10 @@ mod tests {
             for r in [30.0f32, 40.0, 52.0] {
                 let px = eye(&Texture::new(500), r, 1, lens);
                 let res = iris_code(&GrayImage::new(w, h, &px).unwrap(), &p);
-                std::println!("lens {lens:?} pupil {r}: {:?}", res.map(|(c, s)| (c.valid_bits(), s.pupil.r, s.iris.r)));
+                std::println!(
+                    "lens {lens:?} pupil {r}: {:?}",
+                    res.map(|(c, s)| (c.valid_bits(), s.pupil.r, s.iris.r))
+                );
             }
         }
     }
@@ -111,15 +126,34 @@ mod tests {
             assert!(!r.needs_full(), "a living iris {seed}: {r:?}");
             real.push(r);
             let l = check(&tex, Some(22.0), 30.0, 52.0);
-            assert!(matches!(l, LensCheck::Suspect { .. }), "a lens {seed}: {l:?}");
+            assert!(
+                matches!(l, LensCheck::Suspect { .. }),
+                "a lens {seed}: {l:?}"
+            );
             lens.push(l);
         }
         // Too little change in the pupil says nothing.
-        assert_eq!(check(&Texture::new(500), None, 38.0, 41.0), LensCheck::Inconclusive);
+        assert_eq!(
+            check(&Texture::new(500), None, 38.0, 41.0),
+            LensCheck::Inconclusive
+        );
         let d = |v: &[LensCheck]| -> (f32, f32) {
-            let xs: Vec<f32> = v.iter().map(|c| match c { LensCheck::Follows { distance } | LensCheck::Suspect { distance } => *distance, _ => 0.5 }).collect();
-            (xs.iter().cloned().fold(1.0, f32::min), xs.iter().cloned().fold(0.0, f32::max))
+            let xs: Vec<f32> = v
+                .iter()
+                .map(|c| match c {
+                    LensCheck::Follows { distance } | LensCheck::Suspect { distance } => *distance,
+                    _ => 0.5,
+                })
+                .collect();
+            (
+                xs.iter().cloned().fold(1.0, f32::min),
+                xs.iter().cloned().fold(0.0, f32::max),
+            )
         };
-        std::println!("living irises: distance {:?}; lenses: {:?}", d(&real), d(&lens));
+        std::println!(
+            "living irises: distance {:?}; lenses: {:?}",
+            d(&real),
+            d(&lens)
+        );
     }
 }

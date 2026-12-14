@@ -100,14 +100,22 @@ pub fn parse_template(b: &[u8]) -> Result<PersonCodes, RecordError> {
         return Err(RecordError::Malformed);
     }
     let mut rest = &b[1..];
-    fn next<'a, T>(rest: &mut &'a [u8], parse: impl Fn(&[u8]) -> Option<T>) -> Result<Slot<T>, RecordError> {
+    fn next<'a, T>(
+        rest: &mut &'a [u8],
+        parse: impl Fn(&[u8]) -> Option<T>,
+    ) -> Result<Slot<T>, RecordError> {
         let (&tag, tail) = rest.split_first().ok_or(RecordError::Malformed)?;
         *rest = tail;
         match tag {
             SLOT_SKIPPED => Ok(Slot::Skipped),
             SLOT_MISSING => Ok(Slot::Missing),
             SLOT_CODE => {
-                let len = u32::from_le_bytes(rest.get(..4).ok_or(RecordError::Malformed)?.try_into().unwrap()) as usize;
+                let len = u32::from_le_bytes(
+                    rest.get(..4)
+                        .ok_or(RecordError::Malformed)?
+                        .try_into()
+                        .unwrap(),
+                ) as usize;
                 let part = rest.get(4..4 + len).ok_or(RecordError::Malformed)?;
                 *rest = &rest[4 + len..];
                 parse(part).map(Slot::Code).ok_or(RecordError::Malformed)
@@ -249,7 +257,11 @@ pub struct SharedRecord {
 
 /// XOR-share `template` for `operators` operators. `rng` must be a
 /// cryptographic RNG: every share but the last, and every salt, comes from it.
-pub fn share_template(template: &[u8], operators: usize, rng: &mut impl rand::RngCore) -> Result<SharedRecord, RecordError> {
+pub fn share_template(
+    template: &[u8],
+    operators: usize,
+    rng: &mut impl rand::RngCore,
+) -> Result<SharedRecord, RecordError> {
     if !(2..=MAX_OPERATORS).contains(&operators) {
         return Err(RecordError::OperatorCount);
     }
@@ -263,18 +275,33 @@ pub fn share_template(template: &[u8], operators: usize, rng: &mut impl rand::Rn
         }
         let mut salt = [0u8; 32];
         rng.fill_bytes(&mut salt);
-        shares.push(Share { index: i as u8, salt, bytes });
+        shares.push(Share {
+            index: i as u8,
+            salt,
+            bytes,
+        });
     }
     let mut salt = [0u8; 32];
     rng.fill_bytes(&mut salt);
-    shares.push(Share { index: operators as u8, salt, bytes: last });
+    shares.push(Share {
+        index: operators as u8,
+        salt,
+        bytes: last,
+    });
     let commitments: Vec<[u8; 32]> = shares.iter().map(share_commitment).collect();
     let record = record_commitment(&commitments);
     let bundles = shares
         .into_iter()
-        .map(|share| OperatorBundle { share, commitments: commitments.clone(), record_commitment: record })
+        .map(|share| OperatorBundle {
+            share,
+            commitments: commitments.clone(),
+            record_commitment: record,
+        })
         .collect();
-    Ok(SharedRecord { bundles, record_commitment: record })
+    Ok(SharedRecord {
+        bundles,
+        record_commitment: record,
+    })
 }
 
 /// XOR of all shares (indices 1..=k, each once): the template.
@@ -355,10 +382,22 @@ mod tests {
     #[test]
     fn the_challenge_binds_every_part() {
         let base = enrollment_challenge(&[1; 64], &[2; 32], &[3; 32], &[4; 32]);
-        assert_ne!(base, enrollment_challenge(&[9; 64], &[2; 32], &[3; 32], &[4; 32]));
-        assert_ne!(base, enrollment_challenge(&[1; 64], &[9; 32], &[3; 32], &[4; 32]));
-        assert_ne!(base, enrollment_challenge(&[1; 64], &[2; 32], &[9; 32], &[4; 32]));
-        assert_ne!(base, enrollment_challenge(&[1; 64], &[2; 32], &[3; 32], &[9; 32]));
+        assert_ne!(
+            base,
+            enrollment_challenge(&[9; 64], &[2; 32], &[3; 32], &[4; 32])
+        );
+        assert_ne!(
+            base,
+            enrollment_challenge(&[1; 64], &[9; 32], &[3; 32], &[4; 32])
+        );
+        assert_ne!(
+            base,
+            enrollment_challenge(&[1; 64], &[2; 32], &[9; 32], &[4; 32])
+        );
+        assert_ne!(
+            base,
+            enrollment_challenge(&[1; 64], &[2; 32], &[3; 32], &[9; 32])
+        );
     }
 
     #[test]

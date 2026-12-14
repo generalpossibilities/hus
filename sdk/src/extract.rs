@@ -45,7 +45,10 @@ pub fn get_ml_extractor(
     modality: Modality,
     model_bytes: &[u8],
 ) -> Result<Box<dyn Extractor>, ExtractionError> {
-    Ok(Box::new(crate::onnx::TractOnnxExtractor::new(modality, model_bytes)?))
+    Ok(Box::new(crate::onnx::TractOnnxExtractor::new(
+        modality,
+        model_bytes,
+    )?))
 }
 
 #[cfg(not(feature = "ml"))]
@@ -82,7 +85,10 @@ mod tests {
             let raw = MockCapture::new(*m).capture().unwrap();
             let extractor = get_extractor(*m).unwrap();
             assert_eq!(extractor.modality(), *m);
-            assert!(matches!(extractor.extract(&raw), Err(ExtractionError::ModelNotLoaded(_))));
+            assert!(matches!(
+                extractor.extract(&raw),
+                Err(ExtractionError::ModelNotLoaded(_))
+            ));
         }
     }
 }

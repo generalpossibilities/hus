@@ -58,7 +58,12 @@ pub fn normalize(img: &GrayImage, seg: &Segmentation, rows: usize, cols: usize) 
         for i in 0..rows {
             let rho = RHO_IN + (RHO_OUT - RHO_IN) * (i as f32 + 0.5) / rows as f32;
             let (x, y) = (px + rho * (qx - px), py + rho * (qy - py));
-            if seg.upper_lid.iter().chain(&seg.lower_lid).any(|l| l.covers(x, y, LID_MARGIN)) {
+            if seg
+                .upper_lid
+                .iter()
+                .chain(&seg.lower_lid)
+                .any(|l| l.covers(x, y, LID_MARGIN))
+            {
                 continue;
             }
             if let Some(v) = p.sample(x, y) {
@@ -70,7 +75,12 @@ pub fn normalize(img: &GrayImage, seg: &Segmentation, rows: usize, cols: usize) 
         }
     }
 
-    let mut usable: Vec<f32> = values.iter().zip(&valid).filter(|(_, ok)| **ok).map(|(v, _)| *v).collect();
+    let mut usable: Vec<f32> = values
+        .iter()
+        .zip(&valid)
+        .filter(|(_, ok)| **ok)
+        .map(|(v, _)| *v)
+        .collect();
     if usable.len() >= 16 {
         let med = median(&mut usable);
         let mut dev: Vec<f32> = usable.iter().map(|v| libm::fabsf(v - med)).collect();
@@ -98,5 +108,10 @@ pub fn normalize(img: &GrayImage, seg: &Segmentation, rows: usize, cols: usize) 
             }
         }
     }
-    Polar { rows, cols, values, valid }
+    Polar {
+        rows,
+        cols,
+        values,
+        valid,
+    }
 }

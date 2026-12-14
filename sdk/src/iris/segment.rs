@@ -106,7 +106,12 @@ pub fn segment(img: &GrayImage) -> Result<Segmentation, IrisError> {
     }
     let upper_lid = eyelid(&blur, &pupil, &iris, true);
     let lower_lid = eyelid(&blur, &pupil, &iris, false);
-    Ok(Segmentation { pupil, iris, upper_lid, lower_lid })
+    Ok(Segmentation {
+        pupil,
+        iris,
+        upper_lid,
+        lower_lid,
+    })
 }
 
 /// The largest compact dark region that doesn't touch the border.
@@ -139,7 +144,11 @@ fn coarse_pupil(p: &Plane) -> Result<Circle, IrisError> {
         .iter()
         .filter_map(|f| dark_blob(p, lo + f * (med - lo)))
         .collect();
-    let largest = candidates.iter().map(|c| c.0).max().ok_or(IrisError::NoPupil)?;
+    let largest = candidates
+        .iter()
+        .map(|c| c.0)
+        .max()
+        .ok_or(IrisError::NoPupil)?;
     let c = candidates
         .iter()
         .filter(|c| c.0 * 10 >= largest * 3)
@@ -158,7 +167,9 @@ fn coarse_pupil(p: &Plane) -> Result<Circle, IrisError> {
 fn dark_blob(p: &Plane, t: f32) -> Option<(usize, f32, Circle)> {
     const S: usize = 2; // search on a half-resolution grid
     let (gw, gh) = (p.w / S, p.h / S);
-    let dark: Vec<bool> = (0..gw * gh).map(|i| p.at((i % gw) * S, (i / gw) * S) < t).collect();
+    let dark: Vec<bool> = (0..gw * gh)
+        .map(|i| p.at((i % gw) * S, (i / gw) * S) < t)
+        .collect();
     let mut seen = vec![false; gw * gh];
     let mut stack = Vec::new();
     let mut best: Option<(usize, f32, Circle)> = None;
@@ -226,11 +237,23 @@ fn limbus(p: &Plane, pupil: &Circle) -> Result<Circle, IrisError> {
     let reach = (pupil.r * 0.2).max(4.0) as i32;
     let r_min = (pupil.r * 1.5).max(pupil.r + 8.0);
     let r_max = (pupil.r * 5.0).min(p.w.max(p.h) as f32 * 0.5);
-    let (iris, contrast) = best_circle(p, pupil.x, pupil.y, reach, 2, r_min, r_max, &arcs, 64, 3, |cx, cy, r| {
-        // The iris must enclose the pupil with some margin.
-        let (dx, dy) = (cx - pupil.x, cy - pupil.y);
-        libm::sqrtf(dx * dx + dy * dy) + pupil.r + 4.0 < r
-    })
+    let (iris, contrast) = best_circle(
+        p,
+        pupil.x,
+        pupil.y,
+        reach,
+        2,
+        r_min,
+        r_max,
+        &arcs,
+        64,
+        3,
+        |cx, cy, r| {
+            // The iris must enclose the pupil with some margin.
+            let (dx, dy) = (cx - pupil.x, cy - pupil.y);
+            libm::sqrtf(dx * dx + dy * dy) + pupil.r + 4.0 < r
+        },
+    )
     .ok_or(IrisError::NoIris)?;
     if contrast < LIMBUS_MIN_CONTRAST {
         return Err(IrisError::NoIris);
@@ -246,7 +269,8 @@ fn eyelid(p: &Plane, pupil: &Circle, iris: &Circle, upper: bool) -> Option<Lid> 
     const SIDE: f32 = 3.0;
     let inside = |x: f32, y: f32| {
         let (ix, iy, qx, qy) = (x - iris.x, y - iris.y, x - pupil.x, y - pupil.y);
-        libm::sqrtf(ix * ix + iy * iy) < iris.r - 6.0 && libm::sqrtf(qx * qx + qy * qy) > pupil.r + 4.0
+        libm::sqrtf(ix * ix + iy * iy) < iris.r - 6.0
+            && libm::sqrtf(qx * qx + qy * qy) > pupil.r + 4.0
     };
     let (from, to) = if upper {
         (iris.y - iris.r + SIDE, pupil.y - pupil.r - 2.0)
@@ -254,15 +278,30 @@ fn eyelid(p: &Plane, pupil: &Circle, iris: &Circle, upper: bool) -> Option<Lid> 
         (pupil.y + pupil.r + 2.0, iris.y + iris.r - SIDE)
     };
     let mut best: Option<(Lid, f32)> = None;
-    for a in [0.0, 0.25 / iris.r, 1.0 / (3.0 * iris.r), 0.5 / iris.r, 1.0 / iris.r] {
+    for a in [
+        0.0,
+        0.25 / iris.r,
+        1.0 / (3.0 * iris.r),
+        0.5 / iris.r,
+        1.0 / iris.r,
+    ] {
         let mut y0 = from;
         while y0 <= to {
-            let lid = Lid { cx: iris.x, y0, a, upper };
+            let lid = Lid {
+                cx: iris.x,
+                y0,
+                a,
+                upper,
+            };
             let (mut lid_sum, mut iris_sum, mut n) = (0f32, 0f32, 0usize);
             let mut x = iris.x - iris.r;
             while x <= iris.x + iris.r {
                 let y = lid.y_at(x);
-                let (yl, yi) = if upper { (y - SIDE, y + SIDE) } else { (y + SIDE, y - SIDE) };
+                let (yl, yi) = if upper {
+                    (y - SIDE, y + SIDE)
+                } else {
+                    (y + SIDE, y - SIDE)
+                };
                 if inside(x, yl) && inside(x, yi) {
                     if let (Some(l), Some(i)) = (p.sample(x, yl), p.sample(x, yi)) {
                         if l <= SPECULAR && i <= SPECULAR {
@@ -283,7 +322,8 @@ fn eyelid(p: &Plane, pupil: &Circle, iris: &Circle, upper: bool) -> Option<Lid> 
             y0 += 1.0;
         }
     }
-    best.filter(|(_, step)| *step >= LID_MIN_CONTRAST).map(|(lid, _)| lid)
+    best.filter(|(_, step)| *step >= LID_MIN_CONTRAST)
+        .map(|(lid, _)| lid)
 }
 
 /// Daugman's integro-differential operator: over centres within `reach` of
@@ -337,7 +377,14 @@ fn best_circle(
                     continue;
                 }
                 if best.map_or(true, |(_, b)| v > b) {
-                    best = Some((Circle { x: cx, y: cy, r: r as f32 }, v));
+                    best = Some((
+                        Circle {
+                            x: cx,
+                            y: cy,
+                            r: r as f32,
+                        },
+                        v,
+                    ));
                 }
             }
             dx += step;

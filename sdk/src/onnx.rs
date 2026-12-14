@@ -96,7 +96,11 @@ impl OnnxModel {
 
     pub fn run(&self, input: &[f32]) -> Result<Vec<f32>, ExtractionError> {
         let (h, w, c) = self.meta.input_shape;
-        let shape: &[usize] = if self.meta.rank3 { &[1, h, w] } else { &[1, h, w, c] };
+        let shape: &[usize] = if self.meta.rank3 {
+            &[1, h, w]
+        } else {
+            &[1, h, w, c]
+        };
         let tensor = Tensor::from_shape(shape, input)
             .map_err(|e| ExtractionError::OnnxInfer(format!("tensor: {}", e)))?;
 

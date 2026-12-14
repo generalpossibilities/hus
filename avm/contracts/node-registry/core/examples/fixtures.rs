@@ -34,7 +34,10 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 struct Sha;
@@ -66,9 +69,15 @@ fn main() {
             // Epoch 0 and epoch 1 commitments; node i reveals [i ‖ epoch; 32].
             let value = |i: u8, e: u64| [i.wrapping_mul(16).wrapping_add(e as u8); 32];
             let commits: Vec<Vec<String>> = (0..2u64)
-                .map(|e| (0..NODES).map(|i| hex(&commitment(&Sha, &me, e, i as u32, &value(i, e)))).collect())
+                .map(|e| {
+                    (0..NODES)
+                        .map(|i| hex(&commitment(&Sha, &me, e, i as u32, &value(i, e))))
+                        .collect()
+                })
                 .collect();
-            let reveals: Vec<Vec<String>> = (0..2u64).map(|e| (0..NODES).map(|i| hex(&value(i, e))).collect()).collect();
+            let reveals: Vec<Vec<String>> = (0..2u64)
+                .map(|e| (0..NODES).map(|i| hex(&value(i, e))).collect())
+                .collect();
             // Node 1 signs two different enrolments for slot 5 of a registry.
             let registry = [0x52u8; 64];
             let mut slash = 1u32.to_le_bytes().to_vec();

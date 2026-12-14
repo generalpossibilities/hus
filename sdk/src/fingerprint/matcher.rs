@@ -67,7 +67,12 @@ fn descriptors(m: &[Minutia]) -> Vec<Vec<Local>> {
                 .iter()
                 .enumerate()
                 .filter(|(j, _)| *j != i)
-                .map(|(j, b)| (libm::sqrtf((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)), j))
+                .map(|(j, b)| {
+                    (
+                        libm::sqrtf((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)),
+                        j,
+                    )
+                })
                 .filter(|(d, _)| *d <= MAX_NEIGHBOUR_DIST)
                 .collect();
             near.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(core::cmp::Ordering::Equal));
@@ -117,7 +122,11 @@ fn similarity(a: &[Local], b: &[Local]) -> f32 {
 }
 
 pub(crate) fn compare(a: &[Minutia], b: &[Minutia]) -> FingerMatch {
-    let mut best = FingerMatch { matched: 0, score: 0.0, rotation: 0.0 };
+    let mut best = FingerMatch {
+        matched: 0,
+        score: 0.0,
+        rotation: 0.0,
+    };
     if a.is_empty() || b.is_empty() {
         return best;
     }
@@ -137,7 +146,13 @@ pub(crate) fn compare(a: &[Minutia], b: &[Minutia]) -> FingerMatch {
     for &(_, i, j) in &seeds {
         let rot = wrap_pi(b[j].angle - a[i].angle);
         let (c, sn) = (libm::cosf(rot), libm::sinf(rot));
-        let seed = Rigid { c, s: sn, rot, tx: b[j].x - (c * a[i].x - sn * a[i].y), ty: b[j].y - (sn * a[i].x + c * a[i].y) };
+        let seed = Rigid {
+            c,
+            s: sn,
+            rot,
+            tx: b[j].x - (c * a[i].x - sn * a[i].y),
+            ty: b[j].y - (sn * a[i].x + c * a[i].y),
+        };
         let coarse = pair(a, b, &seed, COARSE_DIST, COARSE_ANGLE);
         if coarse.len() < 3 {
             continue;
@@ -166,7 +181,11 @@ struct Rigid {
 
 impl Rigid {
     fn apply(&self, m: &Minutia) -> (f32, f32, f32) {
-        (self.c * m.x - self.s * m.y + self.tx, self.s * m.x + self.c * m.y + self.ty, m.angle + self.rot)
+        (
+            self.c * m.x - self.s * m.y + self.tx,
+            self.s * m.x + self.c * m.y + self.ty,
+            m.angle + self.rot,
+        )
     }
 }
 
@@ -216,5 +235,11 @@ fn fit(a: &[Minutia], b: &[Minutia], pairs: &[(usize, usize)]) -> Rigid {
     }
     let rot = libm::atan2f(ss, sc);
     let (c, s) = (libm::cosf(rot), libm::sinf(rot));
-    Rigid { c, s, rot, tx: bx - (c * ax - s * ay), ty: by - (s * ax + c * ay) }
+    Rigid {
+        c,
+        s,
+        rot,
+        tx: bx - (c * ax - s * ay),
+        ty: by - (s * ax + c * ay),
+    }
 }

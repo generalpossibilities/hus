@@ -51,7 +51,14 @@ impl ArithShares {
 
     /// Open (test only: in a deployment nothing secret is ever opened).
     pub fn open(&self, mask: u16) -> Vec<u16> {
-        (0..self.len()).map(|k| self.parts[0][k].wrapping_add(self.parts[1][k]).wrapping_add(self.parts[2][k]) & mask).collect()
+        (0..self.len())
+            .map(|k| {
+                self.parts[0][k]
+                    .wrapping_add(self.parts[1][k])
+                    .wrapping_add(self.parts[2][k])
+                    & mask
+            })
+            .collect()
     }
 }
 
@@ -123,7 +130,11 @@ pub fn to_bits(e: &mut Engine, x: &ArithShares, bits: usize) -> super::rss::Int 
 /// its neighbour: a cheater could choose its part after seeing its
 /// neighbour's, and every operator knew two of the three parts, leaving a
 /// μ = 2 secret against it; nothing was verified.)
-pub fn dkg(e: &mut Engine, seed_a: &[u8; 32], coin: [u8; 32]) -> Result<(PublicKey, SharedSecret), super::malicious::Abort> {
+pub fn dkg(
+    e: &mut Engine,
+    seed_a: &[u8; 32],
+    coin: [u8; 32],
+) -> Result<(PublicKey, SharedSecret), super::malicious::Abort> {
     use super::arith::{auth_from_bits, Macs};
     let a = saber::gen_matrix(seed_a);
     let n = L * N;
@@ -149,15 +160,19 @@ pub fn dkg(e: &mut Engine, seed_a: &[u8; 32], coin: [u8; 32]) -> Result<(PublicK
             })
             .collect()
     };
-    let saber_parts: [Vec<u16>; 3] = core::array::from_fn(|p| binomial(&ring.v.parts[p], n, half, 0));
+    let saber_parts: [Vec<u16>; 3] =
+        core::array::from_fn(|p| binomial(&ring.v.parts[p], n, half, 0));
     let frodo_s: [Vec<u16>; 3] = core::array::from_fn(|p| binomial(&fring.v.parts[p], fn_, fh, 0));
-    let mut frodo_e: [Vec<u16>; 3] = core::array::from_fn(|p| binomial(&fring.v.parts[p], fn_, fh, fn_));
+    let mut frodo_e: [Vec<u16>; 3] =
+        core::array::from_fn(|p| binomial(&fring.v.parts[p], fn_, fh, fn_));
     let parts = saber_parts;
-    let unflatten = |v: &[u16]| -> PolyVec { core::array::from_fn(|i| core::array::from_fn(|c| v[i * N + c])) };
+    let unflatten =
+        |v: &[u16]| -> PolyVec { core::array::from_fn(|i| core::array::from_fn(|c| v[i * N + c])) };
 
     // Aᵀ s + h = Σ Aᵀ sᵢ, plus h on one part: each operator computes the
     // terms of the parts it holds.
-    let mut terms: [Vec<u16>; 3] = core::array::from_fn(|i| flatten(&saber::mat_vec(&a, &unflatten(&parts[i]), true)));
+    let mut terms: [Vec<u16>; 3] =
+        core::array::from_fn(|i| flatten(&saber::mat_vec(&a, &unflatten(&parts[i]), true)));
     for v in terms[0].iter_mut() {
         *v = v.wrapping_add(1 << (EQ - EP - 1));
     }
@@ -178,21 +193,45 @@ pub fn dkg(e: &mut Engine, seed_a: &[u8; 32], coin: [u8; 32]) -> Result<(PublicK
     super::malicious::verify_macs(e, &mut macs, coin)?;
     super::dzk::verify_gates(e, coin)?;
     e.log = outer_log;
-    let mut planes: Vec<Bits> = bits.planes[(EQ - EP) as usize..EQ as usize].iter().map(|p| p.slice(0, n)).collect();
+    let mut planes: Vec<Bits> = bits.planes[(EQ - EP) as usize..EQ as usize]
+        .iter()
+        .map(|p| p.slice(0, n))
+        .collect();
     planes.extend(bits.planes.iter().map(|p| p.slice(n, fn_)));
     let opened = super::dzk::open_checked(e, &Bits::concat(&planes.iter().collect::<Vec<_>>()))?;
     let b: PolyVec = core::array::from_fn(|i| {
-        core::array::from_fn(|c| (0..EP as usize).map(|t| (opened[t * n + i * N + c] as u16) << t).sum())
+        core::array::from_fn(|c| {
+            (0..EP as usize)
+                .map(|t| (opened[t * n + i * N + c] as u16) << t)
+                .sum()
+        })
     });
     let at = EP as usize * n;
-    let fb: Vec<u16> = (0..fn_).map(|c| (0..16).map(|t| (opened[at + t * fn_ + c] as u16) << t).sum()).collect();
-    let pk = PublicKey { saber: saber::PublicKey { seed_a: *seed_a, b }, frodo: frodo::PublicKey { seed_a: frodo_seed(seed_a), b: fb } };
+    let fb: Vec<u16> = (0..fn_)
+        .map(|c| {
+            (0..16)
+                .map(|t| (opened[at + t * fn_ + c] as u16) << t)
+                .sum()
+        })
+        .collect();
+    let pk = PublicKey {
+        saber: saber::PublicKey { seed_a: *seed_a, b },
+        frodo: frodo::PublicKey {
+            seed_a: frodo_seed(seed_a),
+            b: fb,
+        },
+    };
     let parts: [Vec<u16>; 3] = core::array::from_fn(|p| {
         let mut v = parts[p].clone();
         v.extend_from_slice(&frodo_s[p]);
         v
     });
-    Ok((pk, SharedSecret { s: ArithShares { parts } }))
+    Ok((
+        pk,
+        SharedSecret {
+            s: ArithShares { parts },
+        },
+    ))
 }
 
 /// Frodo's matrix seed, from the registry's: its own domain, so the two
@@ -213,13 +252,20 @@ pub fn decrypt_into_shares(e: &mut Engine, sk: &SharedSecret, ct: &Ciphertext) -
         let sj: PolyVec = part_vec(&sk.s.parts, j).map(|p| p.map(|c| c & pm));
         let mut v = saber::inner(&ct.saber.b_prime, &sj).to_vec();
         // Frodo: −B′·Sⱼ.
-        v.extend(frodo::b_prime_times(&ct.frodo.b_prime, frodo_part(&sk.s.parts, j)).iter().map(|x| x.wrapping_neg()));
+        v.extend(
+            frodo::b_prime_times(&ct.frodo.b_prime, frodo_part(&sk.s.parts, j))
+                .iter()
+                .map(|x| x.wrapping_neg()),
+        );
         v
     });
     // The public terms go on one part: Saber's − 2^{p−T} c_m + h₂,
     // Frodo's C + 2^{11}.
     for (i, v) in parts[0][..N].iter_mut().enumerate() {
-        *v = v.wrapping_sub(ct.saber.cm[i] << (EP - saber::ET)).wrapping_add(saber::H2) & pm;
+        *v = v
+            .wrapping_sub(ct.saber.cm[i] << (EP - saber::ET))
+            .wrapping_add(saber::H2)
+            & pm;
     }
     for (k, v) in parts[0][N..].iter_mut().enumerate() {
         *v = v.wrapping_add(ct.frodo.c[k]).wrapping_add(frodo::HALF);
@@ -234,8 +280,15 @@ pub fn decrypt_into_shares(e: &mut Engine, sk: &SharedSecret, ct: &Ciphertext) -
     let saber_half = x.planes[EP as usize - 1].slice(0, N);
     // Frodo key bit 4k + t is bit 12 + t of entry k.
     let fb = frodo::B as usize;
-    let frodo_planes = Bits::concat(&(0..fb).map(|t| x.planes[16 - fb + t].slice(N, fl)).collect::<Vec<_>>().iter().collect::<Vec<_>>());
-    let frodo_half = frodo_planes.gather(&(0..N).map(|i| (i % fb) * fl + i / fb).collect::<Vec<_>>());
+    let frodo_planes = Bits::concat(
+        &(0..fb)
+            .map(|t| x.planes[16 - fb + t].slice(N, fl))
+            .collect::<Vec<_>>()
+            .iter()
+            .collect::<Vec<_>>(),
+    );
+    let frodo_half =
+        frodo_planes.gather(&(0..N).map(|i| (i % fb) * fl + i / fb).collect::<Vec<_>>());
     saber_half.xor(&frodo_half)
 }
 
@@ -255,13 +308,17 @@ pub fn handover(old: &SharedSecret, randomness: &mut impl rand::RngCore) -> Shar
             new[2][k] = new[2][k].wrapping_add(c);
         }
     }
-    SharedSecret { s: ArithShares { parts: new } }
+    SharedSecret {
+        s: ArithShares { parts: new },
+    }
 }
 
 /// Record keys come out of the capsule as 256 bit shares; the cipher on
 /// shares wants one shared bit per key bit.
 pub fn cipher_key(message: &Bits) -> super::cipher::SharedKey {
-    super::cipher::SharedKey { bits: (0..256).map(|t| message.slice(t, 1)).collect() }
+    super::cipher::SharedKey {
+        bits: (0..256).map(|t| message.slice(t, 1)).collect(),
+    }
 }
 
 pub const SABER_COEFFICIENTS: usize = L * N;
@@ -275,7 +332,10 @@ mod tests {
     use rand::{Rng, SeedableRng};
 
     fn opened_bytes(e: &mut Engine, b: &Bits) -> Vec<u8> {
-        b.reveal(e).chunks(8).map(|c| c.iter().enumerate().map(|(j, &x)| (x as u8) << j).sum()).collect()
+        b.reveal(e)
+            .chunks(8)
+            .map(|c| c.iter().enumerate().map(|(j, &x)| (x as u8) << j).sum())
+            .collect()
     }
 
     #[test]
@@ -284,20 +344,42 @@ mod tests {
         let (pk, sk) = dkg(&mut e, &[1; 32], [11; 32]).unwrap();
         let dkg_cost = (e.and_gates, e.rounds);
         // The public key is exactly the rounding of Aᵀ s for the summed secret.
-        let s: PolyVec = part_vec(&[sk.s.open(0x1fff), alloc::vec![0; SECRET_COEFFICIENTS], alloc::vec![0; SECRET_COEFFICIENTS]], 0);
+        let s: PolyVec = part_vec(
+            &[
+                sk.s.open(0x1fff),
+                alloc::vec![0; SECRET_COEFFICIENTS],
+                alloc::vec![0; SECRET_COEFFICIENTS],
+            ],
+            0,
+        );
         let expected = saber::round_to_p(&saber::mat_vec(&saber::gen_matrix(&[1; 32]), &s, true));
         assert_eq!(pk.saber.b, expected);
         // FireSaber's secret: centred binomial, μ = 6, so every coefficient is in −3..=3.
         let opened = sk.s.open(0xffff);
         let (so, fo) = opened.split_at(SABER_COEFFICIENTS);
-        assert!(so.iter().all(|&c| c <= 3 || c >= 0xffff - 2), "a coefficient outside −3..=3");
+        assert!(
+            so.iter().all(|&c| c <= 3 || c >= 0xffff - 2),
+            "a coefficient outside −3..=3"
+        );
         assert!(so.iter().any(|&c| c != 0));
         // Frodo's: η = 4, so −4..=4; and its public key is A·S plus a small error.
-        assert!(fo.iter().all(|&c| c <= 4 || c >= 0xffff - 3), "a Frodo coefficient outside −4..=4");
+        assert!(
+            fo.iter().all(|&c| c <= 4 || c >= 0xffff - 3),
+            "a Frodo coefficient outside −4..=4"
+        );
         let fs = fo.to_vec();
         let no_error = frodo::a_times(&pk.frodo.seed_a, &fs, &alloc::vec![0; fs.len()]);
-        let err: Vec<i16> = pk.frodo.b.iter().zip(&no_error).map(|(b, a)| b.wrapping_sub(*a) as i16).collect();
-        assert!(err.iter().all(|e| (-4..=4).contains(e)) && err.iter().any(|&e| e != 0), "E is not a small error");
+        let err: Vec<i16> = pk
+            .frodo
+            .b
+            .iter()
+            .zip(&no_error)
+            .map(|(b, a)| b.wrapping_sub(*a) as i16)
+            .collect();
+        assert!(
+            err.iter().all(|e| (-4..=4).contains(e)) && err.iter().any(|&e| e != 0),
+            "E is not a small error"
+        );
 
         // A cheating operator makes key generation abort instead of changing b:
         // a flipped AND gate in the rounding (the last calls of the run), or
@@ -310,13 +392,28 @@ mod tests {
         };
         let mut cheats = Vec::new();
         for (party, back) in [(0usize, 0u64), (1, 2), (2, 4)] {
-            cheats.push(Tamper::FlipAnd { party, call: total - back, lane: 5 });
+            cheats.push(Tamper::FlipAnd {
+                party,
+                call: total - back,
+                lane: 5,
+            });
         }
         // Calls 1–3 draw the MAC key and the two sets of bits (no messages);
         // 4–6 are the conversion's products. Lane 7 is in Saber's secret,
         // lane 6,149 in Frodo's.
-        for (party, call, lane) in [(0usize, 4u64, 7usize), (1, 5, 7), (2, 6, 7), (1, 4, 6149), (2, 5, 6149)] {
-            cheats.push(Tamper::RingAdd { party, call, lane, delta: 1 });
+        for (party, call, lane) in [
+            (0usize, 4u64, 7usize),
+            (1, 5, 7),
+            (2, 6, 7),
+            (1, 4, 6149),
+            (2, 5, 6149),
+        ] {
+            cheats.push(Tamper::RingAdd {
+                party,
+                call,
+                lane,
+                delta: 1,
+            });
         }
         for cheat in cheats {
             let mut bad = Engine::new([10; 32]);
@@ -329,7 +426,11 @@ mod tests {
         let mut capsule_cost = (0, 0);
         for _ in 0..5 {
             let (key, ct) = crate::lattice::capsule::seal(&pk, &mut rng);
-            assert_eq!(crate::lattice::capsule::open(&s, &fs, &ct), key, "plain decryption with the summed secrets");
+            assert_eq!(
+                crate::lattice::capsule::open(&s, &fs, &ct),
+                key,
+                "plain decryption with the summed secrets"
+            );
             let (g0, r0) = (e.and_gates, e.rounds);
             let shared = decrypt_into_shares(&mut e, &sk, &ct);
             let per_capsule = e.and_gates - g0;
@@ -339,7 +440,10 @@ mod tests {
         }
         std::println!(
             "DKG: {} AND gates, {} rounds; one capsule into shares: {} AND gates, {} rounds",
-            dkg_cost.0, dkg_cost.1, capsule_cost.0, capsule_cost.1
+            dkg_cost.0,
+            dkg_cost.1,
+            capsule_cost.0,
+            capsule_cost.1
         );
     }
 
@@ -351,14 +455,29 @@ mod tests {
         let next = handover(&sk, &mut rng);
         assert_eq!(next.s.open(0x1fff), sk.s.open(0x1fff), "same secret");
         for j in 0..3 {
-            let same = next.s.parts[j].iter().zip(&sk.s.parts[j]).filter(|(a, b)| a == b).count();
-            assert!(same < SECRET_COEFFICIENTS / 100, "part {j}: {same} coefficients unchanged");
+            let same = next.s.parts[j]
+                .iter()
+                .zip(&sk.s.parts[j])
+                .filter(|(a, b)| a == b)
+                .count();
+            assert!(
+                same < SECRET_COEFFICIENTS / 100,
+                "part {j}: {same} coefficients unchanged"
+            );
         }
         let (key, ct) = crate::lattice::capsule::seal(&pk, &mut rng);
         let shared = decrypt_into_shares(&mut e, &next, &ct);
         assert_eq!(opened_bytes(&mut e, &shared), key.to_vec());
         // Old and new shares don't mix: a part from each committee gives garbage.
-        let mixed = SharedSecret { s: ArithShares { parts: [sk.s.parts[0].clone(), next.s.parts[1].clone(), next.s.parts[2].clone()] } };
+        let mixed = SharedSecret {
+            s: ArithShares {
+                parts: [
+                    sk.s.parts[0].clone(),
+                    next.s.parts[1].clone(),
+                    next.s.parts[2].clone(),
+                ],
+            },
+        };
         let garbled = decrypt_into_shares(&mut e, &mixed, &ct);
         assert_ne!(opened_bytes(&mut e, &garbled), key.to_vec());
     }
@@ -380,7 +499,13 @@ mod tests {
         let sk = handover(&sk, &mut rng);
         let ct = Ciphertext::from_bytes(&capsule).unwrap();
         let key_bits = decrypt_into_shares(&mut e, &sk, &ct);
-        let ks = record_keystream(&mut e, &cipher, &cipher_key(&key_bits), &nonce, body.len().div_ceil(16));
+        let ks = record_keystream(
+            &mut e,
+            &cipher,
+            &cipher_key(&key_bits),
+            &nonce,
+            body.len().div_ceil(16),
+        );
         let shared_template = body_into_shares(&ks, &body);
         assert_eq!(opened_bytes(&mut e, &shared_template), template);
     }

@@ -115,7 +115,10 @@ fn put32(b: &mut [u8], o: usize, v: u32) {
 
 /// The validated header.
 fn header_of(state: &[u8]) -> Result<Vec<u8>, Error> {
-    if state.len() < HEADER_LEN || state[O_MAGIC..O_MAGIC + 4] != MAGIC || state[O_VERSION] != VERSION {
+    if state.len() < HEADER_LEN
+        || state[O_MAGIC..O_MAGIC + 4] != MAGIC
+        || state[O_VERSION] != VERSION
+    {
         return Err(Error::BadState);
     }
     let slot = SLOT_HEAD + u32_at(state, O_RECORD_LEN) as usize;
@@ -133,7 +136,14 @@ pub fn init(owner: &[u8; 32], data: &[u8]) -> Result<Vec<u8>, Error> {
     }
     let (t, n) = (data[76] as usize, data[77] as usize);
     let record_len = u32_at(data, 68);
-    if n == 0 || n > MAX_COMMITTEE || t == 0 || t > n || data.len() != 78 + KEY * n || record_len == 0 || u32_at(data, 72) == 0 {
+    if n == 0
+        || n > MAX_COMMITTEE
+        || t == 0
+        || t > n
+        || data.len() != 78 + KEY * n
+        || record_len == 0
+        || u32_at(data, 72) == 0
+    {
         return Err(Error::InvalidInput);
     }
     if !distinct_keys(&data[78..]) {
@@ -175,15 +185,23 @@ pub fn append(state: &[u8], record: &[u8], env: &impl Env) -> Result<Update, Err
     slot.extend_from_slice(&record_commitment(env, &registry, record));
     slot.extend_from_slice(record);
     put32(&mut h, O_COUNT, count + 1);
-    Ok(Update { header: h, writes: Vec::new(), append: slot })
+    Ok(Update {
+        header: h,
+        writes: Vec::new(),
+        append: slot,
+    })
 }
 
 /// Distinct, non-zero halves (one private key listed twice, even beside two
 /// different keys of the other kind, would count as two signers).
 fn distinct_keys(keys: &[u8]) -> bool {
     (0..2).all(|h| {
-        let ks: Vec<&[u8]> = keys.chunks_exact(KEY).map(|k| &k[32 * h..32 * h + 32]).collect();
-        !ks.iter().any(|k| k.iter().all(|&b| b == 0)) && (1..ks.len()).all(|i| !ks[..i].contains(&ks[i]))
+        let ks: Vec<&[u8]> = keys
+            .chunks_exact(KEY)
+            .map(|k| &k[32 * h..32 * h + 32])
+            .collect();
+        !ks.iter().any(|k| k.iter().all(|&b| b == 0))
+            && (1..ks.len()).all(|i| !ks[..i].contains(&ks[i]))
     })
 }
 
@@ -201,7 +219,9 @@ fn check_signatures(h: &[u8], msg: &[u8], sigs: &[u8], env: &impl Env) -> Result
         }
         let key = &h[O_KEYS + KEY * i..O_KEYS + KEY * i + KEY];
         let (es, ps) = s[1..].split_at(64);
-        if !env.ed25519_verify(key[..32].try_into().unwrap(), es.try_into().unwrap(), msg) || !env.pq_verify(key[32..].try_into().unwrap(), ps, msg) {
+        if !env.ed25519_verify(key[..32].try_into().unwrap(), es.try_into().unwrap(), msg)
+            || !env.pq_verify(key[32..].try_into().unwrap(), ps, msg)
+        {
             return Err(Error::BadSignatures);
         }
         seen |= 1 << i;
@@ -234,7 +254,11 @@ pub fn revoke(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     if state[at] != 0 {
         return Err(Error::AlreadyRevoked);
     }
-    Ok(Update { header: h, writes: alloc::vec![(at, alloc::vec![1u8])], append: Vec::new() })
+    Ok(Update {
+        header: h,
+        writes: alloc::vec![(at, alloc::vec![1u8])],
+        append: Vec::new(),
+    })
 }
 
 /// What the current committee signs to hand over to `keys` with threshold
@@ -262,20 +286,38 @@ pub fn rotate(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     }
     let epoch = u64_at(body, 0);
     let (t, n) = (body[8] as usize, body[9] as usize);
-    if n == 0 || n > MAX_COMMITTEE || t == 0 || t > n || body.len() < 10 + KEY * n || !distinct_keys(&body[10..10 + KEY * n]) {
+    if n == 0
+        || n > MAX_COMMITTEE
+        || t == 0
+        || t > n
+        || body.len() < 10 + KEY * n
+        || !distinct_keys(&body[10..10 + KEY * n])
+    {
         return Err(Error::InvalidInput);
     }
-    let keys: Vec<[u8; KEY]> = body[10..10 + KEY * n].chunks_exact(KEY).map(|k| k.try_into().unwrap()).collect();
+    let keys: Vec<[u8; KEY]> = body[10..10 + KEY * n]
+        .chunks_exact(KEY)
+        .map(|k| k.try_into().unwrap())
+        .collect();
     if epoch <= u64_at(&h, O_EPOCH) {
         return Err(Error::BadSignatures);
     }
-    check_signatures(&h, &rotate_message(me, epoch, t as u8, &keys), &body[10 + KEY * n..], env)?;
+    check_signatures(
+        &h,
+        &rotate_message(me, epoch, t as u8, &keys),
+        &body[10 + KEY * n..],
+        env,
+    )?;
     h[O_T] = t as u8;
     h[O_N] = n as u8;
     h[O_EPOCH..O_EPOCH + 8].copy_from_slice(&epoch.to_le_bytes());
     h[O_KEYS..O_KEYS + KEY * MAX_COMMITTEE].fill(0);
     h[O_KEYS..O_KEYS + KEY * n].copy_from_slice(&body[10..10 + KEY * n]);
-    Ok(Update { header: h, writes: Vec::new(), append: Vec::new() })
+    Ok(Update {
+        header: h,
+        writes: Vec::new(),
+        append: Vec::new(),
+    })
 }
 
 /// Reading: the number of records.
@@ -291,7 +333,11 @@ pub fn slot(state: &[u8], i: u32) -> Result<(bool, [u8; 32], &[u8]), Error> {
     }
     let len = u32_at(&h, O_RECORD_LEN) as usize;
     let at = HEADER_LEN + i as usize * (SLOT_HEAD + len);
-    Ok((state[at] != 0, state[at + 1..at + 33].try_into().unwrap(), &state[at + 33..at + 33 + len]))
+    Ok((
+        state[at] != 0,
+        state[at + 1..at + 33].try_into().unwrap(),
+        &state[at + 33..at + 33 + len],
+    ))
 }
 
 /// The largest capacity whose full state, plus one appended record's
@@ -323,7 +369,9 @@ mod tests {
     const REG: Address = [9u8; 64];
 
     fn keys(seed: u8) -> Vec<SigningKey> {
-        (0..3u8).map(|i| SigningKey::from_secret(&[seed + i; 32])).collect()
+        (0..3u8)
+            .map(|i| SigningKey::from_secret(&[seed + i; 32]))
+            .collect()
     }
 
     fn sigs(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
@@ -396,15 +444,28 @@ mod tests {
             b.extend(sigs(&k, who, &msg));
             b
         };
-        assert_eq!(revoke(&s, &ME, &body(&[0]), &Host), Err(Error::BadSignatures));
-        assert_eq!(revoke(&s, &ME, &body(&[0, 0]), &Host), Err(Error::BadSignatures));
-        assert_eq!(revoke(&s, &[8; 64], &body(&[0, 2]), &Host), Err(Error::BadSignatures), "another store");
+        assert_eq!(
+            revoke(&s, &ME, &body(&[0]), &Host),
+            Err(Error::BadSignatures)
+        );
+        assert_eq!(
+            revoke(&s, &ME, &body(&[0, 0]), &Host),
+            Err(Error::BadSignatures)
+        );
+        assert_eq!(
+            revoke(&s, &[8; 64], &body(&[0, 2]), &Host),
+            Err(Error::BadSignatures),
+            "another store"
+        );
         let u = revoke(&s, &ME, &body(&[0, 2]), &Host).unwrap();
         assert_eq!(u.writes.len(), 1);
         s = u.apply(&s);
         assert!(slot(&s, 1).unwrap().0);
         assert!(!slot(&s, 0).unwrap().0);
-        assert_eq!(revoke(&s, &ME, &body(&[0, 2]), &Host), Err(Error::AlreadyRevoked));
+        assert_eq!(
+            revoke(&s, &ME, &body(&[0, 2]), &Host),
+            Err(Error::AlreadyRevoked)
+        );
         // A slot past the end.
         let mut b = 5u32.to_le_bytes().to_vec();
         b.extend(sigs(&k, &[0, 1], &revoke_message(&ME, 5)));
@@ -422,12 +483,26 @@ mod tests {
             for k in &new_keys {
                 b.extend_from_slice(k);
             }
-            b.extend(sigs(signers, who, &rotate_message(&ME, epoch, 2, &new_keys)));
+            b.extend(sigs(
+                signers,
+                who,
+                &rotate_message(&ME, epoch, 2, &new_keys),
+            ));
             b
         };
-        assert_eq!(rotate(&s, &ME, &body(1, &new, &[0, 1]), &Host), Err(Error::BadSignatures), "new keys can't self-appoint");
-        let s2 = rotate(&s, &ME, &body(1, &old, &[0, 1]), &Host).unwrap().apply(&s);
-        assert_eq!(rotate(&s2, &ME, &body(1, &new, &[0, 1]), &Host), Err(Error::BadSignatures), "same epoch again");
+        assert_eq!(
+            rotate(&s, &ME, &body(1, &new, &[0, 1]), &Host),
+            Err(Error::BadSignatures),
+            "new keys can't self-appoint"
+        );
+        let s2 = rotate(&s, &ME, &body(1, &old, &[0, 1]), &Host)
+            .unwrap()
+            .apply(&s);
+        assert_eq!(
+            rotate(&s2, &ME, &body(1, &new, &[0, 1]), &Host),
+            Err(Error::BadSignatures),
+            "same epoch again"
+        );
         // The new committee now revokes; the old one can't.
         let s3 = append(&s2, &[1; 10], &Host).unwrap().apply(&s2);
         let mut b = 0u32.to_le_bytes().to_vec();

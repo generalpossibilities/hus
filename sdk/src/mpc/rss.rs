@@ -51,7 +51,10 @@ fn set(v: &mut [u64], l: usize, b: bool) {
 impl Bits {
     pub fn zero(lanes: usize) -> Self {
         let w = words(lanes);
-        Bits { lanes, parts: [alloc::vec![0; w], alloc::vec![0; w], alloc::vec![0; w]] }
+        Bits {
+            lanes,
+            parts: [alloc::vec![0; w], alloc::vec![0; w], alloc::vec![0; w]],
+        }
     }
 
     /// A public constant: every lane `bit`.
@@ -78,7 +81,14 @@ impl Bits {
     pub fn public_words(lanes: usize, mut words_: Vec<u64>) -> Self {
         words_.resize(words(lanes), 0);
         mask_tail(&mut words_, lanes);
-        Bits { lanes, parts: [words_, alloc::vec![0; words(lanes)], alloc::vec![0; words(lanes)]] }
+        Bits {
+            lanes,
+            parts: [
+                words_,
+                alloc::vec![0; words(lanes)],
+                alloc::vec![0; words(lanes)],
+            ],
+        }
     }
 
     /// Share `values` (one bool per lane) with randomness from `rng`. Done by
@@ -100,7 +110,10 @@ impl Bits {
         for l in 0..lanes {
             set(&mut p2, l, values[l] ^ get(&p0, l) ^ get(&p1, l));
         }
-        Bits { lanes, parts: [p0, p1, p2] }
+        Bits {
+            lanes,
+            parts: [p0, p1, p2],
+        }
     }
 
     /// Open every lane (each party sends one share to the next).
@@ -110,8 +123,17 @@ impl Bits {
 
     pub fn xor(&self, o: &Bits) -> Bits {
         debug_assert_eq!(self.lanes, o.lanes);
-        let x = |i: usize| self.parts[i].iter().zip(&o.parts[i]).map(|(a, b)| a ^ b).collect::<Vec<u64>>();
-        Bits { lanes: self.lanes, parts: [x(0), x(1), x(2)] }
+        let x = |i: usize| {
+            self.parts[i]
+                .iter()
+                .zip(&o.parts[i])
+                .map(|(a, b)| a ^ b)
+                .collect::<Vec<u64>>()
+        };
+        Bits {
+            lanes: self.lanes,
+            parts: [x(0), x(1), x(2)],
+        }
     }
 
     pub fn not(&self) -> Bits {
@@ -137,8 +159,17 @@ impl Bits {
 
     /// AND with public bits given as packed words: local.
     pub fn and_public_words(&self, mask: &[u64]) -> Bits {
-        let m = |i: usize| self.parts[i].iter().zip(mask).map(|(a, b)| a & b).collect::<Vec<u64>>();
-        Bits { lanes: self.lanes, parts: [m(0), m(1), m(2)] }
+        let m = |i: usize| {
+            self.parts[i]
+                .iter()
+                .zip(mask)
+                .map(|(a, b)| a & b)
+                .collect::<Vec<u64>>()
+        };
+        Bits {
+            lanes: self.lanes,
+            parts: [m(0), m(1), m(2)],
+        }
     }
 
     /// Lane `l` of the result is lane `idx[l]` of `self`. Local: every
@@ -203,7 +234,10 @@ fn to_bytes(v: &[u64]) -> Vec<u8> {
 }
 
 fn from_bytes(b: &[u8], words: usize) -> Vec<u64> {
-    let mut out: Vec<u64> = b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+    let mut out: Vec<u64> = b
+        .chunks_exact(8)
+        .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+        .collect();
     out.resize(words, 0);
     out
 }
@@ -237,21 +271,38 @@ pub struct Engine {
 pub enum Tamper {
     /// In AND call number `call` (1-based), `party` flips lane `lane` of
     /// the share it sends.
-    FlipAnd { party: usize, call: u64, lane: usize },
+    FlipAnd {
+        party: usize,
+        call: u64,
+        lane: usize,
+    },
     /// When values are opened during verification, `party` flips lane
     /// `lane` of the share it sends to the party before it, in opening
     /// number `open` (1-based).
-    BadOpen { party: usize, open: u64, lane: usize },
+    BadOpen {
+        party: usize,
+        open: u64,
+        lane: usize,
+    },
     /// In call number `call` that reshares ring values, `party` adds
     /// `delta` to lane `lane` of the value it sends.
-    RingAdd { party: usize, call: u64, lane: usize, delta: u64 },
+    RingAdd {
+        party: usize,
+        call: u64,
+        lane: usize,
+        delta: u64,
+    },
     /// In round `round` of its gate proof ([`super::dzk`]), `party` sends a
     /// wrong proof share.
     BadProof { party: usize, round: usize },
     /// In step `step` of a shuffle ([`super::shuffle`]), `party` (one of
     /// that step's pair) either swaps two records on its side (`swap`), or
     /// adds 1 to one value it sends.
-    Shuffle { party: usize, step: usize, swap: bool },
+    Shuffle {
+        party: usize,
+        step: usize,
+        swap: bool,
+    },
 }
 
 impl Engine {
@@ -299,11 +350,19 @@ impl Engine {
                 h.finalize().into()
             };
         }
-        e.party = self.party.as_ref().map(|p| Party { me: p.me, net: net.expect("an operator's fork needs its own channel") });
+        e.party = self.party.as_ref().map(|p| Party {
+            me: p.me,
+            net: net.expect("an operator's fork needs its own channel"),
+        });
         e
     }
 
-    pub fn party(me: usize, own: [u8; 32], next: [u8; 32], net: alloc::boxed::Box<dyn Net>) -> Self {
+    pub fn party(
+        me: usize,
+        own: [u8; 32],
+        next: [u8; 32],
+        net: alloc::boxed::Box<dyn Net>,
+    ) -> Self {
         let mut e = Engine::new([0; 32]);
         e.keys = [[0; 32]; 3];
         e.keys[me] = own;
@@ -326,7 +385,10 @@ impl Engine {
 
     /// Send `data` to the previous operator and receive the next one's.
     pub fn exchange(&mut self, data: Vec<u8>) -> Vec<u8> {
-        let p = self.party.as_mut().expect("exchange needs a networked operator");
+        let p = self
+            .party
+            .as_mut()
+            .expect("exchange needs a networked operator");
         let (prev, next) = ((p.me + 2) % 3, (p.me + 1) % 3);
         p.net.send(prev, data);
         p.net.recv(next)
@@ -334,14 +396,20 @@ impl Engine {
 
     /// Send `data` to operator `peer` and receive its message.
     pub fn talk(&mut self, peer: usize, data: Vec<u8>) -> Vec<u8> {
-        let p = self.party.as_mut().expect("talk needs a networked operator");
+        let p = self
+            .party
+            .as_mut()
+            .expect("talk needs a networked operator");
         p.net.send(peer, data);
         p.net.recv(peer)
     }
 
     /// Send `data` to the next operator and receive the previous one's.
     pub fn exchange_rev(&mut self, data: Vec<u8>) -> Vec<u8> {
-        let p = self.party.as_mut().expect("exchange needs a networked operator");
+        let p = self
+            .party
+            .as_mut()
+            .expect("exchange needs a networked operator");
         let (prev, next) = ((p.me + 2) % 3, (p.me + 1) % 3);
         p.net.send(next, data);
         p.net.recv(prev)
@@ -350,7 +418,10 @@ impl Engine {
     /// Send one message to the previous operator and another to the next;
     /// their messages, previous then next.
     pub fn swap(&mut self, to_prev: Vec<u8>, to_next: Vec<u8>) -> [Vec<u8>; 2] {
-        let p = self.party.as_mut().expect("swap needs a networked operator");
+        let p = self
+            .party
+            .as_mut()
+            .expect("swap needs a networked operator");
         let (prev, next) = ((p.me + 2) % 3, (p.me + 1) % 3);
         p.net.send(prev, to_prev);
         p.net.send(next, to_next);
@@ -362,7 +433,10 @@ impl Engine {
     /// proofs ([`super::dzk`]).
     pub(crate) fn derive(&self, k: usize, label: &[u8], n: usize) -> Vec<u64> {
         if let Some(me) = self.me() {
-            assert!(k == me || k == (me + 1) % 3, "operator {me} doesn't hold PRF key {k}");
+            assert!(
+                k == me || k == (me + 1) % 3,
+                "operator {me} doesn't hold PRF key {k}"
+            );
         }
         let mut out = Vec::with_capacity(n);
         let mut block = 0u64;
@@ -385,7 +459,10 @@ impl Engine {
 
     /// Send `data` to both other operators; their two messages, previous then next.
     pub fn broadcast(&mut self, data: Vec<u8>) -> [Vec<u8>; 2] {
-        let p = self.party.as_mut().expect("broadcast needs a networked operator");
+        let p = self
+            .party
+            .as_mut()
+            .expect("broadcast needs a networked operator");
         let (prev, next) = ((p.me + 2) % 3, (p.me + 1) % 3);
         p.net.send(prev, data.clone());
         p.net.send(next, data);
@@ -399,12 +476,16 @@ impl Engine {
         self.rounds += 1;
         self.sent_bits += 3 * b.lanes as u64;
         match self.me() {
-            None => (0..b.lanes).map(|l| get(&b.parts[0], l) ^ get(&b.parts[1], l) ^ get(&b.parts[2], l)).collect(),
+            None => (0..b.lanes)
+                .map(|l| get(&b.parts[0], l) ^ get(&b.parts[1], l) ^ get(&b.parts[2], l))
+                .collect(),
             Some(me) => {
                 let j = (me + 1) % 3;
                 let got = self.exchange(to_bytes(&b.parts[j]));
                 let other = from_bytes(&got, words(b.lanes));
-                (0..b.lanes).map(|l| get(&b.parts[me], l) ^ get(&b.parts[j], l) ^ get(&other, l)).collect()
+                (0..b.lanes)
+                    .map(|l| get(&b.parts[me], l) ^ get(&b.parts[j], l) ^ get(&other, l))
+                    .collect()
             }
         }
     }
@@ -417,7 +498,9 @@ impl Engine {
         self.rounds += 1;
         self.sent_bits += 3 * b.lanes as u64;
         let bad = match self.tamper {
-            Some(Tamper::BadOpen { party, open, lane }) if open == self.opens && lane < b.lanes => Some((party, lane)),
+            Some(Tamper::BadOpen { party, open, lane }) if open == self.opens && lane < b.lanes => {
+                Some((party, lane))
+            }
             _ => None,
         };
         let w = words(b.lanes);
@@ -425,7 +508,9 @@ impl Engine {
             None => (0..3)
                 .map(|i| {
                     let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-                    let mut v: Vec<u64> = (0..w).map(|x| b.parts[i][x] ^ b.parts[j][x] ^ b.parts[k][x]).collect();
+                    let mut v: Vec<u64> = (0..w)
+                        .map(|x| b.parts[i][x] ^ b.parts[j][x] ^ b.parts[k][x])
+                        .collect();
                     // Party i receives share i + 2 from party j = i + 1.
                     if let Some((party, lane)) = bad {
                         if party == j {
@@ -445,7 +530,9 @@ impl Engine {
                 }
                 let got = self.exchange(to_bytes(&send));
                 let other = from_bytes(&got, w);
-                let mut v: Vec<u64> = (0..w).map(|x| b.parts[me][x] ^ b.parts[j][x] ^ other[x]).collect();
+                let mut v: Vec<u64> = (0..w)
+                    .map(|x| b.parts[me][x] ^ b.parts[j][x] ^ other[x])
+                    .collect();
                 mask_tail(&mut v, b.lanes);
                 alloc::vec![(me, v)]
             }
@@ -465,7 +552,8 @@ impl Engine {
         let mut parts = match self.me() {
             None => [self.prf(0, w), self.prf(1, w), self.prf(2, w)],
             Some(me) => {
-                let mut p: [Vec<u64>; 3] = [alloc::vec![0; w], alloc::vec![0; w], alloc::vec![0; w]];
+                let mut p: [Vec<u64>; 3] =
+                    [alloc::vec![0; w], alloc::vec![0; w], alloc::vec![0; w]];
                 p[me] = self.prf(me, w);
                 p[(me + 1) % 3] = self.prf((me + 1) % 3, w);
                 p
@@ -516,7 +604,10 @@ impl Engine {
             let j = (i + 1) % 3;
             for k in 0..w {
                 let alpha = r[i][k] ^ r[j][k];
-                z[i][k] = (x.parts[i][k] & y.parts[i][k]) ^ (x.parts[i][k] & y.parts[j][k]) ^ (x.parts[j][k] & y.parts[i][k]) ^ alpha;
+                z[i][k] = (x.parts[i][k] & y.parts[i][k])
+                    ^ (x.parts[i][k] & y.parts[j][k])
+                    ^ (x.parts[j][k] & y.parts[i][k])
+                    ^ alpha;
             }
         }
         // Bits beyond the last lane are zero in value; keep them zero in
@@ -535,9 +626,20 @@ impl Engine {
         self.and_gates += x.lanes as u64;
         self.rounds += 1;
         self.sent_bits += 3 * x.lanes as u64;
-        let out = Bits { lanes: x.lanes, parts: z };
+        let out = Bits {
+            lanes: x.lanes,
+            parts: z,
+        };
         if let Some(log) = self.log.as_mut() {
-            log.push((x.clone(), y.clone(), out.clone(), Bits { lanes: x.lanes, parts: r }));
+            log.push((
+                x.clone(),
+                y.clone(),
+                out.clone(),
+                Bits {
+                    lanes: x.lanes,
+                    parts: r,
+                },
+            ));
         }
         out
     }
@@ -549,7 +651,13 @@ impl Engine {
         let j = (me + 1) % 3;
         let (ri, rj) = (self.prf(me, w), self.prf(j, w));
         let mut zi: Vec<u64> = (0..w)
-            .map(|k| (x.parts[me][k] & y.parts[me][k]) ^ (x.parts[me][k] & y.parts[j][k]) ^ (x.parts[j][k] & y.parts[me][k]) ^ ri[k] ^ rj[k])
+            .map(|k| {
+                (x.parts[me][k] & y.parts[me][k])
+                    ^ (x.parts[me][k] & y.parts[j][k])
+                    ^ (x.parts[j][k] & y.parts[me][k])
+                    ^ ri[k]
+                    ^ rj[k]
+            })
             .collect();
         if x.lanes % 64 != 0 {
             zi[w - 1] &= (1u64 << (x.lanes % 64)) - 1;
@@ -566,12 +674,23 @@ impl Engine {
         self.and_gates += x.lanes as u64;
         self.rounds += 1;
         self.sent_bits += 3 * x.lanes as u64;
-        let out = Bits { lanes: x.lanes, parts };
+        let out = Bits {
+            lanes: x.lanes,
+            parts,
+        };
         if let Some(log) = self.log.as_mut() {
             let mut r: [Vec<u64>; 3] = [alloc::vec![0; w], alloc::vec![0; w], alloc::vec![0; w]];
             r[me] = ri;
             r[j] = rj;
-            log.push((x.clone(), y.clone(), out.clone(), Bits { lanes: x.lanes, parts: r }));
+            log.push((
+                x.clone(),
+                y.clone(),
+                out.clone(),
+                Bits {
+                    lanes: x.lanes,
+                    parts: r,
+                },
+            ));
         }
         out
     }
@@ -583,16 +702,30 @@ impl Engine {
     /// `i − 1`, as an AND does. Returns the replicated shares (only this
     /// operator's two are filled in operator mode). Not recorded for
     /// [`super::malicious`]: the ring layer has its own checks.
-    pub fn reshare_ring(&mut self, lanes: usize, local: &dyn Fn(usize) -> Vec<u64>) -> [Vec<u64>; 3] {
+    pub fn reshare_ring(
+        &mut self,
+        lanes: usize,
+        local: &dyn Fn(usize) -> Vec<u64>,
+    ) -> [Vec<u64>; 3] {
         self.counter += 1;
         self.rounds += 1;
         self.sent_bits += 3 * 64 * lanes as u64;
         let bad = match self.tamper {
-            Some(Tamper::RingAdd { party, call, lane, delta }) if call == self.counter && lane < lanes => Some((party, lane, delta)),
+            Some(Tamper::RingAdd {
+                party,
+                call,
+                lane,
+                delta,
+            }) if call == self.counter && lane < lanes => Some((party, lane, delta)),
             _ => None,
         };
         let mask = |i: usize, z: Vec<u64>, r: &[u64], r1: &[u64]| -> Vec<u64> {
-            let mut out: Vec<u64> = z.iter().zip(r).zip(r1).map(|((v, a), b)| v.wrapping_add(*a).wrapping_sub(*b)).collect();
+            let mut out: Vec<u64> = z
+                .iter()
+                .zip(r)
+                .zip(r1)
+                .map(|((v, a), b)| v.wrapping_add(*a).wrapping_sub(*b))
+                .collect();
             if let Some((party, lane, delta)) = bad {
                 if party == i {
                     out[lane] = out[lane].wrapping_add(delta);
@@ -610,7 +743,11 @@ impl Engine {
                 let (ri, rj) = (self.prf(me, lanes), self.prf(j, lanes));
                 let zi = mask(me, local(me), &ri, &rj);
                 let got = self.exchange(to_bytes(&zi));
-                let mut parts: [Vec<u64>; 3] = [alloc::vec![0; lanes], alloc::vec![0; lanes], alloc::vec![0; lanes]];
+                let mut parts: [Vec<u64>; 3] = [
+                    alloc::vec![0; lanes],
+                    alloc::vec![0; lanes],
+                    alloc::vec![0; lanes],
+                ];
                 parts[j] = from_bytes(&got, lanes);
                 parts[me] = zi;
                 parts
@@ -631,7 +768,11 @@ impl Engine {
         self.rounds += 1;
         self.sent_bits += 3 * 64 * lanes as u64;
         let sum = |a: &[u64], b: &[u64], c: &[u64]| -> Vec<u64> {
-            a.iter().zip(b).zip(c).map(|((x, y), z)| x.wrapping_add(*y).wrapping_add(*z)).collect()
+            a.iter()
+                .zip(b)
+                .zip(c)
+                .map(|((x, y), z)| x.wrapping_add(*y).wrapping_add(*z))
+                .collect()
         };
         match self.me() {
             None => sum(&parts[0], &parts[1], &parts[2]),
@@ -652,7 +793,10 @@ impl Engine {
 /// AND of each pair `(x[k], y[k])`, all in one round.
 pub fn and_all(e: &mut Engine, x: &[Bits], y: &[Bits]) -> Vec<Bits> {
     let lanes = x[0].lanes;
-    let big = e.and(&Bits::concat(&x.iter().collect::<Vec<_>>()), &Bits::concat(&y.iter().collect::<Vec<_>>()));
+    let big = e.and(
+        &Bits::concat(&x.iter().collect::<Vec<_>>()),
+        &Bits::concat(&y.iter().collect::<Vec<_>>()),
+    );
     (0..x.len()).map(|k| big.slice(k * lanes, lanes)).collect()
 }
 
@@ -672,12 +816,18 @@ impl Int {
     }
 
     pub fn from_bit(b: Bits) -> Int {
-        Int { planes: alloc::vec![b] }
+        Int {
+            planes: alloc::vec![b],
+        }
     }
 
     /// A public constant in every lane.
     pub fn constant(lanes: usize, value: u64, width: usize) -> Int {
-        Int { planes: (0..width).map(|t| Bits::constant(lanes, value >> t & 1 == 1)).collect() }
+        Int {
+            planes: (0..width)
+                .map(|t| Bits::constant(lanes, value >> t & 1 == 1))
+                .collect(),
+        }
     }
 
     /// A public constant per lane.
@@ -713,23 +863,37 @@ impl Int {
     }
 
     pub fn gather(&self, idx: &[usize]) -> Int {
-        Int { planes: self.planes.iter().map(|p| p.gather(idx)).collect() }
+        Int {
+            planes: self.planes.iter().map(|p| p.gather(idx)).collect(),
+        }
     }
 
     pub fn concat(parts: &[&Int]) -> Int {
         let width = parts[0].width();
-        Int { planes: (0..width).map(|t| Bits::concat(&parts.iter().map(|p| &p.planes[t]).collect::<Vec<_>>())).collect() }
+        Int {
+            planes: (0..width)
+                .map(|t| Bits::concat(&parts.iter().map(|p| &p.planes[t]).collect::<Vec<_>>()))
+                .collect(),
+        }
     }
 
     pub fn slice(&self, from: usize, lanes: usize) -> Int {
-        Int { planes: self.planes.iter().map(|p| p.slice(from, lanes)).collect() }
+        Int {
+            planes: self.planes.iter().map(|p| p.slice(from, lanes)).collect(),
+        }
     }
 
     /// Open every lane; all planes in one round.
     pub fn reveal(&self, e: &mut Engine) -> Vec<u64> {
         let lanes = self.lanes();
         let all = e.open(&Bits::concat(&self.planes.iter().collect::<Vec<_>>()));
-        (0..lanes).map(|l| (0..self.width()).map(|t| (all[t * lanes + l] as u64) << t).sum()).collect()
+        (0..lanes)
+            .map(|l| {
+                (0..self.width())
+                    .map(|t| (all[t * lanes + l] as u64) << t)
+                    .sum()
+            })
+            .collect()
     }
 }
 
@@ -743,13 +907,24 @@ pub fn bits_for(v: u64) -> usize {
 /// ⌈log₂ width⌉ rounds of prefix combination
 /// (`G ← G ⊕ (P ∧ G′)`, `P ← P ∧ P′`; with `P = a ⊕ b` a span that
 /// propagates can't also generate, so XOR is OR).
-pub fn add(e: &mut Engine, a: &Int, b: &Int, width: usize, carry_in: bool, keep_carry: bool) -> Int {
+pub fn add(
+    e: &mut Engine,
+    a: &Int,
+    b: &Int,
+    width: usize,
+    carry_in: bool,
+    keep_carry: bool,
+) -> Int {
     let (a, b) = (a.resized(width), b.resized(width));
     let lanes = a.lanes();
     let p: Vec<Bits> = (0..width).map(|t| a.planes[t].xor(&b.planes[t])).collect();
     // Prefix carries needed: out of bits 0..need.
     let need = if keep_carry { width } else { width - 1 };
-    let mut g: Vec<Bits> = if need > 0 { and_all(e, &a.planes[..need], &b.planes[..need]) } else { Vec::new() };
+    let mut g: Vec<Bits> = if need > 0 {
+        and_all(e, &a.planes[..need], &b.planes[..need])
+    } else {
+        Vec::new()
+    };
     if carry_in && need > 0 {
         // Carry out of bit 0 with a carry in: a₀ ∨ b₀ = g₀ ⊕ p₀.
         g[0] = g[0].xor(&p[0]);
@@ -788,7 +963,11 @@ pub fn add(e: &mut Engine, a: &Int, b: &Int, width: usize, carry_in: bool, keep_
     }
     let mut planes = Vec::with_capacity(width + 1);
     for t in 0..width {
-        let c = if t == 0 { Bits::constant(lanes, carry_in) } else { g[t - 1].clone() };
+        let c = if t == 0 {
+            Bits::constant(lanes, carry_in)
+        } else {
+            g[t - 1].clone()
+        };
         planes.push(p[t].xor(&c));
     }
     if keep_carry {
@@ -833,7 +1012,10 @@ pub fn compress(e: &mut Engine, lanes: usize, mut columns: Vec<Vec<Bits>>, width
         columns = next;
     }
     let pick = |n: usize| Int {
-        planes: columns.iter().map(|c| c.get(n).cloned().unwrap_or_else(|| Bits::zero(lanes))).collect(),
+        planes: columns
+            .iter()
+            .map(|c| c.get(n).cloned().unwrap_or_else(|| Bits::zero(lanes)))
+            .collect(),
     };
     let x = pick(0);
     if columns.iter().all(|c| c.len() <= 1) {
@@ -861,7 +1043,11 @@ pub fn mul_const_lanes(e: &mut Engine, a: &Int, ks: &[u64], width: usize) -> Int
         let all = mask.iter().all(|&m| m);
         for (s, plane) in a.planes.iter().enumerate() {
             if t + s < width {
-                columns[t + s].push(if all { plane.clone() } else { plane.and_public(&mask) });
+                columns[t + s].push(if all {
+                    plane.clone()
+                } else {
+                    plane.and_public(&mask)
+                });
             }
         }
     }
@@ -870,12 +1056,19 @@ pub fn mul_const_lanes(e: &mut Engine, a: &Int, ks: &[u64], width: usize) -> Int
 
 /// Count of set bits across `bits` (each `lanes` wide), per lane.
 pub fn popcount(e: &mut Engine, bits: &[Bits]) -> Int {
-    compress(e, bits[0].lanes, alloc::vec![bits.to_vec()], bits_for(bits.len() as u64))
+    compress(
+        e,
+        bits[0].lanes,
+        alloc::vec![bits.to_vec()],
+        bits_for(bits.len() as u64),
+    )
 }
 
 /// `a − b` in `width` bits, two's complement.
 pub fn sub(e: &mut Engine, a: &Int, b: &Int, width: usize) -> Int {
-    let not_b = Int { planes: b.resized(width).planes.iter().map(|p| p.not()).collect() };
+    let not_b = Int {
+        planes: b.resized(width).planes.iter().map(|p| p.not()).collect(),
+    };
     add(e, a, &not_b, width, true, false)
 }
 
@@ -917,7 +1110,9 @@ pub fn weighted_sum(e: &mut Engine, bits: &[Bits], weights: &[u64], width: usize
 /// `a > b` for unsigned values below `2^(width − 1)`: the sign of `b − a`
 /// computed in `width` bits.
 pub fn greater(e: &mut Engine, a: &Int, b: &Int, width: usize) -> Bits {
-    let not_a = Int { planes: a.resized(width).planes.iter().map(|p| p.not()).collect() };
+    let not_a = Int {
+        planes: a.resized(width).planes.iter().map(|p| p.not()).collect(),
+    };
     let diff = add(e, b, &not_a, width, true, false);
     diff.planes[width - 1].clone()
 }
@@ -941,7 +1136,12 @@ mod tests {
     fn share_int(values: &[u64], width: usize, rng: &mut impl rand::RngCore) -> Int {
         Int {
             planes: (0..width)
-                .map(|t| Bits::share(&values.iter().map(|v| v >> t & 1 == 1).collect::<Vec<_>>(), rng))
+                .map(|t| {
+                    Bits::share(
+                        &values.iter().map(|v| v >> t & 1 == 1).collect::<Vec<_>>(),
+                        rng,
+                    )
+                })
                 .collect(),
         }
     }
@@ -959,8 +1159,14 @@ mod tests {
             assert_eq!(and[l], x[l] & y[l]);
             assert_eq!(or[l], x[l] | y[l]);
         }
-        assert_eq!(sx.xor(&sy).reveal(&mut e), x.iter().zip(&y).map(|(a, b)| a ^ b).collect::<Vec<_>>());
-        assert_eq!(sx.not().reveal(&mut e), x.iter().map(|a| !a).collect::<Vec<_>>());
+        assert_eq!(
+            sx.xor(&sy).reveal(&mut e),
+            x.iter().zip(&y).map(|(a, b)| a ^ b).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            sx.not().reveal(&mut e),
+            x.iter().map(|a| !a).collect::<Vec<_>>()
+        );
         // One party's two shares look random: they don't equal the data.
         assert_ne!(sx.parts[0], sx.parts[1]);
     }
@@ -991,14 +1197,19 @@ mod tests {
             assert_eq!(gt[l], a[l] > b[l], "{} > {}", a[l], b[l]);
             assert_eq!(ge[l], a[l] >= 2500);
             assert_eq!(prod2[l], a[l] * b[l]);
-            assert_eq!(diff[l], (a[l] as i64 - b[l] as i64).rem_euclid(1 << 14) as u64);
+            assert_eq!(
+                diff[l],
+                (a[l] as i64 - b[l] as i64).rem_euclid(1 << 14) as u64
+            );
             assert_eq!(ws[l], 45 * (a[l] & 1) + 20 * ((b[l] >> 1) & 1));
             assert_eq!(per_lane[l], a[l] * ks[l]);
             assert_eq!(ge_lanes[l], a[l] >= ks[l]);
             assert_eq!(sum_c[l], a[l] + b[l] + 1);
         }
         // Bit counts over 37 inputs (an odd number).
-        let inputs: Vec<Vec<bool>> = (0..37).map(|_| (0..50).map(|_| rng.gen()).collect()).collect();
+        let inputs: Vec<Vec<bool>> = (0..37)
+            .map(|_| (0..50).map(|_| rng.gen()).collect())
+            .collect();
         let shared: Vec<Bits> = inputs.iter().map(|v| Bits::share(v, &mut rng)).collect();
         let counts = popcount(&mut e, &shared).reveal(&mut e);
         for l in 0..50 {

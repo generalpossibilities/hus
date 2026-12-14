@@ -73,12 +73,19 @@ pub(crate) fn seal(
     let v_obf = derive_and_project(projection_seed, embedding, DEFAULT_PROJ_DIM)
         .map_err(|e| EnrollError::Prove(alloc::format!("{e:?}")))?;
     let binding = proof_binding(owner_pubkey, challenge);
-    let (proof, commitment) =
-        pk.prove(&v_obf, &binding).map_err(|e| EnrollError::Prove(alloc::format!("{e:?}")))?;
+    let (proof, commitment) = pk
+        .prove(&v_obf, &binding)
+        .map_err(|e| EnrollError::Prove(alloc::format!("{e:?}")))?;
     let v_obf = v_obf_to_contract(&v_obf);
     let modality_id = modality.id();
-    let attestation_challenge =
-        attestation_challenge(app_address, modality_id, &commitment, &v_obf, &proof, &binding);
+    let attestation_challenge = attestation_challenge(
+        app_address,
+        modality_id,
+        &commitment,
+        &v_obf,
+        &proof,
+        &binding,
+    );
     Ok(Enrollment {
         modality_id,
         commitment,
@@ -96,8 +103,11 @@ pub(crate) mod tests {
     pub(crate) const CHALLENGE: [u8; 32] = [0x5a; 32];
 
     pub(crate) fn pk() -> ProverKey {
-        ProverKey::load(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../keep/pk.bin")).expect("keep/pk.bin"))
-            .expect("keep/pk.bin is the pinned proving key")
+        ProverKey::load(
+            &std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../keep/pk.bin"))
+                .expect("keep/pk.bin"),
+        )
+        .expect("keep/pk.bin is the pinned proving key")
     }
 
     fn vk() -> Vec<u8> {
@@ -110,22 +120,47 @@ pub(crate) mod tests {
 
     #[test]
     fn short_challenge_is_refused() {
-        let r = seal(&[1; 4], &embedding(), Modality::Iris, &pk(), &[1; 32], &[2; 32], "0:ab");
+        let r = seal(
+            &[1; 4],
+            &embedding(),
+            Modality::Iris,
+            &pk(),
+            &[1; 32],
+            &[2; 32],
+            "0:ab",
+        );
         assert_eq!(r.unwrap_err(), EnrollError::BadChallenge);
     }
 
     #[test]
     fn a_sealed_request_is_one_the_verifier_accepts() {
         let owner = [9u8; 32];
-        let r = seal(&CHALLENGE, &embedding(), Modality::Fingerprint, &pk(), &[3; 32], &owner, " 0:AbC ")
-            .unwrap();
+        let r = seal(
+            &CHALLENGE,
+            &embedding(),
+            Modality::Fingerprint,
+            &pk(),
+            &[3; 32],
+            &owner,
+            " 0:AbC ",
+        )
+        .unwrap();
         assert_eq!(r.modality_id, Modality::Fingerprint.id());
         assert_eq!(r.v_obf.len(), crate::MAX_PROJ_DIM);
         assert_eq!(r.binding, proof_binding(&owner, &CHALLENGE));
-        assert!(crate::verify_projected(&vk(), &r.proof, &r.commitment, &r.v_obf, &r.binding).unwrap());
+        assert!(
+            crate::verify_projected(&vk(), &r.proof, &r.commitment, &r.v_obf, &r.binding).unwrap()
+        );
         assert_eq!(
             r.attestation_challenge,
-            attestation_challenge("0:abc", r.modality_id, &r.commitment, &r.v_obf, &r.proof, &r.binding)
+            attestation_challenge(
+                "0:abc",
+                r.modality_id,
+                &r.commitment,
+                &r.v_obf,
+                &r.proof,
+                &r.binding
+            )
         );
     }
 }

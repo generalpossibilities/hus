@@ -98,7 +98,10 @@ fn check_chain<'a>(
     for i in 0..last {
         let (child, parent) = (&chain[i], &chain[i + 1]);
         if child.issuer().as_raw() != parent.subject().as_raw() {
-            return Err(chain_err(format!("certificate {i} is not issued by {}", i + 1)));
+            return Err(chain_err(format!(
+                "certificate {i} is not issued by {}",
+                i + 1
+            )));
         }
         child
             .verify_signature(Some(parent.public_key()))
@@ -139,8 +142,13 @@ fn check_chain<'a>(
     // Only the leaf may describe a key. A chain with the extension higher up
     // came from an app-provided attest key, which this check doesn't accept.
     for (i, c) in chain.iter().enumerate().skip(1) {
-        if c.extensions().iter().any(|e| e.oid.to_id_string() == KEY_DESCRIPTION_OID) {
-            return Err(chain_err(format!("certificate {i} also carries a key attestation")));
+        if c.extensions()
+            .iter()
+            .any(|e| e.oid.to_id_string() == KEY_DESCRIPTION_OID)
+        {
+            return Err(chain_err(format!(
+                "certificate {i} also carries a key attestation"
+            )));
         }
     }
     Ok(chain)
@@ -258,7 +266,10 @@ impl AuthList {
             os_patch_level: int_at(TAG_OS_PATCH_LEVEL)?,
             vendor_patch_level: int_at(TAG_VENDOR_PATCH_LEVEL)?,
             boot_patch_level: int_at(TAG_BOOT_PATCH_LEVEL)?,
-            root_of_trust: by_tag.get(&TAG_ROOT_OF_TRUST).map(RootOfTrust::parse).transpose()?,
+            root_of_trust: by_tag
+                .get(&TAG_ROOT_OF_TRUST)
+                .map(RootOfTrust::parse)
+                .transpose()?,
             application_id: by_tag
                 .get(&TAG_APPLICATION_ID)
                 .map(ApplicationId::parse)
@@ -317,7 +328,10 @@ impl ApplicationId {
             .iter()
             .map(|d| der::octets(d).map(<[u8]>::to_vec))
             .collect::<Result<_, _>>()?;
-        Ok(ApplicationId { package_names, signature_digests })
+        Ok(ApplicationId {
+            package_names,
+            signature_digests,
+        })
     }
 }
 
@@ -338,12 +352,16 @@ fn check_key_description(
     let min = p.min_security_level.max(SecurityLevel::TrustedEnvironment);
     let level = kd.attestation_security_level.min(kd.keymint_security_level);
     if level < min {
-        return Err(AttestError::SecurityLevel(format!("{level:?} is below {min:?}")));
+        return Err(AttestError::SecurityLevel(format!(
+            "{level:?} is below {min:?}"
+        )));
     }
 
     let hw = &kd.hardware;
     if hw.origin.is_some_and(|o| o != ORIGIN_GENERATED) {
-        return Err(AttestError::SecurityLevel("key was not generated on the device".into()));
+        return Err(AttestError::SecurityLevel(
+            "key was not generated on the device".into(),
+        ));
     }
     let rot = hw
         .root_of_trust
@@ -384,7 +402,10 @@ fn check_key_description(
         .collect();
     for d in &app.signature_digests {
         if !allowed.contains(d) {
-            return Err(AttestError::App(format!("signing certificate {} is not allowed", hex::encode(d))));
+            return Err(AttestError::App(format!(
+                "signing certificate {} is not allowed",
+                hex::encode(d)
+            )));
         }
     }
 
@@ -397,8 +418,16 @@ fn check_key_description(
         }
     };
     need("OS patch level", hw.os_patch_level, p.min_os_patch_level)?;
-    need("vendor patch level", hw.vendor_patch_level, p.min_vendor_patch_level)?;
-    need("boot patch level", hw.boot_patch_level, p.min_boot_patch_level)?;
+    need(
+        "vendor patch level",
+        hw.vendor_patch_level,
+        p.min_vendor_patch_level,
+    )?;
+    need(
+        "boot patch level",
+        hw.boot_patch_level,
+        p.min_boot_patch_level,
+    )?;
 
     Ok(AndroidVerdict {
         attestation_version: kd.attestation_version,

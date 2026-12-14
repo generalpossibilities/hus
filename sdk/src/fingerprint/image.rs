@@ -26,7 +26,11 @@ impl<'a> FingerImage<'a> {
         if width * height != pixels.len() {
             return Err(FingerError::BadImage);
         }
-        Ok(FingerImage { width, height, pixels })
+        Ok(FingerImage {
+            width,
+            height,
+            pixels,
+        })
     }
 
     pub fn width(&self) -> usize {
@@ -38,7 +42,11 @@ impl<'a> FingerImage<'a> {
     }
 
     pub(crate) fn field(&self) -> Field {
-        Field { w: self.width, h: self.height, v: self.pixels.iter().map(|&p| p as f32).collect() }
+        Field {
+            w: self.width,
+            h: self.height,
+            v: self.pixels.iter().map(|&p| p as f32).collect(),
+        }
     }
 }
 
@@ -51,7 +59,11 @@ pub(crate) struct Field {
 
 impl Field {
     pub fn new(w: usize, h: usize) -> Self {
-        Field { w, h, v: vec![0.0; w * h] }
+        Field {
+            w,
+            h,
+            v: vec![0.0; w * h],
+        }
     }
 
     pub fn at(&self, x: usize, y: usize) -> f32 {
@@ -94,7 +106,11 @@ impl Field {
     }
 
     pub fn map(&self, f: impl Fn(f32) -> f32) -> Field {
-        Field { w: self.w, h: self.h, v: self.v.iter().map(|&x| f(x)).collect() }
+        Field {
+            w: self.w,
+            h: self.h,
+            v: self.v.iter().map(|&x| f(x)).collect(),
+        }
     }
 }
 

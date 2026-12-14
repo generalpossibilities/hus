@@ -44,7 +44,12 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 
 /// The SLH-DSA half alone, hashing with `sha256` (on chain: the runtime's
 /// precompile).
-pub fn verify_pq_with(pq_key: &[u8; PQ_KEY], pq_sig: &[u8], msg: &[u8], sha256: impl Fn(&[u8]) -> [u8; 32]) -> bool {
+pub fn verify_pq_with(
+    pq_key: &[u8; PQ_KEY],
+    pq_sig: &[u8],
+    msg: &[u8],
+    sha256: impl Fn(&[u8]) -> [u8; 32],
+) -> bool {
     slh::verify(pq_key, pq_sig, msg, sha256)
 }
 
@@ -55,14 +60,20 @@ pub fn verify_pq(pq_key: &[u8; PQ_KEY], pq_sig: &[u8], msg: &[u8]) -> bool {
 
 /// Both halves of `sig` over `msg` under `key`, with software SHA-256.
 /// `ed25519_verify` checks the Ed25519 half (strict verification).
-pub fn verify(key: &[u8; KEY], sig: &[u8], msg: &[u8], ed25519_verify: impl FnOnce(&[u8; 32], &[u8; 64], &[u8]) -> bool) -> bool {
+pub fn verify(
+    key: &[u8; KEY],
+    sig: &[u8],
+    msg: &[u8],
+    ed25519_verify: impl FnOnce(&[u8; 32], &[u8; 64], &[u8]) -> bool,
+) -> bool {
     if sig.len() != SIG {
         return false;
     }
     let (ek, pk) = key.split_at(ED_KEY);
     let (es, ps) = sig.split_at(ED_SIG);
     // The cheap half first.
-    ed25519_verify(ek.try_into().unwrap(), es.try_into().unwrap(), msg) && verify_pq(pk.try_into().unwrap(), ps, msg)
+    ed25519_verify(ek.try_into().unwrap(), es.try_into().unwrap(), msg)
+        && verify_pq(pk.try_into().unwrap(), ps, msg)
 }
 
 /// A committee member's signing keys, both derived from one 32-byte secret
@@ -81,8 +92,12 @@ impl Signer {
             let d = sha256(&[b"HUS-SLH-DSA-v1".as_slice(), &[i], secret].concat());
             d[..16].try_into().unwrap()
         };
-        let pq = slh_dsa::SigningKey::<Sha2_128s>::slh_keygen_internal(&seed(0), &seed(1), &seed(2));
-        Signer { ed: ed25519_dalek::SigningKey::from_bytes(secret), pq }
+        let pq =
+            slh_dsa::SigningKey::<Sha2_128s>::slh_keygen_internal(&seed(0), &seed(1), &seed(2));
+        Signer {
+            ed: ed25519_dalek::SigningKey::from_bytes(secret),
+            pq,
+        }
     }
 
     pub fn public(&self) -> [u8; KEY] {
@@ -111,7 +126,10 @@ mod tests {
     use super::*;
 
     fn ed(key: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> bool {
-        ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|k| k.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(sig)).is_ok())
+        ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|k| {
+            k.verify_strict(msg, &ed25519_dalek::Signature::from_bytes(sig))
+                .is_ok()
+        })
     }
 
     #[test]
@@ -141,13 +159,21 @@ mod tests {
         assert!(!verify(&a.public(), &sig[..SIG - 1], msg, ed));
         // Derivation is fixed, and the Ed25519 half is the node's old key.
         assert_eq!(Signer::from_secret(&[1; 32]).public(), a.public());
-        assert_eq!(&a.public()[..32], ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key().as_bytes());
+        assert_eq!(
+            &a.public()[..32],
+            ed25519_dalek::SigningKey::from_bytes(&[1; 32])
+                .verifying_key()
+                .as_bytes()
+        );
     }
 
     /// RustCrypto's verifier, as the reference.
     fn reference(pk: &[u8], sig: &[u8], msg: &[u8]) -> bool {
         use slh_dsa::signature::Verifier;
-        let (Ok(vk), Ok(s)) = (slh_dsa::VerifyingKey::<Sha2_128s>::try_from(pk), slh_dsa::Signature::<Sha2_128s>::try_from(sig)) else {
+        let (Ok(vk), Ok(s)) = (
+            slh_dsa::VerifyingKey::<Sha2_128s>::try_from(pk),
+            slh_dsa::Signature::<Sha2_128s>::try_from(sig),
+        ) else {
             return false;
         };
         vk.verify(msg, &s).is_ok()
@@ -169,7 +195,11 @@ mod tests {
             let mut wrong = msg.to_vec();
             wrong.push(1);
             assert!(!verify_pq(&pk, &sig, &wrong));
-            assert!(!verify_pq(&other.public()[ED_KEY..].try_into().unwrap(), &sig, msg));
+            assert!(!verify_pq(
+                &other.public()[ED_KEY..].try_into().unwrap(),
+                &sig,
+                msg
+            ));
             for at in [0, 15] {
                 let mut k = pk;
                 k[at] ^= 1;

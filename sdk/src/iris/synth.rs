@@ -58,7 +58,12 @@ impl Texture {
         let waves: Vec<(f32, f32, f32, f32)> = (0..400)
             .map(|_| {
                 let f = libm::floorf(rng.range(2.0, 65.0)); // whole turns: continuous at 2π
-                (f, rng.range(0.5, 8.0), rng.range(0.0, 2.0 * PI), rng.range(0.5, 1.0))
+                (
+                    f,
+                    rng.range(0.5, 8.0),
+                    rng.range(0.0, 2.0 * PI),
+                    rng.range(0.5, 1.0),
+                )
             })
             .collect();
         let norm = libm::sqrtf(waves.iter().map(|w| w.3 * w.3).sum::<f32>());
@@ -95,7 +100,8 @@ impl Texture {
         let (fy, fx) = (y - y0 as f32, x - x0 as f32);
         let (y1, x0, x1) = ((y0 + 1).min(T_ROWS - 1), x0 % T_COLS, (x0 + 1) % T_COLS);
         let g = |r: usize, c: usize| self.grid[r * T_COLS + c];
-        let s = (g(y0, x0) * (1.0 - fx) + g(y0, x1) * fx) * (1.0 - fy) + (g(y1, x0) * (1.0 - fx) + g(y1, x1) * fx) * fy;
+        let s = (g(y0, x0) * (1.0 - fx) + g(y0, x1) * fx) * (1.0 - fy)
+            + (g(y1, x0) * (1.0 - fx) + g(y1, x1) * fx) * fy;
         110.0 + 30.0 * s
     }
 }
@@ -124,8 +130,16 @@ impl Scene {
         Scene {
             width: 640,
             height: 480,
-            pupil: Circle { x: 320.0, y: 240.0, r: 40.0 },
-            iris: Circle { x: 322.0, y: 238.0, r: 110.0 },
+            pupil: Circle {
+                x: 320.0,
+                y: 240.0,
+                r: 40.0,
+            },
+            iris: Circle {
+                x: 322.0,
+                y: 238.0,
+                r: 110.0,
+            },
             rotation: 0.0,
             noise: 4.0,
             gain: 1.0,
@@ -162,7 +176,13 @@ fn render_with(tex: &Texture, sc: &Scene, lens: Option<f32>) -> Vec<u8> {
     let lid_y = |x: f32, top: f32| top + (x - ci.x) * (x - ci.x) / (3.0 * ci.r);
     let lashes: Vec<(f32, f32, f32)> = match sc.upper_lid {
         Some(_) => (0..40)
-            .map(|_| (rng.range(ci.x - ci.r, ci.x + ci.r), rng.range(8.0, 18.0), rng.range(-0.3, 0.3)))
+            .map(|_| {
+                (
+                    rng.range(ci.x - ci.r, ci.x + ci.r),
+                    rng.range(8.0, 18.0),
+                    rng.range(-0.3, 0.3),
+                )
+            })
             .collect(),
         None => Vec::new(),
     };
@@ -172,7 +192,11 @@ fn render_with(tex: &Texture, sc: &Scene, lens: Option<f32>) -> Vec<u8> {
             let (px, py) = (x as f32, y as f32);
             let (ex, ey) = (px - cp.x, py - cp.y);
             let d = libm::sqrtf(ex * ex + ey * ey);
-            let (ux, uy) = if d > 1e-6 { (ex / d, ey / d) } else { (1.0, 0.0) };
+            let (ux, uy) = if d > 1e-6 {
+                (ex / d, ey / d)
+            } else {
+                (1.0, 0.0)
+            };
             let b = ux * dx + uy * dy;
             let t = b + libm::sqrtf((b * b - dd + ci.r * ci.r).max(0.0));
             // A living iris stretches between pupil and limbus; a lens's
@@ -182,7 +206,8 @@ fn render_with(tex: &Texture, sc: &Scene, lens: Option<f32>) -> Vec<u8> {
             let iris = tex.value(rho, libm::atan2f(ey, ex) - sc.rotation);
             let a_pupil = ((cp.r - d) / 1.5 + 0.5).clamp(0.0, 1.0);
             let a_sclera = ((d - t) / 3.0 + 0.5).clamp(0.0, 1.0);
-            let mut v = a_pupil * PUPIL + (1.0 - a_pupil) * ((1.0 - a_sclera) * iris + a_sclera * SCLERA);
+            let mut v =
+                a_pupil * PUPIL + (1.0 - a_pupil) * ((1.0 - a_sclera) * iris + a_sclera * SCLERA);
 
             if let Some(top) = sc.upper_lid {
                 let ly = lid_y(px, top);
@@ -191,7 +216,10 @@ fn render_with(tex: &Texture, sc: &Scene, lens: Option<f32>) -> Vec<u8> {
                 } else if py < ly + 20.0 {
                     for &(lx, len, slope) in &lashes {
                         let l0 = lid_y(lx, top);
-                        if py >= l0 && py <= l0 + len && libm::fabsf(px - (lx + slope * (py - l0))) < 0.8 {
+                        if py >= l0
+                            && py <= l0 + len
+                            && libm::fabsf(px - (lx + slope * (py - l0))) < 0.8
+                        {
                             v = LASH;
                         }
                     }

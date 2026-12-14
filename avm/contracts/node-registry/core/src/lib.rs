@@ -182,13 +182,19 @@ struct View<'a> {
 
 impl<'a> View<'a> {
     fn of(state: &'a [u8]) -> Result<Self, Error> {
-        if state.len() < HEADER_LEN || state[O_MAGIC..O_MAGIC + 4] != MAGIC || state[O_VERSION] != VERSION {
+        if state.len() < HEADER_LEN
+            || state[O_MAGIC..O_MAGIC + 4] != MAGIC
+            || state[O_VERSION] != VERSION
+        {
             return Err(Error::BadState);
         }
         if state.len() != HEADER_LEN + NODE_LEN * u32_at(state, O_NODES) as usize {
             return Err(Error::BadState);
         }
-        Ok(View { state, h: state[..HEADER_LEN].to_vec() })
+        Ok(View {
+            state,
+            h: state[..HEADER_LEN].to_vec(),
+        })
     }
     fn nodes(&self) -> usize {
         u32_at(&self.h, O_NODES) as usize
@@ -203,7 +209,8 @@ impl<'a> View<'a> {
     fn find_owner(&self, owner: &Address) -> Option<usize> {
         (0..self.nodes()).find(|&i| {
             let at = Self::at(i);
-            self.state[at..at + 64] == owner[..] && self.state[at + N_STATUS] != Status::Exited as u8
+            self.state[at..at + 64] == owner[..]
+                && self.state[at + N_STATUS] != Status::Exited as u8
         })
     }
     fn epoch(&self) -> u64 {
@@ -214,7 +221,9 @@ impl<'a> View<'a> {
     }
     fn committee(&self) -> Vec<usize> {
         let m = u32_at(&self.h, O_MEMBERS) as usize;
-        (0..m).map(|k| u32_at(&self.h, O_COMMITTEE + 4 * k) as usize).collect()
+        (0..m)
+            .map(|k| u32_at(&self.h, O_COMMITTEE + 4 * k) as usize)
+            .collect()
     }
 }
 
@@ -257,7 +266,14 @@ pub fn init(owner: &[u8; 32], data: &[u8], block_time: u32) -> Result<Vec<u8>, E
     }
     let (size, t, unbond) = (data[48], data[49], data[50]);
     let (epoch, commit, reveal) = (u32_at(data, 36), u32_at(data, 40), u32_at(data, 44));
-    if size == 0 || size as usize > MAX_COMMITTEE || t == 0 || t > size || commit + reveal > epoch || commit == 0 || reveal == 0 {
+    if size == 0
+        || size as usize > MAX_COMMITTEE
+        || t == 0
+        || t > size
+        || commit + reveal > epoch
+        || commit == 0
+        || reveal == 0
+    {
         return Err(Error::InvalidInput);
     }
     let mut h = alloc::vec![0u8; HEADER_LEN];
@@ -283,7 +299,12 @@ fn caller(c: &Call) -> Result<Address, Error> {
 }
 
 fn done(v: View<'_>, writes: Vec<(usize, Vec<u8>)>) -> Update {
-    Update { header: v.h, writes, append: Vec::new(), transfer: None }
+    Update {
+        header: v.h,
+        writes,
+        append: Vec::new(),
+        transfer: None,
+    }
 }
 
 /// Body: hybrid signing key (64) ‖ transport key (32). Value: the stake.
@@ -317,7 +338,12 @@ pub fn join(state: &[u8], body: &[u8], c: &Call) -> Result<Update, Error> {
     n[N_STATUS] = Status::Active as u8;
     let count = v.nodes() as u32;
     put32(&mut v.h, O_NODES, count + 1);
-    Ok(Update { header: v.h, writes: Vec::new(), append: n, transfer: None })
+    Ok(Update {
+        header: v.h,
+        writes: Vec::new(),
+        append: n,
+        transfer: None,
+    })
 }
 
 fn own_node(v: &View<'_>, c: &Call) -> Result<(usize, Vec<u8>), Error> {
@@ -358,7 +384,9 @@ pub fn withdraw(state: &[u8], body: &[u8], c: &Call) -> Result<Update, Error> {
     put128(&mut n, N_REWARDS, 0);
     // A member of the current committee holds shares: its stake stays bonded
     // until a full committee without it is drawn (a shortfall keeps it).
-    let unbonded = n[N_STATUS] == Status::Exiting as u8 && v.epoch() >= u64_at(&n, N_EXIT) && !v.committee().contains(&i);
+    let unbonded = n[N_STATUS] == Status::Exiting as u8
+        && v.epoch() >= u64_at(&n, N_EXIT)
+        && !v.committee().contains(&i);
     if unbonded {
         amount += u128_at(&n, N_STAKE);
         put128(&mut n, N_STAKE, 0);
@@ -370,7 +398,12 @@ pub fn withdraw(state: &[u8], body: &[u8], c: &Call) -> Result<Update, Error> {
     let currency = u32_at(&v.h, O_CURRENCY);
     let to = caller(c)?;
     let mut u = done(v, alloc::vec![(View::at(i), n)]);
-    u.transfer = Some(Transfer { to, method_id, currency, amount });
+    u.transfer = Some(Transfer {
+        to,
+        method_id,
+        currency,
+        amount,
+    });
     Ok(u)
 }
 
@@ -386,7 +419,13 @@ pub fn pay_fee(state: &[u8], c: &Call) -> Result<Update, Error> {
 }
 
 /// What a node commits to: `SHA-256(DOMAIN ‖ "/reveal" ‖ me ‖ epoch ‖ node ‖ value)`.
-pub fn commitment(env: &impl Env, me: &Address, epoch: u64, node: u32, value: &[u8; 32]) -> [u8; 32] {
+pub fn commitment(
+    env: &impl Env,
+    me: &Address,
+    epoch: u64,
+    node: u32,
+    value: &[u8; 32],
+) -> [u8; 32] {
     let mut m = Vec::with_capacity(DOMAIN.len() + 7 + 64 + 12 + 32);
     m.extend_from_slice(DOMAIN);
     m.extend_from_slice(b"/reveal");
@@ -398,7 +437,11 @@ pub fn commitment(env: &impl Env, me: &Address, epoch: u64, node: u32, value: &[
 }
 
 fn phase(v: &View<'_>, t: u32) -> u8 {
-    let (start, commit, reveal) = (v.start(), u32_at(&v.h, O_COMMIT_SECS), u32_at(&v.h, O_REVEAL_SECS));
+    let (start, commit, reveal) = (
+        v.start(),
+        u32_at(&v.h, O_COMMIT_SECS),
+        u32_at(&v.h, O_REVEAL_SECS),
+    );
     let into = t.saturating_sub(start);
     if t < start {
         0
@@ -431,7 +474,13 @@ pub fn commit(state: &[u8], body: &[u8], c: &Call) -> Result<Update, Error> {
 }
 
 /// Body: the revealed value (32).
-pub fn reveal(state: &[u8], me: &Address, body: &[u8], c: &Call, env: &impl Env) -> Result<Update, Error> {
+pub fn reveal(
+    state: &[u8],
+    me: &Address,
+    body: &[u8],
+    c: &Call,
+    env: &impl Env,
+) -> Result<Update, Error> {
     let v = View::of(state)?;
     let (i, mut n) = own_node(&v, c)?;
     let value: [u8; 32] = body.try_into().map_err(|_| Error::InvalidInput)?;
@@ -513,7 +562,11 @@ pub fn advance(state: &[u8], c: &Call, env: &impl Env) -> Result<Update, Error> 
     // nodes can run, and lowering the threshold would weaken the registry.
     let size = v.h[O_SIZE] as usize;
     let short = eligible.len() < size;
-    let mut chosen = if short { v.committee() } else { Vec::with_capacity(size) };
+    let mut chosen = if short {
+        v.committee()
+    } else {
+        Vec::with_capacity(size)
+    };
     let size = if short { 0 } else { size };
     for k in 0..size {
         let total: u128 = eligible.iter().map(|e| e.1).sum();
@@ -544,12 +597,22 @@ pub fn advance(state: &[u8], c: &Call, env: &impl Env) -> Result<Update, Error> 
     for (k, &i) in chosen.iter().enumerate() {
         put32(&mut v.h, O_COMMITTEE + 4 * k, i as u32);
     }
-    let writes = changed.iter().enumerate().filter(|(_, &c)| c).map(|(i, _)| (View::at(i), nodes[i].clone())).collect();
+    let writes = changed
+        .iter()
+        .enumerate()
+        .filter(|(_, &c)| c)
+        .map(|(i, _)| (View::at(i), nodes[i].clone()))
+        .collect();
     Ok(done(v, writes))
 }
 
 /// The HUS registry's enrolment message (`registry/core::enroll_message`).
-pub fn enroll_message(registry: &Address, index: u32, identity: &[u8; 32], record: &[u8; 32]) -> Vec<u8> {
+pub fn enroll_message(
+    registry: &Address,
+    index: u32,
+    identity: &[u8; 32],
+    record: &[u8; 32],
+) -> Vec<u8> {
     let mut m = Vec::with_capacity(REGISTRY_DOMAIN.len() + 7 + 64 + 4 + 64);
     m.extend_from_slice(REGISTRY_DOMAIN);
     m.extend_from_slice(b"/enroll");
@@ -584,10 +647,20 @@ pub fn slash(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error>
     if a[..64] == b[..64] {
         return Err(Error::BadEvidence);
     }
-    let (ek, pk): ([u8; 32], [u8; 32]) = (n[N_SIGN..N_SIGN + 32].try_into().unwrap(), n[N_SIGN + 32..N_SIGN + KEY].try_into().unwrap());
+    let (ek, pk): ([u8; 32], [u8; 32]) = (
+        n[N_SIGN..N_SIGN + 32].try_into().unwrap(),
+        n[N_SIGN + 32..N_SIGN + KEY].try_into().unwrap(),
+    );
     for e in [a, b] {
-        let msg = enroll_message(&registry, index, e[..32].try_into().unwrap(), e[32..64].try_into().unwrap());
-        if !env.ed25519_verify(&ek, e[64..128].try_into().unwrap(), &msg) || !env.pq_verify(&pk, &e[128..], &msg) {
+        let msg = enroll_message(
+            &registry,
+            index,
+            e[..32].try_into().unwrap(),
+            e[32..64].try_into().unwrap(),
+        );
+        if !env.ed25519_verify(&ek, e[64..128].try_into().unwrap(), &msg)
+            || !env.pq_verify(&pk, &e[128..], &msg)
+        {
             return Err(Error::BadEvidence);
         }
     }
@@ -623,7 +696,11 @@ pub fn committee(state: &[u8]) -> Result<(u64, u8, Vec<(u32, [u8; KEY], [u8; 32]
         .into_iter()
         .map(|i| {
             let n = v.node(i);
-            (i as u32, n[N_SIGN..N_SIGN + KEY].try_into().unwrap(), n[N_TRANSPORT..N_TRANSPORT + 32].try_into().unwrap())
+            (
+                i as u32,
+                n[N_SIGN..N_SIGN + KEY].try_into().unwrap(),
+                n[N_TRANSPORT..N_TRANSPORT + 32].try_into().unwrap(),
+            )
         })
         .collect();
     Ok((v.epoch(), v.h[O_T], members))
@@ -649,7 +726,11 @@ pub fn node_info(state: &[u8], i: u32) -> Result<(u8, u128, u128), Error> {
 /// Reading: (fee pool, burned, seed).
 pub fn pool(state: &[u8]) -> Result<(u128, u128, [u8; 32]), Error> {
     let v = View::of(state)?;
-    Ok((u128_at(&v.h, O_POOL), u128_at(&v.h, O_BURNED), v.h[O_SEED..O_SEED + 32].try_into().unwrap()))
+    Ok((
+        u128_at(&v.h, O_POOL),
+        u128_at(&v.h, O_BURNED),
+        v.h[O_SEED..O_SEED + 32].try_into().unwrap(),
+    ))
 }
 
 #[cfg(test)]

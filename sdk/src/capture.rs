@@ -314,7 +314,9 @@ mod tests {
         };
         assert_eq!(
             cap.validate_at(1_700_000_000_000),
-            Err(CaptureError::InvalidMetadata("timestamp_ms is in the future"))
+            Err(CaptureError::InvalidMetadata(
+                "timestamp_ms is in the future"
+            ))
         );
     }
 

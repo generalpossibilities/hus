@@ -56,9 +56,15 @@ pub(crate) fn verify_client_data(
         return Err(malformed("not an apple-appattest object"));
     }
     let stmt = obj.get("attStmt").ok_or_else(|| malformed("no attStmt"))?;
-    let auth_data = obj.get("authData").and_then(Value::bytes).ok_or_else(|| malformed("no authData"))?;
+    let auth_data = obj
+        .get("authData")
+        .and_then(Value::bytes)
+        .ok_or_else(|| malformed("no authData"))?;
     let x5c: Vec<&[u8]> = match stmt.get("x5c") {
-        Some(Value::Array(a)) => a.iter().map(|v| v.bytes().ok_or_else(|| malformed("x5c entry"))).collect::<Result<_, _>>()?,
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|v| v.bytes().ok_or_else(|| malformed("x5c entry")))
+            .collect::<Result<_, _>>()?,
         _ => return Err(malformed("no x5c")),
     };
 
@@ -83,7 +89,9 @@ pub(crate) fn verify_client_data(
     let counter = u32::from_be_bytes(auth_data[33..37].try_into().expect("4 bytes"));
     let aaguid = &auth_data[37..53];
     let cred_len = u16::from_be_bytes([auth_data[53], auth_data[54]]) as usize;
-    let cred_id = auth_data.get(55..55 + cred_len).ok_or_else(|| malformed("authData credential id"))?;
+    let cred_id = auth_data
+        .get(55..55 + cred_len)
+        .ok_or_else(|| malformed("authData credential id"))?;
 
     // 5. The key identifier is SHA-256 of credCert's public key (X9.62 point).
     let point = cred.public_key().subject_public_key.data.as_ref();
@@ -117,20 +125,31 @@ pub(crate) fn verify_client_data(
         return Err(AttestError::App("made by a development build".into()));
     }
 
-    Ok(AppleVerdict { app_id: app_id.clone(), development, key_id: hex::encode(key_id) })
+    Ok(AppleVerdict {
+        app_id: app_id.clone(),
+        development,
+        key_id: hex::encode(key_id),
+    })
 }
 
 fn chain_err(s: impl Into<String>) -> AttestError {
     AttestError::Chain(s.into())
 }
 
-fn check_chain<'a>(x5c: &[&'a [u8]], anchors: &TrustAnchors, now: i64) -> Result<Vec<X509Certificate<'a>>, AttestError> {
+fn check_chain<'a>(
+    x5c: &[&'a [u8]],
+    anchors: &TrustAnchors,
+    now: i64,
+) -> Result<Vec<X509Certificate<'a>>, AttestError> {
     if x5c.len() != 2 {
-        return Err(chain_err("x5c must be the credential certificate and one intermediate"));
+        return Err(chain_err(
+            "x5c must be the credential certificate and one intermediate",
+        ));
     }
     let mut chain = Vec::with_capacity(2);
     for (i, d) in x5c.iter().enumerate() {
-        let (rest, c) = x509_parser::parse_x509_certificate(d).map_err(|e| chain_err(format!("certificate {i}: {e}")))?;
+        let (rest, c) = x509_parser::parse_x509_certificate(d)
+            .map_err(|e| chain_err(format!("certificate {i}: {e}")))?;
         if !rest.is_empty() {
             return Err(chain_err(format!("certificate {i}: trailing bytes")));
         }
@@ -138,11 +157,19 @@ fn check_chain<'a>(x5c: &[&'a [u8]], anchors: &TrustAnchors, now: i64) -> Result
     }
     let (cred, inter) = (&chain[0], &chain[1]);
     if cred.issuer().as_raw() != inter.subject().as_raw() {
-        return Err(chain_err("credential certificate is not issued by the intermediate"));
+        return Err(chain_err(
+            "credential certificate is not issued by the intermediate",
+        ));
     }
     cred.verify_signature(Some(inter.public_key()))
         .map_err(|e| chain_err(format!("credential certificate signature: {e}")))?;
-    if !inter.basic_constraints().ok().flatten().map(|b| b.value.ca).unwrap_or(false) {
+    if !inter
+        .basic_constraints()
+        .ok()
+        .flatten()
+        .map(|b| b.value.ca)
+        .unwrap_or(false)
+    {
         return Err(chain_err("intermediate is not a CA"));
     }
     if !anchors.apple_signed(inter) {
@@ -178,7 +205,10 @@ fn nonce_of(cred: &X509Certificate) -> Result<[u8; 32], AttestError> {
     if !rest.is_empty() {
         return Err(malformed("nonce extension"));
     }
-    octets.value.try_into().map_err(|_| malformed("nonce is not 32 bytes"))
+    octets
+        .value
+        .try_into()
+        .map_err(|_| malformed("nonce is not 32 bytes"))
 }
 
 #[cfg(test)]

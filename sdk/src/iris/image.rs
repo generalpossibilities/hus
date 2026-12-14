@@ -28,7 +28,11 @@ impl<'a> GrayImage<'a> {
         if width.checked_mul(height) != Some(pixels.len()) {
             return Err(IrisError::BadImage);
         }
-        Ok(GrayImage { width, height, pixels })
+        Ok(GrayImage {
+            width,
+            height,
+            pixels,
+        })
     }
 
     pub fn width(&self) -> usize {

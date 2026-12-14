@@ -47,7 +47,10 @@ pub fn row(seed_a: &[u8; 32], i: usize) -> Vec<u16> {
     let mut r = shake(b"A", seed_a, i as u16);
     let mut bytes = vec![0u8; 2 * N];
     r.read(&mut bytes);
-    bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect()
+    bytes
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect()
 }
 
 /// `count` centred binomial values (η = 4) mod 2¹⁶.
@@ -55,7 +58,10 @@ pub fn binomial(seed: &[u8; 32], domain: &[u8], count: usize) -> Vec<u16> {
     let mut r = shake(domain, seed, 0);
     let mut bytes = vec![0u8; count];
     r.read(&mut bytes);
-    bytes.iter().map(|&b| ((b & 0x0f).count_ones() as u16).wrapping_sub((b >> 4).count_ones() as u16)).collect()
+    bytes
+        .iter()
+        .map(|&b| ((b & 0x0f).count_ones() as u16).wrapping_sub((b >> 4).count_ones() as u16))
+        .collect()
 }
 
 /// `A·S + E` for S and E of n × n̄ (row-major), mod 2¹⁶.
@@ -123,16 +129,24 @@ impl core::fmt::Debug for Ciphertext {
 pub fn keygen(seed_a: &[u8; 32], seed_s: &[u8; 32]) -> (PublicKey, Vec<u16>) {
     let s = binomial(seed_s, b"S", N * NBAR);
     let e = binomial(seed_s, b"E", N * NBAR);
-    (PublicKey { seed_a: *seed_a, b: a_times(seed_a, &s, &e) }, s)
+    (
+        PublicKey {
+            seed_a: *seed_a,
+            b: a_times(seed_a, &s, &e),
+        },
+        s,
+    )
 }
 
 /// Message bit `4k + t` is bit `12 + t` of entry `k`.
 fn encode(m: &[u8; 32]) -> [u16; NBAR * NBAR] {
     core::array::from_fn(|k| {
-        (0..B as usize).map(|t| {
-            let i = B as usize * k + t;
-            ((m[i / 8] >> (i % 8) & 1) as u16) << (16 - B as usize + t)
-        }).sum()
+        (0..B as usize)
+            .map(|t| {
+                let i = B as usize * k + t;
+                ((m[i / 8] >> (i % 8) & 1) as u16) << (16 - B as usize + t)
+            })
+            .sum()
     })
 }
 
@@ -184,7 +198,9 @@ pub fn decrypt(s: &[u16], ct: &Ciphertext) -> [u8; 32] {
 }
 
 fn u16s(b: &[u8]) -> Vec<u16> {
-    b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect()
+    b.chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect()
 }
 
 impl PublicKey {
@@ -195,13 +211,20 @@ impl PublicKey {
     }
 
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
-        (b.len() == PUBLIC_KEY_BYTES).then(|| PublicKey { seed_a: b[..32].try_into().unwrap(), b: u16s(&b[32..]) })
+        (b.len() == PUBLIC_KEY_BYTES).then(|| PublicKey {
+            seed_a: b[..32].try_into().unwrap(),
+            b: u16s(&b[32..]),
+        })
     }
 }
 
 impl Ciphertext {
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.b_prime.iter().chain(self.c.iter()).flat_map(|c| c.to_le_bytes()).collect()
+        self.b_prime
+            .iter()
+            .chain(self.c.iter())
+            .flat_map(|c| c.to_le_bytes())
+            .collect()
     }
 
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
@@ -209,7 +232,10 @@ impl Ciphertext {
             return None;
         }
         let v = u16s(b);
-        Some(Ciphertext { b_prime: v[..NBAR * N].to_vec(), c: v[NBAR * N..].try_into().unwrap() })
+        Some(Ciphertext {
+            b_prime: v[..NBAR * N].to_vec(),
+            c: v[NBAR * N..].try_into().unwrap(),
+        })
     }
 }
 

@@ -68,12 +68,15 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use hus_sdk::cipher::RecordCipher;
 use hus_sdk::fusion::{threshold, DEFAULT_FALSE_REFUSAL_EXP};
 use hus_sdk::lattice::capsule::PublicKey;
-use hus_sdk::mpc::custody::{dkg, ArithShares, SharedSecret, SECRET_COEFFICIENTS};
-use hus_sdk::mpc::job::{demo_template, match_records_ring as match_records, epoch_values, iris_values, ring_values, screen, screen_epoch, tag_values, Candidate, Layout, Record, Stage1};
 use hus_sdk::mpc::arith::{Arith, Macs};
+use hus_sdk::mpc::custody::{dkg, ArithShares, SharedSecret, SECRET_COEFFICIENTS};
+use hus_sdk::mpc::job::{
+    demo_template, epoch_values, iris_values, match_records_ring as match_records, ring_values,
+    screen, screen_epoch, tag_values, Candidate, Layout, Record, Stage1,
+};
 use hus_sdk::mpc::malicious::verify_macs;
-use hus_sdk::mpc::rss::{Engine, Net};
 use hus_sdk::mpc::reshare::{collect, deal};
+use hus_sdk::mpc::rss::{Engine, Net};
 use hus_sdk::mpc::shuffle::shuffle_block;
 use hus_sdk::screening::{audit_due, CaptureReport, REPORT_BYTES};
 use rand::RngCore;
@@ -108,7 +111,10 @@ fn hybrid(k: &SigningKey) -> hus_hybrid_sig::Signer {
 /// Both halves of a hybrid signature, as the contracts check them.
 fn hybrid_ok(key: &[u8; hus_hybrid_sig::KEY], msg: &[u8], sig: &[u8]) -> bool {
     hus_hybrid_sig::verify(key, sig, msg, |k, s, m| {
-        VerifyingKey::from_bytes(k).is_ok_and(|v| v.verify_strict(m, &ed25519_dalek::Signature::from_bytes(s)).is_ok())
+        VerifyingKey::from_bytes(k).is_ok_and(|v| {
+            v.verify_strict(m, &ed25519_dalek::Signature::from_bytes(s))
+                .is_ok()
+        })
     })
 }
 
@@ -123,7 +129,9 @@ fn write_secret(p: &Path, data: &[u8]) -> Res<()> {
 fn key_json(k: &SigningKey) -> Res<Value> {
     let public = hex::encode(hybrid(k).public());
     if secret::sealing() {
-        Ok(json!({"public": public, "sealed": hex::encode(secret::seal(&k.to_bytes(), &secret::process_salt())?)}))
+        Ok(
+            json!({"public": public, "sealed": hex::encode(secret::seal(&k.to_bytes(), &secret::process_salt())?)}),
+        )
     } else {
         Ok(json!({"public": public, "secret": hex::encode(k.to_bytes())}))
     }
@@ -143,7 +151,10 @@ fn committee(p: &str) -> Res<Committee> {
     let v = read_json(p)?;
     let job = v["job"].as_str().ok_or("committee: job")?.to_string();
     let listed = v["members"].as_array().ok_or("committee: members")?;
-    let keys = listed.iter().map(|m| hexn(&m["key"])).collect::<Res<Vec<[u8; hus_hybrid_sig::KEY]>>>()?;
+    let keys = listed
+        .iter()
+        .map(|m| hexn(&m["key"]))
+        .collect::<Res<Vec<[u8; hus_hybrid_sig::KEY]>>>()?;
     let members = listed
         .iter()
         .zip(&keys)
@@ -158,23 +169,42 @@ fn committee(p: &str) -> Res<Committee> {
     if members.len() != 3 || members.iter().enumerate().any(|(i, m)| m.index != i) {
         return Err("a committee here is exactly three members, indexed 0, 1, 2".into());
     }
-    Ok(Committee { job, epoch: v["epoch"].as_u64(), members, keys })
+    Ok(Committee {
+        job,
+        epoch: v["epoch"].as_u64(),
+        members,
+        keys,
+    })
 }
 
 fn signing_key(p: &str) -> Res<SigningKey> {
     let v = read_json(p)?;
     let bytes: zeroize::Zeroizing<Vec<u8>> = match (v["sealed"].as_str(), v["secret"].as_str()) {
-        (Some(sealed), _) => secret::open(&hex::decode(sealed).map_err(die)?).map_err(|e| format!("{p}: {e}"))?,
+        (Some(sealed), _) => {
+            secret::open(&hex::decode(sealed).map_err(die)?).map_err(|e| format!("{p}: {e}"))?
+        }
         (None, Some(plain)) => zeroize::Zeroizing::new(hex::decode(plain).map_err(die)?),
         _ => return Err(format!("{p}: no key")),
     };
-    let k: [u8; 32] = bytes.as_slice().try_into().map_err(|_| format!("{p}: a key is 32 bytes"))?;
+    let k: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("{p}: a key is 32 bytes"))?;
     Ok(SigningKey::from_bytes(&k))
 }
 
 /// Connect, agree the pairwise PRF keys, and return this operator's engine.
-fn join(c: &Committee, me: usize, key: &SigningKey) -> Res<(Engine, std::sync::Arc<std::sync::atomic::AtomicU64>, net::Channels)> {
-    let mut tcp = net::connect(&c.job, me, &c.members, key, Duration::from_secs(120)).map_err(die)?;
+fn join(
+    c: &Committee,
+    me: usize,
+    key: &SigningKey,
+) -> Res<(
+    Engine,
+    std::sync::Arc<std::sync::atomic::AtomicU64>,
+    net::Channels,
+)> {
+    let mut tcp =
+        net::connect(&c.job, me, &c.members, key, Duration::from_secs(120)).map_err(die)?;
     let sent = tcp.sent.clone();
     let channels = tcp.channels();
     // PRF key `me` is shared with operator `me − 1`: draw it and send it there.
@@ -184,7 +214,11 @@ fn join(c: &Committee, me: usize, key: &SigningKey) -> Res<(Engine, std::sync::A
     tcp.send(prev, own.to_vec());
     let got = tcp.recv(next);
     let next_key: [u8; 32] = got.try_into().map_err(|_| "bad PRF key message")?;
-    Ok((Engine::party(me, own, next_key, Box::new(tcp)), sent, channels))
+    Ok((
+        Engine::party(me, own, next_key, Box::new(tcp)),
+        sent,
+        channels,
+    ))
 }
 
 /// A joint random value: commit, then reveal.
@@ -240,11 +274,17 @@ fn share_from(me: usize, b: &[u8]) -> Res<SharedSecret> {
     if b[0] as usize != me {
         return Err("this share file belongs to another operator".into());
     }
-    let read = |k: usize| -> Vec<u16> { (0..n).map(|i| u16::from_le_bytes([b[1 + 2 * (k * n + i)], b[2 + 2 * (k * n + i)]])).collect() };
+    let read = |k: usize| -> Vec<u16> {
+        (0..n)
+            .map(|i| u16::from_le_bytes([b[1 + 2 * (k * n + i)], b[2 + 2 * (k * n + i)]]))
+            .collect()
+    };
     let mut parts: [Vec<u16>; 3] = [vec![0; n], vec![0; n], vec![0; n]];
     parts[me] = read(0);
     parts[(me + 1) % 3] = read(1);
-    Ok(SharedSecret { s: ArithShares { parts } })
+    Ok(SharedSecret {
+        s: ArithShares { parts },
+    })
 }
 
 /// A demo person's identity secret, as their phone would keep it (from a
@@ -260,8 +300,15 @@ fn demo_identity(label: &str) -> [u8; 32] {
 }
 
 fn layout(fingers: Option<&String>) -> Res<Layout> {
-    let f = fingers.map(|s| s.parse::<usize>()).transpose().map_err(die)?.unwrap_or(4);
-    Ok(Layout { fingers: f, ..Layout::default() })
+    let f = fingers
+        .map(|s| s.parse::<usize>())
+        .transpose()
+        .map_err(die)?
+        .unwrap_or(4);
+    Ok(Layout {
+        fingers: f,
+        ..Layout::default()
+    })
 }
 
 /// The encrypted record inside a stored one (identity ‖ capture report ‖
@@ -269,7 +316,12 @@ fn layout(fingers: Option<&String>) -> Res<Layout> {
 fn job_record(stored: &[u8], lay: &Layout) -> Res<Record> {
     let b = stored.get(32 + REPORT_BYTES..).ok_or("short record")?;
     Record::from_bytes_for(b, lay).ok_or_else(|| {
-        format!("a record of another layout: {} body bytes, this registry's layout has {}", b.len().saturating_sub(hus_sdk::lattice::capsule::CIPHERTEXT_BYTES + 12), lay.bytes())
+        format!(
+            "a record of another layout: {} body bytes, this registry's layout has {}",
+            b.len()
+                .saturating_sub(hus_sdk::lattice::capsule::CIPHERTEXT_BYTES + 12),
+            lay.bytes()
+        )
     })
 }
 
@@ -292,30 +344,51 @@ fn percent_decode(s: &str) -> Res<String> {
 }
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }
 
 /// The demo sealers' evidence: the agent's signature over the record's
 /// station challenge (`--agent=<key.json>`, with `--chain=` for the registry).
 fn demo_evidence(args: &[String], record: &[u8]) -> Res<Option<Value>> {
-    let Some(agent) = args.iter().find_map(|a| a.strip_prefix("--agent=")) else { return Ok(None) };
-    let chain_path = args.iter().find_map(|a| a.strip_prefix("--chain=")).ok_or("--agent needs --chain=<chain.json>")?;
+    let Some(agent) = args.iter().find_map(|a| a.strip_prefix("--agent=")) else {
+        return Ok(None);
+    };
+    let chain_path = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--chain="))
+        .ok_or("--agent needs --chain=<chain.json>")?;
     let ch = chain::Chain::open(chain_path)?;
     let registry = chain::address_bytes(&ch.registry)?;
     let key = signing_key(agent)?;
-    let ch_c = hus_sdk::station::station_challenge(&registry, &chain::record_commitment(&registry, record));
+    let ch_c = hus_sdk::station::station_challenge(
+        &registry,
+        &chain::record_commitment(&registry, record),
+    );
     let sig = ed25519_dalek::Signer::sign(&key, &ch_c).to_bytes();
-    Ok(Some(admission::evidence_json(None, Some((&key.verifying_key().to_bytes(), &sig)))))
+    Ok(Some(admission::evidence_json(
+        None,
+        Some((&key.verifying_key().to_bytes(), &sig)),
+    )))
 }
 
 /// A job runs only with this epoch's committee: `committee.json` must list
 /// the node registry's committee (when the chain names one) and the HUS
 /// registry's, in the same order (operator index = signature index), and
 /// this operator's key must be its slot. Returns the epoch, if any.
-fn check_committee(c: &Committee, ch: &chain::Chain, me: usize, key: &SigningKey) -> Res<Option<u64>> {
+fn check_committee(
+    c: &Committee,
+    ch: &chain::Chain,
+    me: usize,
+    key: &SigningKey,
+) -> Res<Option<u64>> {
     let listed = c.keys.clone();
     if listed[me] != hybrid(key).public() {
-        return Err(format!("this operator's key isn't slot {me} of committee.json"));
+        return Err(format!(
+            "this operator's key isn't slot {me} of committee.json"
+        ));
     }
     let (_, hus) = ch.hus_committee()?;
     if hus != listed {
@@ -324,17 +397,23 @@ fn check_committee(c: &Committee, ch: &chain::Chain, me: usize, key: &SigningKey
     match ch.node_committee()? {
         None => Ok(None),
         Some((epoch, _, drawn)) if drawn == listed => Ok(Some(epoch)),
-        Some((epoch, _, _)) => Err(format!("committee.json isn't the node registry's committee for epoch {epoch}")),
+        Some((epoch, _, _)) => Err(format!(
+            "committee.json isn't the node registry's committee for epoch {epoch}"
+        )),
     }
 }
 
 /// The operators read the same registry state, or the job stops: one stale
 /// or lying reader can't make the committee compare against fewer people.
 fn agree_on_registry(e: &mut Engine, view: &chain::RegistryView) -> Res<()> {
-    let mine: [u8; 32] = Sha256::digest([b"NJD-REGISTRY-VIEW-v1".as_slice(), &view.raw].concat()).into();
+    let mine: [u8; 32] =
+        Sha256::digest([b"NJD-REGISTRY-VIEW-v1".as_slice(), &view.raw].concat()).into();
     let [p, n] = e.broadcast(mine.to_vec());
     if p != mine || n != mine {
-        return Err("the operators read different registry states (a reader is stale or lying); retry".into());
+        return Err(
+            "the operators read different registry states (a reader is stale or lying); retry"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -349,7 +428,12 @@ enum SyncGap {
 /// Bring every operator's store up to `needed`: each says which records it
 /// lacks, the planned holder sends them, and each checks what it receives
 /// against its commitment. How many it received.
-fn sync_records(e: &mut Engine, me: usize, st: &store::Store, needed: &[[u8; 32]]) -> Res<Result<usize, SyncGap>> {
+fn sync_records(
+    e: &mut Engine,
+    me: usize,
+    st: &store::Store,
+    needed: &[[u8; 32]],
+) -> Res<Result<usize, SyncGap>> {
     let mine: Vec<bool> = needed.iter().map(|rc| st.get(rc).is_none()).collect();
     let [bp, bn] = e.broadcast(store::bitmap(&mine));
     let (prev, next) = ((me + 2) % 3, (me + 1) % 3);
@@ -361,16 +445,22 @@ fn sync_records(e: &mut Engine, me: usize, st: &store::Store, needed: &[[u8; 32]
         Ok(s) => s,
         Err(k) => return Ok(Err(SyncGap::NoHolder(k))),
     };
-    let items: Vec<(usize, Vec<u8>)> = sends[me].iter().map(|&k| (k, st.get(&needed[k]).unwrap())).collect();
+    let items: Vec<(usize, Vec<u8>)> = sends[me]
+        .iter()
+        .map(|&k| (k, st.get(&needed[k]).unwrap()))
+        .collect();
     let [rp, rn] = e.broadcast(store::pack_records(&items));
     let mut received = 0;
     for (from, msg) in [(prev, rp), (next, rn)] {
         for (k, r) in store::unpack_records(&msg)? {
             if !sends[from].contains(&k) {
-                return Err(format!("operator {from} sent a record it wasn't due to send"));
+                return Err(format!(
+                    "operator {from} sent a record it wasn't due to send"
+                ));
             }
             if mine[k] {
-                st.put_expected(&needed[k], &r).map_err(|e| format!("operator {from}: {e}"))?;
+                st.put_expected(&needed[k], &r)
+                    .map_err(|e| format!("operator {from}: {e}"))?;
                 received += 1;
             }
         }
@@ -384,14 +474,27 @@ fn sync_records(e: &mut Engine, me: usize, st: &store::Store, needed: &[[u8; 32]
 /// Admission of record `rc`: the operators share the evidence they hold
 /// (it proves itself) and each checks it against its policy. What vouched,
 /// or why not. Verified evidence is kept.
-fn shared_admission(e: &mut Engine, st: &store::Store, policy: &admission::Policy, registry: &[u8; 64], rc: &[u8; 32]) -> Res<Result<Value, String>> {
+fn shared_admission(
+    e: &mut Engine,
+    st: &store::Store,
+    policy: &admission::Policy,
+    registry: &[u8; 64],
+    rc: &[u8; 32],
+) -> Res<Result<Value, String>> {
     let mine_ev = st.evidence(rc).map(|v| v.to_string()).unwrap_or_default();
     let [evp, evn] = e.broadcast(mine_ev.clone().into_bytes());
-    let offered: Vec<Value> =
-        [mine_ev.into_bytes(), evp, evn].iter().filter(|b| !b.is_empty()).filter_map(|b| serde_json::from_slice(b).ok()).collect();
+    let offered: Vec<Value> = [mine_ev.into_bytes(), evp, evn]
+        .iter()
+        .filter(|b| !b.is_empty())
+        .filter_map(|b| serde_json::from_slice(b).ok())
+        .collect();
     // The first that verifies; failing that, the first offered, so the
     // refusal says why it failed.
-    let evidence = offered.iter().find(|v| admission::admit(policy, registry, rc, Some(v), now_secs()).is_ok()).or(offered.first()).cloned();
+    let evidence = offered
+        .iter()
+        .find(|v| admission::admit(policy, registry, rc, Some(v), now_secs()).is_ok())
+        .or(offered.first())
+        .cloned();
     match admission::admit(policy, registry, rc, evidence.as_ref(), now_secs()) {
         Ok(v) => {
             if let Some(ev) = &evidence {
@@ -411,16 +514,28 @@ const TURN: Duration = Duration::from_secs(60);
 /// only if the registry still hasn't changed after its turn. No single
 /// operator can withhold a call the committee signed. Every operator holds
 /// the same signatures, so any of them can build the same body.
-fn submit_in_turn(ch: &chain::Chain, turn: usize, method: &str, body: &[u8], before: &[u8]) -> Res<Value> {
+fn submit_in_turn(
+    ch: &chain::Chain,
+    turn: usize,
+    method: &str,
+    body: &[u8],
+    before: &[u8],
+) -> Res<Value> {
     // What counts is this call's own effect (`chain::Intent`) on the state it
     // was signed on: an unrelated change or a failed read is not success.
     let intent = chain::Intent::of(method, body, before)?;
-    let landed = || ch.raw_state(&ch.registry).map(|r| intent.landed(&r)).unwrap_or(false);
+    let landed = || {
+        ch.raw_state(&ch.registry)
+            .map(|r| intent.landed(&r))
+            .unwrap_or(false)
+    };
     // Drill: NJD_DRILL_WITHHOLD=<turn> (or `all`) makes that operator sign
     // but never submit, as a withholding operator would.
     let drill = std::env::var("NJD_DRILL_WITHHOLD").unwrap_or_default();
     if drill == "all" || drill.parse::<usize>().ok() == Some(turn) {
-        return Ok(json!({"status": "withheld (drill)", "landed": false, "by": "nobody: this operator withheld"}));
+        return Ok(
+            json!({"status": "withheld (drill)", "landed": false, "by": "nobody: this operator withheld"}),
+        );
     }
     let start = Instant::now();
     while start.elapsed() < TURN * turn as u32 {
@@ -432,7 +547,10 @@ fn submit_in_turn(ch: &chain::Chain, turn: usize, method: &str, body: &[u8], bef
     if landed() {
         return Ok(json!({"status": "ok", "landed": true, "by": "an earlier operator"}));
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let mut r = ch.call(&ch.registry, method, body, now)?;
     r["landed"] = json!(r["status"] == "ok");
     r["by"] = json!("this operator");
@@ -460,7 +578,10 @@ fn stored_ack(label: &[u8; 32], member: &[u8; 32], records: usize) -> [u8; 32] {
 /// share dir, epoch dir and new share of a hand-over ("-" for no old share
 /// is skipped, but keeps its place in the result).
 fn distinct_paths(ps: &[&str]) -> Res<Vec<PathBuf>> {
-    let abs: Vec<PathBuf> = ps.iter().map(|p| std::path::absolute(p).map_err(die)).collect::<Res<_>>()?;
+    let abs: Vec<PathBuf> = ps
+        .iter()
+        .map(|p| std::path::absolute(p).map_err(die))
+        .collect::<Res<_>>()?;
     for i in 0..ps.len() {
         for j in 0..ps.len() {
             if i != j && ps[i] != "-" && ps[j] != "-" && abs[j].starts_with(&abs[i]) {
@@ -475,19 +596,28 @@ fn distinct_paths(ps: &[&str]) -> Res<Vec<PathBuf>> {
 /// drawn order, the epoch the file was made for, past the outgoing
 /// committee's, and a size and threshold this implementation runs.
 fn check_incoming(ch: &chain::Chain, old: &Committee, new: &Committee) -> Res<u8> {
-    let (epoch, t, keys) =
-        ch.node_committee()?.ok_or("a hand-over needs chain.json's node_registry: the incoming committee is its election")?;
+    let (epoch, t, keys) = ch.node_committee()?.ok_or(
+        "a hand-over needs chain.json's node_registry: the incoming committee is its election",
+    )?;
     if new.keys != keys {
-        return Err("the incoming committee isn't the node registry's committee, in its order".into());
+        return Err(
+            "the incoming committee isn't the node registry's committee, in its order".into(),
+        );
     }
     if new.epoch != Some(epoch) {
-        return Err(format!("the incoming committee file is for epoch {:?}; the node registry is at epoch {epoch}", new.epoch));
+        return Err(format!(
+            "the incoming committee file is for epoch {:?}; the node registry is at epoch {epoch}",
+            new.epoch
+        ));
     }
     if old.epoch.is_some_and(|e| e >= epoch) {
         return Err("the node registry hasn't moved past the outgoing committee's epoch".into());
     }
     if t != 2 || keys.len() != 3 {
-        return Err(format!("this node runs 2-of-3 committees; the node registry elected {t}-of-{}", keys.len()));
+        return Err(format!(
+            "this node runs 2-of-3 committees; the node registry elected {t}-of-{}",
+            keys.len()
+        ));
     }
     Ok(t)
 }
@@ -496,23 +626,53 @@ fn check_incoming(ch: &chain::Chain, old: &Committee, new: &Committee) -> Res<u8
 /// crash at any step).
 fn handover_finish(plan_path: &Path) -> Res<Value> {
     let p = read_json(plan_path.to_str().ok_or("plan path")?)?;
-    let st = |k: &str| -> Res<String> { Ok(p[k].as_str().ok_or_else(|| format!("plan: {k}"))?.to_string()) };
-    let keys = |k: &str| -> Res<Vec<[u8; hus_hybrid_sig::KEY]>> { p[k].as_array().ok_or("plan: keys")?.iter().map(hexn).collect() };
+    let st = |k: &str| -> Res<String> {
+        Ok(p[k]
+            .as_str()
+            .ok_or_else(|| format!("plan: {k}"))?
+            .to_string())
+    };
+    let keys = |k: &str| -> Res<Vec<[u8; hus_hybrid_sig::KEY]>> {
+        p[k].as_array()
+            .ok_or("plan: keys")?
+            .iter()
+            .map(hexn)
+            .collect()
+    };
     let ch = chain::Chain::open(&st("chain")?)?;
     let raw = ch.raw_state(&ch.registry)?;
-    let intent = chain::Intent::Rotate { nonce: p["nonce"].as_u64().ok_or("plan: nonce")?, t: p["t"].as_u64().ok_or("plan: t")? as u8, keys: keys("new_keys")? };
-    let (old_share, new_share, share_dir, epoch_dir) = (st("old_share")?, st("new_share")?, st("share_dir")?, st("epoch_dir")?);
-    let (staged_key, staged_dir, retired) = (format!("{new_share}.staged"), format!("{share_dir}.staged"), format!("{share_dir}.retired"));
+    let intent = chain::Intent::Rotate {
+        nonce: p["nonce"].as_u64().ok_or("plan: nonce")?,
+        t: p["t"].as_u64().ok_or("plan: t")? as u8,
+        keys: keys("new_keys")?,
+    };
+    let (old_share, new_share, share_dir, epoch_dir) = (
+        st("old_share")?,
+        st("new_share")?,
+        st("share_dir")?,
+        st("epoch_dir")?,
+    );
+    let (staged_key, staged_dir, retired) = (
+        format!("{new_share}.staged"),
+        format!("{share_dir}.staged"),
+        format!("{share_dir}.retired"),
+    );
     let (is_old, is_new) = (p["old_index"].is_u64(), p["new_index"].is_u64());
     if !intent.landed(&raw) {
-        let now = hus_registry_core::committee_of(&raw).map(|c| c.1).unwrap_or_default();
+        let now = hus_registry_core::committee_of(&raw)
+            .map(|c| c.1)
+            .unwrap_or_default();
         if now == keys("old_keys")? {
-            return Ok(json!({"handover": "pending: the rotation isn't on chain; old shares kept", "plan": plan_path}));
+            return Ok(
+                json!({"handover": "pending: the rotation isn't on chain; old shares kept", "plan": plan_path}),
+            );
         }
         let _ = fs::remove_file(&staged_key);
         let _ = fs::remove_dir_all(&staged_dir);
         let _ = fs::remove_file(plan_path);
-        return Ok(json!({"handover": "abandoned: the registry has another committee; staging discarded, old shares kept"}));
+        return Ok(
+            json!({"handover": "abandoned: the registry has another committee; staging discarded, old shares kept"}),
+        );
     }
     let mut out = json!({"handover": "done"});
     if is_new {
@@ -520,9 +680,17 @@ fn handover_finish(plan_path: &Path) -> Res<Value> {
             fs::rename(&staged_key, &new_share).map_err(die)?;
         }
         if Path::new(&staged_dir).exists() {
-            let fresh: std::collections::HashSet<[u8; 32]> = store::Shares::open(Path::new(&staged_dir))?.list().into_iter().collect();
+            let fresh: std::collections::HashSet<[u8; 32]> =
+                store::Shares::open(Path::new(&staged_dir))?
+                    .list()
+                    .into_iter()
+                    .collect();
             if Path::new(&share_dir).exists() {
-                let stale = store::Shares::open(Path::new(&share_dir))?.list().iter().filter(|c| !fresh.contains(*c)).count();
+                let stale = store::Shares::open(Path::new(&share_dir))?
+                    .list()
+                    .iter()
+                    .filter(|c| !fresh.contains(*c))
+                    .count();
                 out["stale_shares_deleted"] = json!(stale);
                 fs::rename(&share_dir, &retired).map_err(die)?;
             }
@@ -1691,7 +1859,11 @@ fn main() {
             std::process::exit(1);
         }
         Err(p) => {
-            let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            let why = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
             println!("{}", json!({"outcome": format!("aborted: {why}")}));
             eprintln!("njd-node: aborted: {why}");
             std::process::exit(2);

@@ -13,7 +13,9 @@ use sha2::Digest;
 const REGISTRY: Address = [0x52; 64];
 
 fn committee(seed: u8) -> Vec<SigningKey> {
-    (0..3u8).map(|i| SigningKey::from_secret(&[seed + i; 32])).collect()
+    (0..3u8)
+        .map(|i| SigningKey::from_secret(&[seed + i; 32]))
+        .collect()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -21,7 +23,10 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 fn sign(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
@@ -86,8 +91,9 @@ fn main() {
             let capacity: u32 = args[3].parse().unwrap();
             let len: usize = args[4].parse().unwrap();
             let records: Vec<String> = (0..=capacity).map(|i| hex(&record(i, len))).collect();
-            let commitments: Vec<String> =
-                (0..capacity).map(|i| hex(&record_commitment(&Sha, &REGISTRY, &record(i, len)))).collect();
+            let commitments: Vec<String> = (0..capacity)
+                .map(|i| hex(&record_commitment(&Sha, &REGISTRY, &record(i, len))))
+                .collect();
             let revoke = |slot: u32, signers: &[SigningKey], who: &[u8]| {
                 let mut b = slot.to_le_bytes().to_vec();
                 b.extend(sign(signers, who, &revoke_message(&me, slot)));
@@ -114,6 +120,8 @@ fn main() {
             });
             print!("{out}");
         }
-        _ => eprintln!("usage: fixtures init <capacity> <len> | bodies <dapp:account> <capacity> <len>"),
+        _ => eprintln!(
+            "usage: fixtures init <capacity> <len> | bodies <dapp:account> <capacity> <len>"
+        ),
     }
 }

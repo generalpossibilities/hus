@@ -30,11 +30,22 @@ use sha2::{Digest, Sha256};
 type Res<T> = Result<T, String>;
 
 enum Backend {
-    Stand { bin: String, state: String, profile: String },
-    Rpc { url: String },
+    Stand {
+        bin: String,
+        state: String,
+        profile: String,
+    },
+    Rpc {
+        url: String,
+    },
     /// Acki Nacki's public AVM test network: reads from the Block Manager,
     /// sends to the node.
-    Shellnet { node: String, reader: String, stand_bin: String, profile: String },
+    Shellnet {
+        node: String,
+        reader: String,
+        stand_bin: String,
+        profile: String,
+    },
 }
 
 /// This operator's own wallet (the SDK's example wallet): its address and,
@@ -94,7 +105,10 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
 pub fn address_bytes(a: &str) -> Res<[u8; 64]> {
     let (d, acc) = a.split_once(':').ok_or("address is dapp:account")?;
     let part = |h: &str| -> Res<[u8; 32]> {
-        hex::decode(h).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| format!("address part {h} is not 32 bytes of hex"))
+        hex::decode(h)
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| format!("address part {h} is not 32 bytes of hex"))
     };
     let mut out = [0u8; 64];
     out[..32].copy_from_slice(&part(d)?);
@@ -113,7 +127,12 @@ pub fn record_commitment(registry: &[u8; 64], record: &[u8]) -> [u8; 32] {
 }
 
 /// The HUS registry's enrolment message (`registry/core::enroll_message`).
-pub fn enroll_message(registry: &[u8; 64], index: u32, identity: &[u8; 32], record: &[u8; 32]) -> Vec<u8> {
+pub fn enroll_message(
+    registry: &[u8; 64],
+    index: u32,
+    identity: &[u8; 32],
+    record: &[u8; 32],
+) -> Vec<u8> {
     let mut m = b"HUS-REGISTRY-v1/enroll".to_vec();
     m.extend_from_slice(registry);
     m.extend_from_slice(&index.to_le_bytes());
@@ -129,17 +148,24 @@ fn shellnet_data(reader: &str, address: &str) -> Res<Vec<u8>> {
     use base64::Engine;
     let (dapp, account) = address.split_once(':').ok_or("address is dapp:account")?;
     let url = format!("{reader}/v2/account?account_id={account}&dapp_id={dapp}");
-    let out = Command::new("curl").args(["-sS", "--max-time", "30", "-w", "\n%{http_code}", &url]).output().map_err(|e| e.to_string())?;
+    let out = Command::new("curl")
+        .args(["-sS", "--max-time", "30", "-w", "\n%{http_code}", &url])
+        .output()
+        .map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&out.stdout);
     let (body, code) = text.rsplit_once('\n').ok_or("shellnet read: no answer")?;
     if code.trim() != "200" {
         return Err(format!("shellnet read {address}: HTTP {}", code.trim()));
     }
     let v: Value = serde_json::from_str(body).map_err(|e| format!("shellnet read: {e}"))?;
-    let b = base64::engine::general_purpose::STANDARD.decode(v["boc"].as_str().ok_or("shellnet read: no boc")?).map_err(|e| e.to_string())?;
+    let b = base64::engine::general_purpose::STANDARD
+        .decode(v["boc"].as_str().ok_or("shellnet read: no boc")?)
+        .map_err(|e| e.to_string())?;
     let mut at = 0usize;
     let mut take = |n: usize| -> Res<&[u8]> {
-        let s = b.get(at..at + n).ok_or("shellnet read: truncated account")?;
+        let s = b
+            .get(at..at + n)
+            .ok_or("shellnet read: truncated account")?;
         at += n;
         Ok(s)
     };
@@ -161,7 +187,9 @@ fn shellnet_data(reader: &str, address: &str) -> Res<Vec<u8>> {
         take(32)?;
     }
     if state != 1 {
-        return Err(format!("shellnet read {address}: account not active (state {state})"));
+        return Err(format!(
+            "shellnet read {address}: account not active (state {state})"
+        ));
     }
     if take(1)?[0] == 1 {
         take(32)?; // code hash
@@ -208,7 +236,11 @@ pub fn parse_registry_view(s: &[u8]) -> Res<RegistryView> {
     let mut all: Vec<([u8; 32], [u8; 32], bool)> = Vec::new();
     for e in s[REG_HEADER..].chunks_exact(REG_ENTRY) {
         match e[0] {
-            TAG_ENROLL => all.push((e[1..33].try_into().unwrap(), e[33..65].try_into().unwrap(), false)),
+            TAG_ENROLL => all.push((
+                e[1..33].try_into().unwrap(),
+                e[33..65].try_into().unwrap(),
+                false,
+            )),
             TAG_REVOKE => {
                 let i = u32_at(e, 1) as usize;
                 all.get_mut(i).ok_or("a revocation names no enrolment")?.2 = true;
@@ -216,11 +248,23 @@ pub fn parse_registry_view(s: &[u8]) -> Res<RegistryView> {
             _ => {}
         }
     }
-    let active = all.iter().enumerate().filter(|(_, x)| !x.2).map(|(k, x)| (k as u32, x.0, x.1)).collect();
+    let active = all
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| !x.2)
+        .map(|(k, x)| (k as u32, x.0, x.1))
+        .collect();
     let revoked = all.iter().filter(|x| x.2).map(|x| x.1).collect();
     let nonce = u64::from_le_bytes(s[REG_NONCE..REG_NONCE + 8].try_into().unwrap());
     let all = all.iter().map(|x| (x.0, x.1)).collect();
-    Ok(RegistryView { count: u32_at(s, REG_COUNT), nonce, active, revoked, all, raw: s.to_vec() })
+    Ok(RegistryView {
+        count: u32_at(s, REG_COUNT),
+        nonce,
+        active,
+        revoked,
+        all,
+        raw: s.to_vec(),
+    })
 }
 
 /// What a registry call is meant to do, checked on the registry's state:
@@ -228,26 +272,51 @@ pub fn parse_registry_view(s: &[u8]) -> Res<RegistryView> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intent {
     /// This enrolment at this index.
-    Enroll { index: u32, identity: [u8; 32], record: [u8; 32] },
+    Enroll {
+        index: u32,
+        identity: [u8; 32],
+        record: [u8; 32],
+    },
     /// The slot holding this record, removed.
     Revoke { index: u32, record: [u8; 32] },
     /// Exactly this committee and threshold, with the nonce moved past `nonce`.
-    Rotate { nonce: u64, t: u8, keys: Vec<[u8; hus_hybrid_sig::KEY]> },
+    Rotate {
+        nonce: u64,
+        t: u8,
+        keys: Vec<[u8; hus_hybrid_sig::KEY]>,
+    },
     /// This nullifier signed up, bound to this signal; never landed if the
     /// nullifier had already signed up before (the registry refuses it).
-    Signup { nullifier: [u8; 32], signal: [u8; 32], used_before: bool },
+    Signup {
+        nullifier: [u8; 32],
+        signal: [u8; 32],
+        used_before: bool,
+    },
 }
 
 impl Intent {
     /// The intent of `method` with `body`, against the state it was signed on.
     pub fn of(method: &str, body: &[u8], before: &[u8]) -> Res<Intent> {
         let view = parse_registry_view(before)?;
-        let a32 = |b: &[u8], at: usize| -> Res<[u8; 32]> { b.get(at..at + 32).and_then(|x| x.try_into().ok()).ok_or_else(|| "short body".into()) };
+        let a32 = |b: &[u8], at: usize| -> Res<[u8; 32]> {
+            b.get(at..at + 32)
+                .and_then(|x| x.try_into().ok())
+                .ok_or_else(|| "short body".into())
+        };
         match method {
-            "registry.enroll" => Ok(Intent::Enroll { index: view.count, identity: a32(body, 0)?, record: a32(body, 32)? }),
+            "registry.enroll" => Ok(Intent::Enroll {
+                index: view.count,
+                identity: a32(body, 0)?,
+                record: a32(body, 32)?,
+            }),
             "registry.revoke" => {
-                let index = u32::from_le_bytes(body.get(..4).ok_or("short body")?.try_into().unwrap());
-                let record = view.all.get(index as usize).ok_or("revoke: no such slot")?.1;
+                let index =
+                    u32::from_le_bytes(body.get(..4).ok_or("short body")?.try_into().unwrap());
+                let record = view
+                    .all
+                    .get(index as usize)
+                    .ok_or("revoke: no such slot")?
+                    .1;
                 Ok(Intent::Revoke { index, record })
             }
             "registry.rotate" => {
@@ -255,15 +324,28 @@ impl Intent {
                 let n = *rest.first().ok_or("short body")? as usize;
                 const K: usize = hus_hybrid_sig::KEY;
                 let keys = (0..n)
-                    .map(|k| rest.get(1 + K * k..1 + K * (k + 1)).and_then(|x| x.try_into().ok()).ok_or_else(|| "short body".into()))
+                    .map(|k| {
+                        rest.get(1 + K * k..1 + K * (k + 1))
+                            .and_then(|x| x.try_into().ok())
+                            .ok_or_else(|| "short body".into())
+                    })
                     .collect::<Res<Vec<[u8; K]>>>()?;
-                Ok(Intent::Rotate { nonce: view.nonce, t, keys })
+                Ok(Intent::Rotate {
+                    nonce: view.nonce,
+                    t,
+                    keys,
+                })
             }
             // root ‖ scope ‖ nullifier ‖ signal ‖ proof
             "registry.signup" => {
                 let nullifier = a32(body, 64)?;
-                let used = hus_registry_core::signups(before).map_err(|e| format!("registry sign-ups: {e:?}"))?;
-                Ok(Intent::Signup { nullifier, signal: a32(body, 96)?, used_before: used.iter().any(|s| s.0 == nullifier) })
+                let used = hus_registry_core::signups(before)
+                    .map_err(|e| format!("registry sign-ups: {e:?}"))?;
+                Ok(Intent::Signup {
+                    nullifier,
+                    signal: a32(body, 96)?,
+                    used_before: used.iter().any(|s| s.0 == nullifier),
+                })
             }
             m => Err(format!("no intent for {m}").into()),
         }
@@ -271,17 +353,33 @@ impl Intent {
 
     /// Whether `raw` (the registry's state) shows this intent done.
     pub fn landed(&self, raw: &[u8]) -> bool {
-        let Ok(view) = parse_registry_view(raw) else { return false };
+        let Ok(view) = parse_registry_view(raw) else {
+            return false;
+        };
         match self {
-            Intent::Enroll { index, identity, record } => view.all.get(*index as usize) == Some(&(*identity, *record)),
+            Intent::Enroll {
+                index,
+                identity,
+                record,
+            } => view.all.get(*index as usize) == Some(&(*identity, *record)),
             Intent::Revoke { index, record } => {
-                view.all.get(*index as usize).map(|e| e.1) == Some(*record) && !view.active.iter().any(|a| a.0 == *index)
+                view.all.get(*index as usize).map(|e| e.1) == Some(*record)
+                    && !view.active.iter().any(|a| a.0 == *index)
             }
             Intent::Rotate { nonce, t, keys } => {
-                view.nonce > *nonce && hus_registry_core::committee_of(raw).ok() == Some((*t as usize, keys.clone()))
+                view.nonce > *nonce
+                    && hus_registry_core::committee_of(raw).ok()
+                        == Some((*t as usize, keys.clone()))
             }
-            Intent::Signup { nullifier, signal, used_before } => {
-                !used_before && hus_registry_core::signups(raw).map(|s| s.contains(&(*nullifier, *signal))).unwrap_or(false)
+            Intent::Signup {
+                nullifier,
+                signal,
+                used_before,
+            } => {
+                !used_before
+                    && hus_registry_core::signups(raw)
+                        .map(|s| s.contains(&(*nullifier, *signal)))
+                        .unwrap_or(false)
             }
         }
     }
@@ -310,10 +408,21 @@ pub fn revoke_path(raw: &[u8], index: u32) -> Res<Vec<u8>> {
 
 impl Chain {
     pub fn open(path: &str) -> Res<Self> {
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let s = |k: &str| v[k].as_str().map(str::to_string).ok_or(format!("chain.json: {k}"));
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let s = |k: &str| {
+            v[k].as_str()
+                .map(str::to_string)
+                .ok_or(format!("chain.json: {k}"))
+        };
         let backend = if let Some(sn) = v.get("shellnet") {
-            let f = |k: &str| sn[k].as_str().map(str::to_string).ok_or(format!("chain.json: shellnet.{k}"));
+            let f = |k: &str| {
+                sn[k]
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or(format!("chain.json: shellnet.{k}"))
+            };
             Backend::Shellnet {
                 node: f("node")?,
                 reader: f("reader")?.trim_end_matches('/').to_string(),
@@ -322,8 +431,14 @@ impl Chain {
             }
         } else {
             match v["rpc"].as_str() {
-                Some(url) => Backend::Rpc { url: url.trim_end_matches('/').to_string() },
-                None => Backend::Stand { bin: s("stand_bin")?, state: s("state")?, profile: s("profile")? },
+                Some(url) => Backend::Rpc {
+                    url: url.trim_end_matches('/').to_string(),
+                },
+                None => Backend::Stand {
+                    bin: s("stand_bin")?,
+                    state: s("state")?,
+                    profile: s("profile")?,
+                },
             }
         };
         Ok(Chain {
@@ -340,18 +455,23 @@ impl Chain {
 
     /// The HUS registry's committee: threshold and keys in signature order.
     pub fn hus_committee(&self) -> Res<(usize, Vec<[u8; hus_hybrid_sig::KEY]>)> {
-        hus_registry_core::committee_of(&self.raw_state(&self.registry)?).map_err(|e| format!("registry committee: {e:?}"))
+        hus_registry_core::committee_of(&self.raw_state(&self.registry)?)
+            .map_err(|e| format!("registry committee: {e:?}"))
     }
 
     /// The node registry's current epoch, threshold and committee signing
     /// keys in drawn order; `None` without a node registry.
     pub fn node_committee(&self) -> Res<Option<(u64, u8, Vec<[u8; hus_hybrid_sig::KEY]>)>> {
-        let Some(nr) = &self.node_registry else { return Ok(None) };
+        let Some(nr) = &self.node_registry else {
+            return Ok(None);
+        };
         let raw = self.raw_state(nr)?;
-        let (epoch, t, members) = njd_node_registry_core::committee(&raw).map_err(|e| format!("node registry: {e:?}"))?;
+        let (epoch, t, members) =
+            njd_node_registry_core::committee(&raw).map_err(|e| format!("node registry: {e:?}"))?;
         // A shortfall keeps the previous holders; no job or hand-over runs on
         // a committee short of its size.
-        let short = njd_node_registry_core::shortfall(&raw).map_err(|e| format!("node registry: {e:?}"))?;
+        let short =
+            njd_node_registry_core::shortfall(&raw).map_err(|e| format!("node registry: {e:?}"))?;
         if short > 0 {
             return Err(format!("the node registry's committee is {short} member(s) short; waiting for eligible nodes").into());
         }
@@ -366,7 +486,12 @@ impl Chain {
     /// One stand command. The stand takes an exclusive lease on its state
     /// file, so operators sharing it (all three on one machine) wait their turn.
     fn stand(&self, args: &[&str]) -> Res<Value> {
-        let Backend::Stand { bin, state, profile } = &self.backend else {
+        let Backend::Stand {
+            bin,
+            state,
+            profile,
+        } = &self.backend
+        else {
             return Err("not a stand backend".into());
         };
         for attempt in 0.. {
@@ -376,8 +501,13 @@ impl Chain {
                 .args(&args[1..])
                 .output()
                 .map_err(|e| e.to_string())?;
-            let v: Value = serde_json::from_slice(&out.stdout)
-                .map_err(|_| format!("stand {}: {}", args[0], String::from_utf8_lossy(&out.stderr)))?;
+            let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| {
+                format!(
+                    "stand {}: {}",
+                    args[0],
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            })?;
             match v["error"].as_str() {
                 Some(e) if e.contains("local-state lease") && attempt < 200 => {
                     std::thread::sleep(std::time::Duration::from_millis(50 + 25 * (attempt % 8)))
@@ -417,40 +547,102 @@ impl Chain {
                 .map_err(|e| format!("chain rpc: {e}"))?
                 .into_json()
                 .map_err(|e| format!("chain rpc: {e}"))?;
-            let landed = self.raw_state(address).map(|r| intent.landed(&r)).unwrap_or(false);
+            let landed = self
+                .raw_state(address)
+                .map(|r| intent.landed(&r))
+                .unwrap_or(false);
             v["applied"] = Value::Bool(landed);
             v["status"] = Value::String(if landed { "ok" } else { "not applied" }.into());
             return Ok(v);
         }
-        let w = self.wallet.as_ref().ok_or("no wallet in chain.json: an operator submits from its own wallet")?;
+        let w = self
+            .wallet
+            .as_ref()
+            .ok_or("no wallet in chain.json: an operator submits from its own wallet")?;
         let args = wallet_send_args(address, method, body)?;
         let intent = Intent::of(method, body, &self.raw_state(address)?)?;
         let mut v = match &self.backend {
             Backend::Stand { .. } => {
                 let t = block_time.to_string();
-                let (c, x) = ((block_time - 1).to_string(), (block_time + 3600).to_string());
+                let (c, x) = (
+                    (block_time - 1).to_string(),
+                    (block_time + 3600).to_string(),
+                );
                 self.stand(&[
-                    "call", "--address", &w.address, "--method", "wallet.send", "--args-json", &args, "--identity", "user",
-                    "--extra-currencies", "", "--block-time", &t, "--created-at", &c, "--expire-at", &x, "--fuel-fee-shells", "100000",
+                    "call",
+                    "--address",
+                    &w.address,
+                    "--method",
+                    "wallet.send",
+                    "--args-json",
+                    &args,
+                    "--identity",
+                    "user",
+                    "--extra-currencies",
+                    "",
+                    "--block-time",
+                    &t,
+                    "--created-at",
+                    &c,
+                    "--expire-at",
+                    &x,
+                    "--fuel-fee-shells",
+                    "100000",
                 ])?
             }
-            Backend::Shellnet { node, stand_bin, profile, .. } => {
+            Backend::Shellnet {
+                node,
+                stand_bin,
+                profile,
+                ..
+            } => {
                 if w.key.is_empty() || w.acab.is_empty() {
-                    return Err("chain.json: wallet.key and wallet.acab are needed on a network".into());
+                    return Err(
+                        "chain.json: wallet.key and wallet.acab are needed on a network".into(),
+                    );
                 }
                 let out = Command::new(stand_bin)
-                    .args(["network-call", "--endpoint", node, "--wasmtime-profile", profile, "--key", &w.key, "--address", &w.address])
-                    .args(["--acab", &w.acab, "--method", "wallet.send", "--args-json", &args, "--fuel-fee-shells", "100000"])
+                    .args([
+                        "network-call",
+                        "--endpoint",
+                        node,
+                        "--wasmtime-profile",
+                        profile,
+                        "--key",
+                        &w.key,
+                        "--address",
+                        &w.address,
+                    ])
+                    .args([
+                        "--acab",
+                        &w.acab,
+                        "--method",
+                        "wallet.send",
+                        "--args-json",
+                        &args,
+                        "--fuel-fee-shells",
+                        "100000",
+                    ])
                     .output()
                     .map_err(|e| e.to_string())?;
-                serde_json::from_slice(&out.stdout).map_err(|_| format!("network-call: {}", String::from_utf8_lossy(&out.stderr)))?
+                serde_json::from_slice(&out.stdout).map_err(|_| {
+                    format!("network-call: {}", String::from_utf8_lossy(&out.stderr))
+                })?
             }
             Backend::Rpc { .. } => unreachable!(),
         };
-        let polls = if matches!(self.backend, Backend::Shellnet { .. }) { 60 } else { 1 };
+        let polls = if matches!(self.backend, Backend::Shellnet { .. }) {
+            60
+        } else {
+            1
+        };
         let mut applied = false;
         for _ in 0..polls {
-            if self.raw_state(address).map(|r| intent.landed(&r)).unwrap_or(false) {
+            if self
+                .raw_state(address)
+                .map(|r| intent.landed(&r))
+                .unwrap_or(false)
+            {
                 applied = true;
                 break;
             }
@@ -491,13 +683,24 @@ mod tests {
     }
 
     fn stand_in(pq: &[u8; 32], msg: &[u8]) -> Vec<u8> {
-        let d: [u8; 32] = Sha256::new().chain_update(pq).chain_update(msg).finalize().into();
-        d.iter().copied().cycle().take(hus_hybrid_sig::PQ_SIG).collect()
+        let d: [u8; 32] = Sha256::new()
+            .chain_update(pq)
+            .chain_update(msg)
+            .finalize()
+            .into();
+        d.iter()
+            .copied()
+            .cycle()
+            .take(hus_hybrid_sig::PQ_SIG)
+            .collect()
     }
 
     impl SigningKey {
         fn from_bytes(seed: &[u8; 32]) -> Self {
-            SigningKey { ed: ed25519_dalek::SigningKey::from_bytes(seed), pq: Sha256::digest(seed).into() }
+            SigningKey {
+                ed: ed25519_dalek::SigningKey::from_bytes(seed),
+                pq: Sha256::digest(seed).into(),
+            }
         }
         fn public(&self) -> [u8; hus_hybrid_sig::KEY] {
             let mut k = [0u8; hus_hybrid_sig::KEY];
@@ -540,9 +743,12 @@ mod tests {
 
     #[test]
     fn layouts_match_the_contracts() {
-        let keys: Vec<SigningKey> = (1..=3u8).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let keys: Vec<SigningKey> = (1..=3u8)
+            .map(|i| SigningKey::from_bytes(&[i; 32]))
+            .collect();
         let mut committee = vec![2u8, 3];
-        keys.iter().for_each(|k| committee.extend_from_slice(&k.public()));
+        keys.iter()
+            .for_each(|k| committee.extend_from_slice(&k.public()));
         let owner = [9u8; 32];
         let mut registry = [0u8; 64];
         registry[..32].copy_from_slice(&[0x21; 32]);
@@ -553,7 +759,10 @@ mod tests {
 
         // Record commitments as the on-chain record store computes them.
         let records: Vec<Vec<u8>> = (0..3u8).map(|i| vec![i + 1; 100]).collect();
-        let commitments: Vec<[u8; 32]> = records.iter().map(|r| record_commitment(&registry, r)).collect();
+        let commitments: Vec<[u8; 32]> = records
+            .iter()
+            .map(|r| record_commitment(&registry, r))
+            .collect();
         for (r, c) in records.iter().zip(&commitments) {
             assert_eq!(*c, store::record_commitment(&Env, &registry, r));
         }
@@ -570,7 +779,10 @@ mod tests {
             let (index, _) = parse_registry(&rs).unwrap();
             assert_eq!(index, k);
             let msg = enroll_message(&registry, index, &identity, &commitment);
-            assert_eq!(msg, reg::enroll_message(&registry, index, &identity, &commitment));
+            assert_eq!(
+                msg,
+                reg::enroll_message(&registry, index, &identity, &commitment)
+            );
             let mut body = identity.to_vec();
             body.extend_from_slice(&commitment);
             body.push(2);
@@ -600,9 +812,16 @@ mod tests {
         rs = reg::revoke(&rs, &registry, &body, &Env).unwrap().apply(&rs);
         let view = parse_registry_view(&rs).unwrap();
         assert_eq!(view.count, 3, "indices aren't reused");
-        assert_eq!(view.active.iter().map(|a| a.0).collect::<Vec<_>>(), vec![0, 2]);
+        assert_eq!(
+            view.active.iter().map(|a| a.0).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
         assert_eq!(view.revoked, vec![commitments[2]]);
-        assert_eq!(view.enrolled().len(), 3, "the removed one is still compared");
+        assert_eq!(
+            view.enrolled().len(),
+            3,
+            "the removed one is still compared"
+        );
         // A stale path (index 2's, given for index 0) is refused.
         let msg = revoke_message(&registry, view.nonce, 0);
         let mut bad = 0u32.to_le_bytes().to_vec();
@@ -637,14 +856,26 @@ mod tests {
         let mut other_id = id;
         other_id[0] = 41;
         let other = enroll(&before, other_id, [0x52; 32], [1, 2]);
-        let after_other = reg::enroll(&before, &registry, &other, &Env).unwrap().apply(&before);
-        assert!(!intent.landed(&after_other), "an unrelated change is not success");
-        assert!(!intent.landed(b"garbage"), "an unreadable state is not success");
-        let after_mine = reg::enroll(&before, &registry, &mine, &Env).unwrap().apply(&before);
+        let after_other = reg::enroll(&before, &registry, &other, &Env)
+            .unwrap()
+            .apply(&before);
+        assert!(
+            !intent.landed(&after_other),
+            "an unrelated change is not success"
+        );
+        assert!(
+            !intent.landed(b"garbage"),
+            "an unreadable state is not success"
+        );
+        let after_mine = reg::enroll(&before, &registry, &mine, &Env)
+            .unwrap()
+            .apply(&before);
         assert!(intent.landed(&after_mine));
 
         // Rotation: exactly the new committee, with the nonce moved on.
-        let new: Vec<SigningKey> = (4..=6u8).map(|i| SigningKey::from_bytes(&[i; 32])).collect();
+        let new: Vec<SigningKey> = (4..=6u8)
+            .map(|i| SigningKey::from_bytes(&[i; 32]))
+            .collect();
         let new_keys: Vec<[u8; hus_hybrid_sig::KEY]> = new.iter().map(|k| k.public()).collect();
         let nonce = parse_registry_view(&after_mine).unwrap().nonce;
         let msg = reg::rotate_message(&registry, nonce, 2, &new_keys);
@@ -656,12 +887,28 @@ mod tests {
             body.extend(keys[i].sign(&msg));
         }
         let rot = Intent::of("registry.rotate", &body, &after_mine).unwrap();
-        assert_eq!(rot, Intent::Rotate { nonce, t: 2, keys: new_keys.clone() });
+        assert_eq!(
+            rot,
+            Intent::Rotate {
+                nonce,
+                t: 2,
+                keys: new_keys.clone()
+            }
+        );
         assert!(!rot.landed(&after_mine));
-        let rotated = reg::rotate(&after_mine, &registry, &body, &Env).unwrap().apply(&after_mine);
+        let rotated = reg::rotate(&after_mine, &registry, &body, &Env)
+            .unwrap()
+            .apply(&after_mine);
         assert!(rot.landed(&rotated));
-        let wrong = Intent::Rotate { nonce, t: 2, keys: vec![new_keys[1], new_keys[0], new_keys[2]] };
-        assert!(!wrong.landed(&rotated), "another order is another committee");
+        let wrong = Intent::Rotate {
+            nonce,
+            t: 2,
+            keys: vec![new_keys[1], new_keys[0], new_keys[2]],
+        };
+        assert!(
+            !wrong.landed(&rotated),
+            "another order is another committee"
+        );
 
         // Sign-up: landed only when this nullifier shows with this signal.
         // (The proof is the registry tests' business; here any proof passes.)
@@ -687,9 +934,16 @@ mod tests {
         let mine = signup(7, 9);
         let su = Intent::of("registry.signup", &mine, &rotated).unwrap();
         assert!(!su.landed(&rotated));
-        let other = reg::signup(&rotated, &signup(8, 9), &AnyProof).unwrap().apply(&rotated);
-        assert!(!su.landed(&other), "another person's sign-up is not this one");
-        let done = reg::signup(&rotated, &mine, &AnyProof).unwrap().apply(&rotated);
+        let other = reg::signup(&rotated, &signup(8, 9), &AnyProof)
+            .unwrap()
+            .apply(&rotated);
+        assert!(
+            !su.landed(&other),
+            "another person's sign-up is not this one"
+        );
+        let done = reg::signup(&rotated, &mine, &AnyProof)
+            .unwrap()
+            .apply(&rotated);
         assert!(su.landed(&done));
         // The same sign-up again: the registry refuses it, and the earlier
         // entry must not count as this one landing.

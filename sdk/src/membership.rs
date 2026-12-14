@@ -45,7 +45,10 @@ pub fn commitment(secret: &Digest) -> [u8; 32] {
 
 /// The nullifier this person would show to the registry with `scope`.
 pub fn nullifier(secret: &Digest, scope: &[u8; 32]) -> [u8; 32] {
-    hus_membership::digest_to_bytes(&hus_membership::nullifier(secret, &hus_membership::scope_elements(scope)))
+    hus_membership::digest_to_bytes(&hus_membership::nullifier(
+        secret,
+        &hus_membership::scope_elements(scope),
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,14 +65,28 @@ pub enum SignupError {
 /// (`hus_registry_core::leaves`), `scope` the registry's scope, `signal`
 /// what the sign-up is bound to (for example a hash of the new account's
 /// key and the app's challenge). `rng` feeds the proof's masking.
-pub fn signup_body(secret: &Digest, leaves: &[[u8; 32]], scope: &[u8; 32], signal: &[u8; 32], rng: &mut impl rand::RngCore) -> Result<Vec<u8>, SignupError> {
+pub fn signup_body(
+    secret: &Digest,
+    leaves: &[[u8; 32]],
+    scope: &[u8; 32],
+    signal: &[u8; 32],
+    rng: &mut impl rand::RngCore,
+) -> Result<Vec<u8>, SignupError> {
     let mine = commitment(secret);
-    let index = leaves.iter().position(|l| *l == mine).ok_or(SignupError::NotEnrolled)?;
-    let digests = leaves.iter().map(hus_membership::digest_from_bytes).collect::<Option<Vec<_>>>().ok_or(SignupError::BadLeaf)?;
+    let index = leaves
+        .iter()
+        .position(|l| *l == mine)
+        .ok_or(SignupError::NotEnrolled)?;
+    let digests = leaves
+        .iter()
+        .map(hus_membership::digest_from_bytes)
+        .collect::<Option<Vec<_>>>()
+        .ok_or(SignupError::BadLeaf)?;
     let siblings = hus_membership::path(&digests, index);
     let mut seed = [0u8; 32];
     rng.fill_bytes(&mut seed);
-    let (public, proof) = hus_membership::prove(secret, index as u32, &siblings, scope, signal, seed);
+    let (public, proof) =
+        hus_membership::prove(secret, index as u32, &siblings, scope, signal, seed);
     let mut body = Vec::with_capacity(128 + proof.len());
     for part in [public.root, public.scope, public.nullifier, public.signal] {
         body.extend_from_slice(&part);
@@ -99,12 +116,30 @@ mod tests {
         };
         assert_eq!(public.nullifier, nullifier(&secrets[4], &scope));
         assert_eq!((public.scope, public.signal), (scope, signal));
-        let digests: Vec<Digest> = leaves.iter().map(|l| hus_membership::digest_from_bytes(l).unwrap()).collect();
-        assert_eq!(public.root, hus_membership::digest_to_bytes(&hus_membership::root_of(&digests)));
+        let digests: Vec<Digest> = leaves
+            .iter()
+            .map(|l| hus_membership::digest_from_bytes(l).unwrap())
+            .collect();
+        assert_eq!(
+            public.root,
+            hus_membership::digest_to_bytes(&hus_membership::root_of(&digests))
+        );
         assert!(verify(&public, &body[128..]));
         // The revoked person, and someone never enrolled, can't.
-        assert_eq!(signup_body(&secrets[2], &leaves, &scope, &signal, &mut rng), Err(SignupError::NotEnrolled));
-        assert_eq!(signup_body(&secret_from_seed(&[9; 32]), &leaves, &scope, &signal, &mut rng), Err(SignupError::NotEnrolled));
+        assert_eq!(
+            signup_body(&secrets[2], &leaves, &scope, &signal, &mut rng),
+            Err(SignupError::NotEnrolled)
+        );
+        assert_eq!(
+            signup_body(
+                &secret_from_seed(&[9; 32]),
+                &leaves,
+                &scope,
+                &signal,
+                &mut rng
+            ),
+            Err(SignupError::NotEnrolled)
+        );
         // Seeds give distinct secrets; the derivation is fixed.
         assert_ne!(secrets[0], secrets[1]);
         assert_eq!(secret_from_seed(&[0; 32]), secrets[0]);

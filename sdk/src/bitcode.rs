@@ -35,9 +35,17 @@ pub struct BitMatch {
 
 impl BitCode {
     pub fn new(rows: usize, row_bits: usize) -> Self {
-        assert!(row_bits > 0 && row_bits % 64 == 0, "row_bits must be a positive multiple of 64");
+        assert!(
+            row_bits > 0 && row_bits % 64 == 0,
+            "row_bits must be a positive multiple of 64"
+        );
         let n = rows * row_bits / 64;
-        BitCode { rows, row_bits, bits: vec![0; n], mask: vec![0; n] }
+        BitCode {
+            rows,
+            row_bits,
+            bits: vec![0; n],
+            mask: vec![0; n],
+        }
     }
 
     pub fn rows(&self) -> usize {
@@ -130,7 +138,12 @@ impl BitCode {
             let hd = diff as f32 / count as f32;
             let hd_norm = 0.5 - (0.5 - hd) * libm::sqrtf(count as f32 / reference);
             if best.map_or(true, |b| hd_norm < b.hd_norm) {
-                best = Some(BitMatch { hd, hd_norm, shift: s, bits: count });
+                best = Some(BitMatch {
+                    hd,
+                    hd_norm,
+                    shift: s,
+                    bits: count,
+                });
             }
         }
         best
@@ -139,7 +152,12 @@ impl BitCode {
     /// For each shift `-max_shift..=max_shift` (as in [`compare`](Self::compare)):
     /// differing bits and jointly valid bits. What fusion and the MPC
     /// work from.
-    pub fn shift_counts(&self, other: &BitCode, max_shift: usize, step: usize) -> Option<Vec<(u32, u32)>> {
+    pub fn shift_counts(
+        &self,
+        other: &BitCode,
+        max_shift: usize,
+        step: usize,
+    ) -> Option<Vec<(u32, u32)>> {
         if self.rows != other.rows || self.row_bits != other.row_bits || step == 0 {
             return None;
         }
@@ -188,7 +206,12 @@ impl BitCode {
         if bits.iter().zip(&mask).any(|(v, m)| v & !m != 0) {
             return None;
         }
-        Some(BitCode { rows, row_bits, bits, mask })
+        Some(BitCode {
+            rows,
+            row_bits,
+            bits,
+            mask,
+        })
     }
 }
 
@@ -200,7 +223,11 @@ pub(crate) fn rotate(src: &[u64], s: usize, out: &mut [u64]) {
     let (q, r) = (s / 64, s % 64);
     for (i, o) in out.iter_mut().enumerate().take(m) {
         let a = src[(i + m - q) % m];
-        *o = if r == 0 { a } else { (a << r) | (src[(i + 2 * m - q - 1) % m] >> (64 - r)) };
+        *o = if r == 0 {
+            a
+        } else {
+            (a << r) | (src[(i + 2 * m - q - 1) % m] >> (64 - r))
+        };
     }
 }
 
@@ -247,7 +274,10 @@ mod tests {
         let m = a.compare(&b, 8, 1, 10, 256.0).unwrap();
         assert_eq!((m.shift, m.hd), (3, 0.0));
         assert!(a.compare(&BitCode::new(3, 128), 8, 1, 10, 256.0).is_none());
-        assert!(a.compare(&BitCode::new(2, 128), 8, 1, 10, 256.0).is_none(), "nothing valid in common");
+        assert!(
+            a.compare(&BitCode::new(2, 128), 8, 1, 10, 256.0).is_none(),
+            "nothing valid in common"
+        );
     }
 
     #[test]

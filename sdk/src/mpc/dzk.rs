@@ -84,7 +84,11 @@ struct Lagrange {
 impl Lagrange {
     fn new() -> Self {
         // (0−1)(0−ω), (1−0)(1−ω), (ω−0)(ω−1); minus is plus.
-        Lagrange { d0: inv(OMEGA), d1: inv(1 ^ OMEGA), dw: inv(mul(OMEGA, 1 ^ OMEGA)) }
+        Lagrange {
+            d0: inv(OMEGA),
+            d1: inv(1 ^ OMEGA),
+            dw: inv(mul(OMEGA, 1 ^ OMEGA)),
+        }
     }
     fn eval(&self, p: &[u64; 3], r: u64) -> u64 {
         let l0 = mul(mul(r ^ 1, r ^ OMEGA), self.d0);
@@ -126,7 +130,14 @@ impl Gates {
         let q = (p + 1) % 3;
         let (x, y, z, r) = (&self.x, &self.y, &self.z, &self.r);
         let v: [u64; 6] = match role {
-            Role::Prover => [bit(x, p, g), bit(x, q, g), bit(y, p, g), bit(y, q, g), bit(r, p, g) ^ bit(r, q, g), bit(z, p, g)],
+            Role::Prover => [
+                bit(x, p, g),
+                bit(x, q, g),
+                bit(y, p, g),
+                bit(y, q, g),
+                bit(r, p, g) ^ bit(r, q, g),
+                bit(z, p, g),
+            ],
             Role::Recv => [bit(x, p, g), 0, bit(y, p, g), 0, bit(r, p, g), bit(z, p, g)],
             Role::Other => [0, bit(x, q, g), 0, bit(y, q, g), bit(r, q, g), 0],
         };
@@ -167,7 +178,11 @@ impl<'a> Prover<'a> {
             return self.gates.orig(self.p, Role::Prover, pos);
         }
         let h = self.n[l];
-        lerp(&self.val(l - 1, pos), &self.val(l - 1, pos + h), self.rs[l - 1])
+        lerp(
+            &self.val(l - 1, pos),
+            &self.val(l - 1, pos + h),
+            self.rs[l - 1],
+        )
     }
 
     fn entry(&self, l: usize, pos: usize) -> V6 {
@@ -227,7 +242,15 @@ impl Verifier {
     /// This verifier's share of the final entry: every gate's part,
     /// weighted along its path through the rounds (one pass, depth-first).
     fn last(&self, gates: &Gates, n: &[usize]) -> V6 {
-        fn walk(v: &Verifier, gates: &Gates, n: &[usize], l: usize, pos: usize, w: u64, acc: &mut V6) {
+        fn walk(
+            v: &Verifier,
+            gates: &Gates,
+            n: &[usize],
+            l: usize,
+            pos: usize,
+            w: u64,
+            acc: &mut V6,
+        ) {
             if l == 0 {
                 let o = gates.orig(v.p, v.role, pos);
                 for i in 0..6 {
@@ -265,7 +288,9 @@ fn from_bytes(b: &[u8], n: usize) -> Result<Vec<u64>, Abort> {
     if b.len() != 8 * n {
         return Err(Abort::Gate);
     }
-    Ok(b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect())
+    Ok(b.chunks_exact(8)
+        .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+        .collect())
 }
 
 /// The verifiers' random point for round `l` of proof `p`, from key
@@ -292,18 +317,37 @@ fn final_point(e: &Engine, nonce: u64, p: usize) -> u64 {
 pub fn verify_gates(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
     let log = e.log.take().unwrap_or_default();
     let (r0, s0) = (e.rounds, e.sent_bits);
-    let cat = |k: usize| Bits::concat(&log.iter().map(|t| [&t.0, &t.1, &t.2, &t.3][k]).collect::<Vec<_>>());
+    let cat = |k: usize| {
+        Bits::concat(
+            &log.iter()
+                .map(|t| [&t.0, &t.1, &t.2, &t.3][k])
+                .collect::<Vec<_>>(),
+        )
+    };
     let m = log.iter().map(|t| t.0.lanes).sum::<usize>();
     let coin = fresh_coin(e, coin)?;
     if m == 0 {
-        return Ok(Cost { gates: 0, rounds: 0, sent_bytes: 0 });
+        return Ok(Cost {
+            gates: 0,
+            rounds: 0,
+            sent_bytes: 0,
+        });
     }
     let mut h = Sha256::new();
     h.update(b"HUS-DZK-WEIGHTS");
     h.update(coin);
     let mut stream = <rand::rngs::StdRng as rand::SeedableRng>::from_seed(h.finalize().into());
-    let beta: Vec<u64> = (0..m).map(|_| rand::RngCore::next_u64(&mut stream)).collect();
-    let gates = Gates { m, x: cat(0), y: cat(1), z: cat(2), r: cat(3), beta };
+    let beta: Vec<u64> = (0..m)
+        .map(|_| rand::RngCore::next_u64(&mut stream))
+        .collect();
+    let gates = Gates {
+        m,
+        x: cat(0),
+        y: cat(1),
+        z: cat(2),
+        r: cat(3),
+        beta,
+    };
     drop(log);
     let n = sizes(m);
     let levels = n.len() - 1;
@@ -327,17 +371,29 @@ pub fn verify_gates(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
             p,
             n: n.clone(),
             rs: Vec::new(),
-            vec: if m <= IN_MEMORY { Some((0..m).map(|g| gates.orig(p, Role::Prover, g)).collect()) } else { None },
+            vec: if m <= IN_MEMORY {
+                Some((0..m).map(|g| gates.orig(p, Role::Prover, g)).collect())
+            } else {
+                None
+            },
             t: 0,
         })
         .collect();
     let mut vs: Vec<Verifier> = match me {
-        None => (0..3).flat_map(|p| [Role::Recv, Role::Other].map(|role| (p, role))).collect(),
+        None => (0..3)
+            .flat_map(|p| [Role::Recv, Role::Other].map(|role| (p, role)))
+            .collect(),
         // Operator me receives z from me + 1 and is "other" for me − 1.
         Some(me) => alloc::vec![((me + 1) % 3, Role::Recv), ((me + 2) % 3, Role::Other)],
     }
     .into_iter()
-    .map(|(p, role)| Verifier { p, role, t: 0, deferred: Vec::new(), rs: Vec::new() })
+    .map(|(p, role)| Verifier {
+        p,
+        role,
+        t: 0,
+        deferred: Vec::new(),
+        rs: Vec::new(),
+    })
     .collect();
     let mut sent = 0u64;
 
@@ -405,7 +461,8 @@ pub fn verify_gates(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
         let y = pr.last();
         let mut w = [0u8; 48];
         getrandom::getrandom(&mut w).expect("operating system randomness");
-        let w: V6 = core::array::from_fn(|i| u64::from_le_bytes(w[8 * i..8 * i + 8].try_into().unwrap()));
+        let w: V6 =
+            core::array::from_fn(|i| u64::from_le_bytes(w[8 * i..8 * i + 8].try_into().unwrap()));
         let q = [c(&w), c(&y), c(&lerp(&w, &y, OMEGA))];
         let d = e.derive(pr.p, &label(nonce, b"dzk-final", pr.p, 0), 9);
         let pi: [u64; 9] = [w[0], w[1], w[2], w[3], w[4], w[5], q[0], q[1], q[2]];
@@ -441,9 +498,25 @@ pub fn verify_gates(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
             let f = lerp(&w, &y, rf);
             let mut checks = v.deferred.clone();
             checks.push(q[1] ^ v.t);
-            let rho = e.derive((v.p + 2) % 3, &label(nonce, b"dzk-rho", v.p, 0), checks.len());
-            let combined = checks.iter().zip(&rho).fold(0u64, |s, (a, b)| s ^ mul(*a, *b));
-            [f[0], f[1], f[2], f[3], f[4], f[5], lag.eval(&q, rf), combined]
+            let rho = e.derive(
+                (v.p + 2) % 3,
+                &label(nonce, b"dzk-rho", v.p, 0),
+                checks.len(),
+            );
+            let combined = checks
+                .iter()
+                .zip(&rho)
+                .fold(0u64, |s, (a, b)| s ^ mul(*a, *b));
+            [
+                f[0],
+                f[1],
+                f[2],
+                f[3],
+                f[4],
+                f[5],
+                lag.eval(&q, rf),
+                combined,
+            ]
         })
         .collect();
     let check = |a: &[u64; 8], b: &[u64; 8]| -> bool {
@@ -459,7 +532,8 @@ pub fn verify_gates(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
             let [from_prev, from_next] = e.swap(to_bytes(&msgs[0]), to_bytes(&msgs[1]));
             sent += 128;
             let (a, b) = (from_bytes(&from_prev, 8)?, from_bytes(&from_next, 8)?);
-            let mine = check(&msgs[0], &core::array::from_fn(|i| a[i])) && check(&msgs[1], &core::array::from_fn(|i| b[i]));
+            let mine = check(&msgs[0], &core::array::from_fn(|i| a[i]))
+                && check(&msgs[1], &core::array::from_fn(|i| b[i]));
             // Everyone hears everyone's verdict.
             let [vp, vn] = e.broadcast(alloc::vec![mine as u8]);
             sent += 2;
@@ -472,7 +546,11 @@ pub fn verify_gates(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
     if !ok {
         return Err(Abort::Gate);
     }
-    Ok(Cost { gates: m as u64, rounds: 2 * levels as u64 + 4, sent_bytes: sent })
+    Ok(Cost {
+        gates: m as u64,
+        rounds: 2 * levels as u64 + 4,
+        sent_bytes: sent,
+    })
 }
 
 /// Open shared bits with every share checked: each operator sends both its
@@ -497,7 +575,11 @@ pub fn open_checked(e: &mut Engine, b: &Bits) -> Result<Vec<bool>, Abort> {
         }
         (a, b2)
     };
-    let value = |a: &[u64], b2: &[u64], c2: &[u64]| -> Vec<bool> { (0..lanes).map(|l| (a[l / 64] ^ b2[l / 64] ^ c2[l / 64]) >> (l % 64) & 1 == 1).collect() };
+    let value = |a: &[u64], b2: &[u64], c2: &[u64]| -> Vec<bool> {
+        (0..lanes)
+            .map(|l| (a[l / 64] ^ b2[l / 64] ^ c2[l / 64]) >> (l % 64) & 1 == 1)
+            .collect()
+    };
     match e.me() {
         None => {
             // Operator i lacks share i + 2: from i + 1 (its second) and i + 2 (its first).
@@ -545,13 +627,30 @@ mod tests {
     use rand::{Rng, SeedableRng};
 
     fn share_int(values: &[u64], width: usize, rng: &mut impl rand::RngCore) -> Int {
-        Int { planes: (0..width).map(|t| Bits::share(&values.iter().map(|v| v >> t & 1 == 1).collect::<Vec<_>>(), rng)).collect() }
+        Int {
+            planes: (0..width)
+                .map(|t| {
+                    Bits::share(
+                        &values.iter().map(|v| v >> t & 1 == 1).collect::<Vec<_>>(),
+                        rng,
+                    )
+                })
+                .collect(),
+        }
     }
 
     /// `a + b > c` on `n` lanes, recorded.
     fn circuit(e: &mut Engine, n: usize) -> (Bits, Vec<bool>) {
         let mut rng = rand::rngs::StdRng::seed_from_u64(40);
-        let v: Vec<[u64; 3]> = (0..n).map(|_| [rng.gen_range(0..1000), rng.gen_range(0..1000), rng.gen_range(0..2000)]).collect();
+        let v: Vec<[u64; 3]> = (0..n)
+            .map(|_| {
+                [
+                    rng.gen_range(0..1000),
+                    rng.gen_range(0..1000),
+                    rng.gen_range(0..2000),
+                ]
+            })
+            .collect();
         let (a, b, cc) = (
             share_int(&v.iter().map(|x| x[0]).collect::<Vec<_>>(), 12, &mut rng),
             share_int(&v.iter().map(|x| x[1]).collect::<Vec<_>>(), 12, &mut rng),
@@ -581,19 +680,31 @@ mod tests {
                 e.tamper = Some(Tamper::FlipAnd { party, call, lane });
                 let _ = circuit(&mut e, 300);
                 e.tamper = None;
-                assert_eq!(verify_gates(&mut e, [2; 32]), Err(Abort::Gate), "call {call} party {party} lane {lane}");
+                assert_eq!(
+                    verify_gates(&mut e, [2; 32]),
+                    Err(Abort::Gate),
+                    "call {call} party {party} lane {lane}"
+                );
             }
         }
         for (party, round) in [(0usize, 0usize), (1, 3), (2, 7)] {
             let mut e = recording();
             let _ = circuit(&mut e, 300);
             e.tamper = Some(Tamper::BadProof { party, round });
-            assert_eq!(verify_gates(&mut e, [3; 32]), Err(Abort::Gate), "bad proof from {party} in round {round}");
+            assert_eq!(
+                verify_gates(&mut e, [3; 32]),
+                Err(Abort::Gate),
+                "bad proof from {party} in round {round}"
+            );
         }
         let mut e = recording();
         let (out, _) = circuit(&mut e, 300);
         verify_gates(&mut e, [4; 32]).unwrap();
-        e.tamper = Some(Tamper::BadOpen { party: 1, open: 1, lane: 5 });
+        e.tamper = Some(Tamper::BadOpen {
+            party: 1,
+            open: 1,
+            lane: 5,
+        });
         assert_eq!(open_checked(&mut e, &out), Err(Abort::Views));
     }
 
@@ -608,7 +719,11 @@ mod tests {
         let _ = e.and(&x, &y);
         assert!(verify_gates(&mut e, [5; 32]).is_ok());
         let mut e = recording();
-        e.tamper = Some(Tamper::FlipAnd { party: 2, call: 1, lane: n - 3 });
+        e.tamper = Some(Tamper::FlipAnd {
+            party: 2,
+            call: 1,
+            lane: n - 3,
+        });
         let _ = e.and(&x, &y);
         e.tamper = None;
         assert_eq!(verify_gates(&mut e, [6; 32]), Err(Abort::Gate));

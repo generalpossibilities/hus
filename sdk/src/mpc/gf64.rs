@@ -35,7 +35,11 @@ fn clmul_soft(a: u64, b: u64) -> (u64, u64) {
 #[target_feature(enable = "pclmulqdq", enable = "sse2")]
 unsafe fn clmul_hw(a: u64, b: u64) -> (u64, u64) {
     use core::arch::x86_64::*;
-    let p = _mm_clmulepi64_si128(_mm_set_epi64x(0, a as i64), _mm_set_epi64x(0, b as i64), 0x00);
+    let p = _mm_clmulepi64_si128(
+        _mm_set_epi64x(0, a as i64),
+        _mm_set_epi64x(0, b as i64),
+        0x00,
+    );
     let lo = _mm_cvtsi128_si64(p) as u64;
     let hi = _mm_cvtsi128_si64(_mm_unpackhi_epi64(p, p)) as u64;
     (lo, hi)
@@ -65,8 +69,15 @@ pub fn mul(a: u64, b: u64) -> u64 {
     // exist on every CPU this binary may run on.
     #[allow(unsafe_code)]
     let (lo, hi) = unsafe {
-        let p = _mm_clmulepi64_si128(_mm_set_epi64x(0, a as i64), _mm_set_epi64x(0, b as i64), 0x00);
-        (_mm_cvtsi128_si64(p) as u64, _mm_cvtsi128_si64(_mm_unpackhi_epi64(p, p)) as u64)
+        let p = _mm_clmulepi64_si128(
+            _mm_set_epi64x(0, a as i64),
+            _mm_set_epi64x(0, b as i64),
+            0x00,
+        );
+        (
+            _mm_cvtsi128_si64(p) as u64,
+            _mm_cvtsi128_si64(_mm_unpackhi_epi64(p, p)) as u64,
+        )
     };
     reduce(lo, hi)
 }
@@ -153,7 +164,9 @@ mod bench {
             acc2 = super::mul_portable(acc2, i | 1) ^ i;
         }
         let sw = t.elapsed().as_secs_f64() * 10.0;
-        let a: Vec<u64> = (0..1_000_000u64).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15)).collect();
+        let a: Vec<u64> = (0..1_000_000u64)
+            .map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            .collect();
         let t = std::time::Instant::now();
         let mut s = 0u64;
         for _ in 0..20 {

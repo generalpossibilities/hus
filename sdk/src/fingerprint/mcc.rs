@@ -95,7 +95,10 @@ pub struct MccMatchParams {
 /// than 2. Real scans must recalibrate this.
 impl Default for MccMatchParams {
     fn default() -> Self {
-        MccMatchParams { tau: 50, min_pairs: 6 }
+        MccMatchParams {
+            tau: 50,
+            min_pairs: 6,
+        }
     }
 }
 
@@ -110,12 +113,19 @@ pub struct MccTemplate {
 impl MccTemplate {
     /// Cylinders with at least one bit set.
     pub fn valid(&self) -> usize {
-        self.cylinders.iter().filter(|c| c.iter().any(|&w| w != 0)).count()
+        self.cylinders
+            .iter()
+            .filter(|c| c.iter().any(|&w| w != 0))
+            .count()
     }
 
     /// Words, cylinder after cylinder, u64 LE.
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.cylinders.iter().flatten().flat_map(|w| w.to_le_bytes()).collect()
+        self.cylinders
+            .iter()
+            .flatten()
+            .flat_map(|w| w.to_le_bytes())
+            .collect()
     }
 
     pub fn from_bytes(b: &[u8], p: &MccParams) -> Option<Self> {
@@ -123,8 +133,14 @@ impl MccTemplate {
         if b.len() != p.max_cylinders * words * 8 {
             return None;
         }
-        let all: Vec<u64> = b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
-        Some(MccTemplate { words, cylinders: all.chunks(words).map(|c| c.to_vec()).collect() })
+        let all: Vec<u64> = b
+            .chunks_exact(8)
+            .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        Some(MccTemplate {
+            words,
+            cylinders: all.chunks(words).map(|c| c.to_vec()).collect(),
+        })
     }
 }
 
@@ -167,13 +183,19 @@ pub fn mcc_template(minutiae: &[Minutia], p: &MccParams) -> MccTemplate {
         let (mut inside, mut valid) = (0usize, 0usize);
         for i in 0..ns {
             for j in 0..ns {
-                let (u, v) = ((i as f32 + 0.5 - ns as f32 / 2.0) * ds, (j as f32 + 0.5 - ns as f32 / 2.0) * ds);
+                let (u, v) = (
+                    (i as f32 + 0.5 - ns as f32 / 2.0) * ds,
+                    (j as f32 + 0.5 - ns as f32 / 2.0) * ds,
+                );
                 if libm::hypotf(u, v) > p.radius {
                     continue;
                 }
                 inside += 1;
                 let (px, py) = (m.x + c * u - s * v, m.y + s * u + c * v);
-                if !minutiae.iter().any(|n| libm::hypotf(n.x - px, n.y - py) <= p.omega) {
+                if !minutiae
+                    .iter()
+                    .any(|n| libm::hypotf(n.x - px, n.y - py) <= p.omega)
+                {
                     continue;
                 }
                 valid += 1;
@@ -195,13 +217,20 @@ pub fn mcc_template(minutiae: &[Minutia], p: &MccParams) -> MccTemplate {
                 }
             }
         }
-        if inside == 0 || (valid as f32) < p.min_valid * inside as f32 || bits.iter().all(|&w| w == 0) {
+        if inside == 0
+            || (valid as f32) < p.min_valid * inside as f32
+            || bits.iter().all(|&w| w == 0)
+        {
             continue;
         }
         made.push((libm::hypotf(m.x - cx, m.y - cy), bits));
     }
     made.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
-    let mut cylinders: Vec<Vec<u64>> = made.into_iter().take(p.max_cylinders).map(|(_, b)| b).collect();
+    let mut cylinders: Vec<Vec<u64>> = made
+        .into_iter()
+        .take(p.max_cylinders)
+        .map(|(_, b)| b)
+        .collect();
     cylinders.resize(p.max_cylinders, alloc::vec![0u64; words]);
     MccTemplate { words, cylinders }
 }
@@ -245,7 +274,10 @@ pub fn mcc_compare(a: &MccTemplate, b: &MccTemplate, p: &MccMatchParams) -> MccM
         }
         rows += hit as u32;
     }
-    MccMatch { rows, cols: col_hit.iter().filter(|&&h| h).count() as u32 }
+    MccMatch {
+        rows,
+        cols: col_hit.iter().filter(|&&h| h).count() as u32,
+    }
 }
 
 #[cfg(test)]
@@ -256,17 +288,37 @@ mod tests {
 
     fn minutiae_of(seed: u64, press: &Press) -> Vec<Minutia> {
         let px = impression(&master(seed), press);
-        fingerprint_template(&FingerImage::new(IMP_W, IMP_H, &px).unwrap()).unwrap().minutiae().to_vec()
+        fingerprint_template(&FingerImage::new(IMP_W, IMP_H, &px).unwrap())
+            .unwrap()
+            .minutiae()
+            .to_vec()
     }
 
     fn hard(seed: u64, k: u64) -> Press {
-        Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 60 + k + seed }
+        Press {
+            rotation: 0.15,
+            dx: 10.0,
+            dy: -8.0,
+            distortion: 2.0,
+            noise: 9.0,
+            dry: 0.2,
+            seed: 60 + k + seed,
+        }
     }
 
     #[test]
     fn cylinders_are_fixed_size_and_round_trip() {
         let p = MccParams::default();
-        let t = mcc_template(&minutiae_of(3000, &Press { seed: 1, ..Press::clean() }), &p);
+        let t = mcc_template(
+            &minutiae_of(
+                3000,
+                &Press {
+                    seed: 1,
+                    ..Press::clean()
+                },
+            ),
+            &p,
+        );
         assert_eq!(t.cylinders.len(), p.max_cylinders);
         assert!(t.valid() >= 12, "{} valid cylinders", t.valid());
         let b = t.to_bytes();
@@ -278,8 +330,21 @@ mod tests {
     fn same_finger_matches_and_different_fingers_do_not() {
         let (p, mp) = (MccParams::default(), MccMatchParams::default());
         let fingers: Vec<u64> = (0..6).map(|i| 3100 + i).collect();
-        let enrolled: Vec<MccTemplate> =
-            fingers.iter().map(|&f| mcc_template(&minutiae_of(f, &Press { seed: f, ..Press::clean() }), &p)).collect();
+        let enrolled: Vec<MccTemplate> = fingers
+            .iter()
+            .map(|&f| {
+                mcc_template(
+                    &minutiae_of(
+                        f,
+                        &Press {
+                            seed: f,
+                            ..Press::clean()
+                        },
+                    ),
+                    &p,
+                )
+            })
+            .collect();
         for (i, &f) in fingers.iter().enumerate() {
             let again = mcc_template(&minutiae_of(f, &hard(f, i as u64)), &p);
             let m = mcc_compare(&again, &enrolled[i], &mp);
@@ -298,15 +363,31 @@ mod tests {
     fn distributions() {
         let p = MccParams::default();
         let n = 16u64;
-        let enrolled: Vec<MccTemplate> =
-            (0..n).map(|i| mcc_template(&minutiae_of(4000 + i, &Press { seed: i, ..Press::clean() }), &p)).collect();
-        let again: Vec<MccTemplate> = (0..n).map(|i| mcc_template(&minutiae_of(4000 + i, &hard(4000 + i, i)), &p)).collect();
+        let enrolled: Vec<MccTemplate> = (0..n)
+            .map(|i| {
+                mcc_template(
+                    &minutiae_of(
+                        4000 + i,
+                        &Press {
+                            seed: i,
+                            ..Press::clean()
+                        },
+                    ),
+                    &p,
+                )
+            })
+            .collect();
+        let again: Vec<MccTemplate> = (0..n)
+            .map(|i| mcc_template(&minutiae_of(4000 + i, &hard(4000 + i, i)), &p))
+            .collect();
         for tau in [50u32, 55, 60, 65, 70] {
             let mp = MccMatchParams { tau, min_pairs: 0 };
-            let mut genuine: Vec<u32> = (0..n as usize).map(|i| {
-                let m = mcc_compare(&again[i], &enrolled[i], &mp);
-                m.rows.min(m.cols)
-            }).collect();
+            let mut genuine: Vec<u32> = (0..n as usize)
+                .map(|i| {
+                    let m = mcc_compare(&again[i], &enrolled[i], &mp);
+                    m.rows.min(m.cols)
+                })
+                .collect();
             let mut impostor = Vec::new();
             for i in 0..n as usize {
                 for j in 0..n as usize {

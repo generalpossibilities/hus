@@ -17,7 +17,8 @@ fn main() {
         binding: Fr::ZERO,
     };
     let start = std::time::Instant::now();
-    let pk = Groth16::<Bn254>::generate_random_parameters_with_reduction(circuit, &mut rng).unwrap();
+    let pk =
+        Groth16::<Bn254>::generate_random_parameters_with_reduction(circuit, &mut rng).unwrap();
     let vk = pk.vk.clone();
     let keygen_time = start.elapsed();
 

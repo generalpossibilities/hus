@@ -13,7 +13,10 @@ use alloc::vec::Vec;
 
 use super::iris::IrisCounts;
 use super::mcc::{or_groups, MccOutcome};
-use super::rss::{add, at_least, at_least_lanes, greater, mul, mul_const_lanes, sub, weighted_sum, Bits, Engine, Int};
+use super::rss::{
+    add, at_least, at_least_lanes, greater, mul, mul_const_lanes, sub, weighted_sum, Bits, Engine,
+    Int,
+};
 use crate::fusion::{iris_edge_constant, FINGER_BINS, IRIS_BINS};
 use crate::iris::MIN_COMPARED_BITS;
 
@@ -100,12 +103,20 @@ pub fn fuse(
     // Iris evidence per (candidate, pair), then both pairings in one add.
     let per = candidates * 4;
     let band: Vec<Bits> = (0..bins).map(|b| any_shift.slice(b * per, per)).collect();
-    let iris_w = weighted_sum(e, &band, &deltas(IRIS_BINS.iter().map(|b| b.1)), SCORE_WIDTH);
+    let iris_w = weighted_sum(
+        e,
+        &band,
+        &deltas(IRIS_BINS.iter().map(|b| b.1)),
+        SCORE_WIDTH,
+    );
     let pick = |pair: usize| (0..candidates).map(|c| c * 4 + pair).collect::<Vec<_>>();
     let left = Int::concat(&[&iris_w.gather(&pick(0)), &iris_w.gather(&pick(1))]);
     let right = Int::concat(&[&iris_w.gather(&pick(3)), &iris_w.gather(&pick(2))]);
     let pairings = add(e, &left, &right, SCORE_WIDTH, false, false);
-    let (iris_straight, iris_crossed) = (pairings.slice(0, candidates), pairings.slice(candidates, candidates));
+    let (iris_straight, iris_crossed) = (
+        pairings.slice(0, candidates),
+        pairings.slice(candidates, candidates),
+    );
 
     // Fingers: rows ≥ k and cols ≥ k for every band, in one comparison.
     let fl = fingers.rows.lanes();
@@ -122,7 +133,12 @@ pub fn fuse(
         ks.extend(core::iter::repeat(k as u64).take(fl));
     }
     let stacked: Vec<Int> = stack.iter().map(|i| i.resized(wc)).collect();
-    let ge = at_least_lanes(e, &Int::concat(&stacked.iter().collect::<Vec<_>>()), &ks, wc);
+    let ge = at_least_lanes(
+        e,
+        &Int::concat(&stacked.iter().collect::<Vec<_>>()),
+        &ks,
+        wc,
+    );
     let all = e.and(&ge.slice(0, fbins * fl), &ge.slice(fbins * fl, fbins * fl)); // lanes (bin, c, i, j)
     let per_bin = candidates * n_new * n_stored;
     let by_col: Vec<usize> = (0..all.lanes)
@@ -138,7 +154,10 @@ pub fn fuse(
         let half = h.lanes / 2;
         (h.slice(0, half), h.slice(half, half))
     } else {
-        (or_groups(e, &all, n_stored), or_groups(e, &all.gather(&by_col), n_new))
+        (
+            or_groups(e, &all, n_stored),
+            or_groups(e, &all.gather(&by_col), n_new),
+        )
     };
     // Rows in the first `candidates` lanes, columns in the next.
     let finger_deltas = deltas(FINGER_BINS.iter().map(|b| b.1));
@@ -146,18 +165,29 @@ pub fn fuse(
     let (mut bits, mut weights) = (Vec::new(), Vec::new());
     for (b, &dw) in finger_deltas.iter().enumerate() {
         for k in 0..n_new {
-            let h = row_hit.gather(&(0..candidates).map(|c| b * candidates * n_new + c * n_new + k).collect::<Vec<_>>());
+            let h = row_hit.gather(
+                &(0..candidates)
+                    .map(|c| b * candidates * n_new + c * n_new + k)
+                    .collect::<Vec<_>>(),
+            );
             bits.push(Bits::concat(&[&h, &zero]));
             weights.push(dw);
         }
         for k in 0..n_stored {
-            let h = col_hit.gather(&(0..candidates).map(|c| b * candidates * n_stored + c * n_stored + k).collect::<Vec<_>>());
+            let h = col_hit.gather(
+                &(0..candidates)
+                    .map(|c| b * candidates * n_stored + c * n_stored + k)
+                    .collect::<Vec<_>>(),
+            );
             bits.push(Bits::concat(&[&zero, &h]));
             weights.push(dw);
         }
     }
     let finger_sums = weighted_sum(e, &bits, &weights, SCORE_WIDTH);
-    let (finger_rows, finger_cols) = (finger_sums.slice(0, candidates), finger_sums.slice(candidates, candidates));
+    let (finger_rows, finger_cols) = (
+        finger_sums.slice(0, candidates),
+        finger_sums.slice(candidates, candidates),
+    );
 
     // Some iris pairing reaches the threshold with both finger counts: four
     // sums and four comparisons in one go.
@@ -167,16 +197,31 @@ pub fn fuse(
     let totals = add(e, &i4, &f4, sw, false, false);
     let ok = at_least(e, &totals, threshold as u64, sw + 1);
     let c = candidates;
-    let pairs_ok = e.and(&Bits::concat(&[&ok.slice(0, c), &ok.slice(2 * c, c)]), &Bits::concat(&[&ok.slice(c, c), &ok.slice(3 * c, c)]));
+    let pairs_ok = e.and(
+        &Bits::concat(&[&ok.slice(0, c), &ok.slice(2 * c, c)]),
+        &Bits::concat(&[&ok.slice(c, c), &ok.slice(3 * c, c)]),
+    );
     let duplicate = e.or(&pairs_ok.slice(0, c), &pairs_ok.slice(c, c));
-    SharedScore { iris_straight, iris_crossed, finger_rows, finger_cols, duplicate }
+    SharedScore {
+        iris_straight,
+        iris_crossed,
+        finger_rows,
+        finger_cols,
+        duplicate,
+    }
 }
 
 /// The decision on irises alone, for stage 2 of the two-stage screen
 /// ([`super::job::screen_epoch`]): [`fuse`] with no finger evidence, so
 /// some pairing of both eyes must reach the threshold by itself. One
 /// shared bit per candidate.
-pub fn fuse_iris_only(e: &mut Engine, candidates: usize, iris: &IrisCounts, iris_reference: f32, threshold: u32) -> Bits {
+pub fn fuse_iris_only(
+    e: &mut Engine,
+    candidates: usize,
+    iris: &IrisCounts,
+    iris_reference: f32,
+    threshold: u32,
+) -> Bits {
     let none = MccOutcome {
         is_match: Bits::zero(candidates),
         rows: Int::constant(candidates, 0, 8),
@@ -193,7 +238,9 @@ mod tests {
     use crate::fingerprint::mcc::{mcc_template, MccMatchParams, MccParams, MccTemplate};
     use crate::fingerprint::synth::{impression, master, Press, IMP_H, IMP_W};
     use crate::fingerprint::{fingerprint_template, FingerImage};
-    use crate::fusion::{score, threshold as fusion_threshold, Evidence, DEFAULT_FALSE_REFUSAL_EXP};
+    use crate::fusion::{
+        score, threshold as fusion_threshold, Evidence, DEFAULT_FALSE_REFUSAL_EXP,
+    };
     use crate::iris::{IrisCode, DEFAULT_MAX_SHIFT};
     use crate::person::tests::{body, capture_iris};
     use crate::person::{Eye, PersonCodes, Slot};
@@ -213,7 +260,10 @@ mod tests {
 
     fn rec(id: u64, visit: u64, eyes_of: u64, n_fingers: u64) -> Rec {
         let b = body(eyes_of);
-        let irises = [capture_iris(&b, Eye::Left, visit), capture_iris(&b, Eye::Right, visit)];
+        let irises = [
+            capture_iris(&b, Eye::Left, visit),
+            capture_iris(&b, Eye::Right, visit),
+        ];
         let codes = PersonCodes {
             irises: [Slot::Code(irises[0].clone()), Slot::Code(irises[1].clone())],
             fingers: core::array::from_fn(|_| Slot::Skipped),
@@ -222,14 +272,29 @@ mod tests {
             .map(|k| {
                 let seed = 9500 + 4 * id + k;
                 let press = if visit == 0 {
-                    Press { seed, ..Press::clean() }
+                    Press {
+                        seed,
+                        ..Press::clean()
+                    }
                 } else {
-                    Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 60 + seed }
+                    Press {
+                        rotation: 0.15,
+                        dx: 10.0,
+                        dy: -8.0,
+                        distortion: 2.0,
+                        noise: 9.0,
+                        dry: 0.2,
+                        seed: 60 + seed,
+                    }
                 };
                 mcc(seed, &press)
             })
             .collect();
-        Rec { codes, irises, fingers }
+        Rec {
+            codes,
+            irises,
+            fingers,
+        }
     }
 
     #[test]
@@ -237,21 +302,43 @@ mod tests {
         let (p, mp) = (MccParams::default(), MccMatchParams::default());
         let t = fusion_threshold(1_000_000, DEFAULT_FALSE_REFUSAL_EXP);
         let nf = 3; // fingers per record, to keep the test quick
-        // New: person 70 returning behind patterned lenses (eyes of 79).
+                    // New: person 70 returning behind patterned lenses (eyes of 79).
         let new = rec(70, 1, 79, nf);
         // Candidates: person 70 enrolled, and a stranger.
         let stored = [rec(70, 0, 70, nf), rec(71, 0, 71, nf)];
         let plain: Vec<_> = stored
             .iter()
-            .map(|s| score(&Evidence::gather(&new.codes, &s.codes, &new.fingers, &s.fingers, &mp)))
+            .map(|s| {
+                score(&Evidence::gather(
+                    &new.codes,
+                    &s.codes,
+                    &new.fingers,
+                    &s.fingers,
+                    &mp,
+                ))
+            })
             .collect();
 
         let mut rng = rand::rngs::StdRng::seed_from_u64(12);
         let s_new_i: Vec<SharedIris> = new.irises.iter().map(|c| share_iris(c, &mut rng)).collect();
-        let s_new_f: Vec<SharedFinger> = new.fingers.iter().map(|f| share_finger(f, &p, &mut rng)).collect();
-        let s_st_i: Vec<Vec<SharedIris>> = stored.iter().map(|s| s.irises.iter().map(|c| share_iris(c, &mut rng)).collect()).collect();
-        let s_st_f: Vec<Vec<SharedFinger>> =
-            stored.iter().map(|s| s.fingers.iter().map(|f| share_finger(f, &p, &mut rng)).collect()).collect();
+        let s_new_f: Vec<SharedFinger> = new
+            .fingers
+            .iter()
+            .map(|f| share_finger(f, &p, &mut rng))
+            .collect();
+        let s_st_i: Vec<Vec<SharedIris>> = stored
+            .iter()
+            .map(|s| s.irises.iter().map(|c| share_iris(c, &mut rng)).collect())
+            .collect();
+        let s_st_f: Vec<Vec<SharedFinger>> = stored
+            .iter()
+            .map(|s| {
+                s.fingers
+                    .iter()
+                    .map(|f| share_finger(f, &p, &mut rng))
+                    .collect()
+            })
+            .collect();
 
         let mut e = Engine::new([5; 32]);
         let mut iris_pairs = Vec::new();
@@ -273,7 +360,16 @@ mod tests {
         let fingers = mcc_match(&mut e, &finger_pairs, &mp);
         let r_mcc = e.rounds - r_iris;
         let reference = new.irises[0].reference_bits();
-        let out = fuse(&mut e, stored.len(), &counts, reference, &fingers, nf as usize, nf as usize, t);
+        let out = fuse(
+            &mut e,
+            stored.len(),
+            &counts,
+            reference,
+            &fingers,
+            nf as usize,
+            nf as usize,
+            t,
+        );
         let (gates, rounds, sent) = (e.and_gates, e.rounds, e.sent_bits);
         std::println!(
             "rounds: iris counts {r_iris}, MCC {r_mcc} (independent: they can overlap), fusion {}",
@@ -281,16 +377,31 @@ mod tests {
         );
 
         let dup = out.duplicate.reveal(&mut e);
-        let parts = [&out.iris_straight, &out.iris_crossed, &out.finger_rows, &out.finger_cols].map(|v| v.reveal(&mut e));
+        let parts = [
+            &out.iris_straight,
+            &out.iris_crossed,
+            &out.finger_rows,
+            &out.finger_cols,
+        ]
+        .map(|v| v.reveal(&mut e));
         for (c, s) in plain.iter().enumerate() {
             assert_eq!(
                 [parts[0][c], parts[1][c], parts[2][c], parts[3][c]].map(|v| v as u32),
-                [s.iris_straight, s.iris_crossed, s.finger_rows, s.finger_cols],
+                [
+                    s.iris_straight,
+                    s.iris_crossed,
+                    s.finger_rows,
+                    s.finger_cols
+                ],
                 "candidate {c}"
             );
             assert_eq!(dup[c], s.is_duplicate(t), "candidate {c}: {s:?}");
         }
-        assert_eq!(dup, [true, false], "caught by fingers behind lenses; stranger not");
+        assert_eq!(
+            dup,
+            [true, false],
+            "caught by fingers behind lenses; stranger not"
+        );
         std::println!(
             "2 candidates × (4 iris pairs × 17 shifts + {} finger pairs): {gates} AND gates, {rounds} rounds, {} KiB",
             nf * nf,

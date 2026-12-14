@@ -20,7 +20,9 @@ fn secret(x: u64) -> Digest {
 }
 
 fn committee() -> Vec<SigningKey> {
-    (0..3u8).map(|i| SigningKey::from_secret(&[0x51 + i; 32])).collect()
+    (0..3u8)
+        .map(|i| SigningKey::from_secret(&[0x51 + i; 32]))
+        .collect()
 }
 
 fn hex(b: &[u8]) -> String {
@@ -28,7 +30,10 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 fn sign(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
@@ -63,14 +68,33 @@ fn main() {
                 let record = [secret as u8; 32];
                 let mut b = identity.to_vec();
                 b.extend_from_slice(&record);
-                b.extend(sign(&keys, who, &enroll_message(&me, index, &identity, &record)));
+                b.extend(sign(
+                    &keys,
+                    who,
+                    &enroll_message(&me, index, &identity, &record),
+                ));
                 hex(&b)
             };
-            let enrolls: Vec<String> = (0..9u32).map(|i| enroll(i, 1000 + i as u64, &[0, 1])).collect();
-            let leaves: Vec<[u8; 32]> = (0..9u64).map(|i| identity_commitment(&self::secret(1000 + i))).collect();
+            let enrolls: Vec<String> = (0..9u32)
+                .map(|i| enroll(i, 1000 + i as u64, &[0, 1]))
+                .collect();
+            let leaves: Vec<[u8; 32]> = (0..9u64)
+                .map(|i| identity_commitment(&self::secret(1000 + i)))
+                .collect();
             let sib = path(&leaves, 5).map(|b| digest_from_bytes(&b).unwrap());
-            let (p, proof) = membership::prove(&self::secret(1005), 5, &sib, &scope, &[0x51; 32], [0x77; 32]);
-            assert_eq!(p.root, root_of(&leaves), "the proof's tree is the registry's");
+            let (p, proof) = membership::prove(
+                &self::secret(1005),
+                5,
+                &sib,
+                &scope,
+                &[0x51; 32],
+                [0x77; 32],
+            );
+            assert_eq!(
+                p.root,
+                root_of(&leaves),
+                "the proof's tree is the registry's"
+            );
             let mut public = [p.root, p.scope, p.nullifier, p.signal].concat();
             assert!(verify_proof(public.as_slice().try_into().unwrap(), &proof));
             let mut signup = public.clone();
@@ -85,7 +109,9 @@ fn main() {
             revoke.extend(sign(&keys, &[1, 2], &revoke_message(&me, 0, 3)));
             // Rotation after the revocation (nonce 1) to a new committee,
             // then enrolments by the new and the old committee.
-            let new: Vec<SigningKey> = (0..3u8).map(|i| SigningKey::from_secret(&[0x61 + i; 32])).collect();
+            let new: Vec<SigningKey> = (0..3u8)
+                .map(|i| SigningKey::from_secret(&[0x61 + i; 32]))
+                .collect();
             let rotate_body = |keys_to: &[[u8; KEY]]| {
                 let mut b = vec![2u8, keys_to.len() as u8];
                 keys_to.iter().for_each(|k| b.extend_from_slice(k));
@@ -99,7 +125,11 @@ fn main() {
                 let record = [secret as u8; 32];
                 let mut b = identity.to_vec();
                 b.extend_from_slice(&record);
-                b.extend(sign(signers, &[0, 1], &enroll_message(&me, index, &identity, &record)));
+                b.extend(sign(
+                    signers,
+                    &[0, 1],
+                    &enroll_message(&me, index, &identity, &record),
+                ));
                 hex(&b)
             };
             let out = serde_json::json!({

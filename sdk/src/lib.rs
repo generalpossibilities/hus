@@ -25,10 +25,10 @@ pub mod lattice;
 pub mod liveness;
 pub mod membership;
 pub mod metrics;
-pub mod mpc;
 #[cfg(all(feature = "ml", feature = "std"))]
 pub mod model_downloader;
 pub mod model_registry;
+pub mod mpc;
 #[cfg(feature = "ml")]
 pub mod onnx;
 pub mod person;
@@ -52,8 +52,8 @@ pub use config::{
     HusConfig, Modality, ModalityConfig, ModalitySelection, DEFAULT_PROJ_DIM, DEFAULT_RAW_DIM,
     DEFAULT_THRESHOLD, UNIQUENESS_MIN_SCORE,
 };
-pub use error::{CaptureError, ExtractionError, SdkError};
 pub use enroll::{EnrollError, Enrollment};
+pub use error::{CaptureError, ExtractionError, SdkError};
 pub use extract::{Embedding, Extractor};
 pub use key::SessionKeys;
 pub use liveness::{require_liveness, LivenessResult, LivenessSession};
@@ -224,7 +224,8 @@ impl HusClient {
             if let Some(embedding) = embeddings.get(&cfg.modality) {
                 let seed = seed_fn(cfg.modality);
                 let v_obf = crate::projection::derive_and_project(&seed, embedding, cfg.proj_dim)?;
-                let (proof_bytes, commitment_hash) = crate::prover::prove_projected(pk, &v_obf, binding)?;
+                let (proof_bytes, commitment_hash) =
+                    crate::prover::prove_projected(pk, &v_obf, binding)?;
                 results.push(ModalityProof {
                     modality: cfg.modality,
                     proof_bytes,
@@ -275,7 +276,8 @@ impl HusClient {
                 let seed = seed_fn(cfg.modality);
                 let v_obf =
                     crate::projection::derive_and_project(&seed, &embedding.vector, cfg.proj_dim)?;
-                let (proof_bytes, commitment_hash) = crate::prover::prove_projected(pk, &v_obf, binding)?;
+                let (proof_bytes, commitment_hash) =
+                    crate::prover::prove_projected(pk, &v_obf, binding)?;
                 results.push(ModalityProof {
                     modality: cfg.modality,
                     proof_bytes,
@@ -317,7 +319,11 @@ mod tests {
     const TEST_LIVENESS_SEED: [u8; 32] = [0xAB; 32];
 
     fn client() -> HusClient {
-        HusClient::new("test".into(), ModalitySelection::iris_and_fingerprint(), TEST_LIVENESS_SEED)
+        HusClient::new(
+            "test".into(),
+            ModalitySelection::iris_and_fingerprint(),
+            TEST_LIVENESS_SEED,
+        )
     }
 
     #[test]

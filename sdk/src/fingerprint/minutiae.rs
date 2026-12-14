@@ -39,7 +39,16 @@ const MIN_COHERENCE: f32 = 0.3;
 pub const MAX_MINUTIAE: usize = 100;
 
 /// Neighbours P2…P9: clockwise from north.
-const NB: [(isize, isize); 8] = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)];
+const NB: [(isize, isize); 8] = [
+    (0, -1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+];
 
 pub(crate) fn extract(p: &Prepared) -> Vec<Minutia> {
     let (w, h) = (p.w, p.h);
@@ -62,13 +71,19 @@ pub(crate) fn extract(p: &Prepared) -> Vec<Minutia> {
             if !sk[i] {
                 continue;
             }
-            let n: [bool; 8] = NB.map(|(dx, dy)| sk[(y as isize + dy) as usize * w + (x as isize + dx) as usize]);
+            let n: [bool; 8] =
+                NB.map(|(dx, dy)| sk[(y as isize + dy) as usize * w + (x as isize + dx) as usize]);
             // Crossing number: 0→1 transitions around the pixel.
             let runs: Vec<usize> = (0..8).filter(|&k| n[k] && !n[(k + 7) % 8]).collect();
             if !inner[i] || p.coherence[i] < MIN_COHERENCE {
                 continue;
             }
-            let first = |k: usize| ((x as isize + NB[k].0) as usize, (y as isize + NB[k].1) as usize);
+            let first = |k: usize| {
+                (
+                    (x as isize + NB[k].0) as usize,
+                    (y as isize + NB[k].1) as usize,
+                )
+            };
             let m = match runs.len() {
                 1 => {
                     let (end, steps, stopped) = trace(&sk, w, h, (x, y), first(runs[0]), TRACE);
@@ -76,7 +91,12 @@ pub(crate) fn extract(p: &Prepared) -> Vec<Minutia> {
                         continue; // short ridge fragment or spur
                     }
                     let a = libm::atan2f(y as f32 - end.1 as f32, x as f32 - end.0 as f32);
-                    Minutia { x: x as f32, y: y as f32, angle: a, kind: MinutiaKind::Ending }
+                    Minutia {
+                        x: x as f32,
+                        y: y as f32,
+                        angle: a,
+                        kind: MinutiaKind::Ending,
+                    }
                 }
                 3 => {
                     let mut angles = [0f32; 3];
@@ -97,7 +117,12 @@ pub(crate) fn extract(p: &Prepared) -> Vec<Minutia> {
                         .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal))
                         .map(|(_, s)| s)
                         .unwrap_or(0);
-                    Minutia { x: x as f32, y: y as f32, angle: angles[stem] + PI, kind: MinutiaKind::Bifurcation }
+                    Minutia {
+                        x: x as f32,
+                        y: y as f32,
+                        angle: angles[stem] + PI,
+                        kind: MinutiaKind::Bifurcation,
+                    }
                 }
                 _ => continue,
             };
@@ -118,7 +143,12 @@ pub(crate) fn extract(p: &Prepared) -> Vec<Minutia> {
             }
         }
     }
-    let mut out: Vec<(Minutia, f32)> = found.into_iter().zip(keep).filter(|(_, k)| *k).map(|(m, _)| m).collect();
+    let mut out: Vec<(Minutia, f32)> = found
+        .into_iter()
+        .zip(keep)
+        .filter(|(_, k)| *k)
+        .map(|(m, _)| m)
+        .collect();
     if out.len() > MAX_MINUTIAE {
         out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(core::cmp::Ordering::Equal));
         out.truncate(MAX_MINUTIAE);
@@ -173,7 +203,11 @@ fn trace(
             // A staircase corner offers a pixel that also touches `prev`.
             cands.retain(|&q| !adjacent(q, prev));
         }
-        if cands.len() > 1 && cands.iter().all(|&a| cands.iter().all(|&b| a == b || adjacent(a, b))) {
+        if cands.len() > 1
+            && cands
+                .iter()
+                .all(|&a| cands.iter().all(|&b| a == b || adjacent(a, b)))
+        {
             // Touching candidates are one ridge with a kink the thinning
             // left, not a branch: follow the straight (4-connected) step.
             let straight = cands.iter().copied().find(|q| q.0 == cur.0 || q.1 == cur.1);
@@ -203,8 +237,9 @@ pub(crate) fn thin(img: &mut [bool], w: usize, h: usize) {
                     if !img[i] {
                         continue;
                     }
-                    let p: [bool; 8] =
-                        NB.map(|(dx, dy)| img[(y as isize + dy) as usize * w + (x as isize + dx) as usize]);
+                    let p: [bool; 8] = NB.map(|(dx, dy)| {
+                        img[(y as isize + dy) as usize * w + (x as isize + dx) as usize]
+                    });
                     let b = p.iter().filter(|v| **v).count();
                     if !(2..=6).contains(&b) {
                         continue;
@@ -238,6 +273,11 @@ pub(crate) fn thin(img: &mut [bool], w: usize, h: usize) {
 
 /// Pixels of `mask` with no background within `r` (a (2r+1)² square).
 fn erode(mask: &[bool], w: usize, h: usize, r: usize) -> Vec<bool> {
-    let bg = Field { w, h, v: mask.iter().map(|&m| if m { 0.0 } else { 1.0 }).collect() }.box_mean(r);
+    let bg = Field {
+        w,
+        h,
+        v: mask.iter().map(|&m| if m { 0.0 } else { 1.0 }).collect(),
+    }
+    .box_mean(r);
     (0..w * h).map(|i| mask[i] && bg.v[i] == 0.0).collect()
 }

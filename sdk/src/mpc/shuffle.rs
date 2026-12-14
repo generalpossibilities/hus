@@ -89,19 +89,37 @@ fn to_bytes(v: &[u64]) -> Vec<u8> {
 
 fn from_bytes(b: &[u8], n: usize) -> Vec<u64> {
     assert_eq!(b.len(), 8 * n, "shuffle message of the wrong length");
-    b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect()
+    b.chunks_exact(8)
+        .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
+        .collect()
 }
 
 /// One step: the pair `(j, j + 1)` permutes and reshares both the values
 /// and their MACs.
-fn step(e: &mut Engine, j: usize, xs: [&Arith; 2], n: usize, lanes: usize, label: &[u8], block: u64) -> [Arith; 2] {
+fn step(
+    e: &mut Engine,
+    j: usize,
+    xs: [&Arith; 2],
+    n: usize,
+    lanes: usize,
+    label: &[u8],
+    block: u64,
+) -> [Arith; 2] {
     let (p0, p1, out) = (j, (j + 1) % 3, (j + 2) % 3);
     let total = n * lanes;
     // Only the pair holds key j + 1; the operator sitting out never needs it.
     let in_pair = e.me().is_none_or(|me| me == p0 || me == p1);
-    let perm = if in_pair { permutation(e, n, label, j) } else { Vec::new() };
+    let perm = if in_pair {
+        permutation(e, n, label, j)
+    } else {
+        Vec::new()
+    };
     let cheat = match e.tamper {
-        Some(Tamper::Shuffle { party, step, swap }) if step == j && (party == p0 || party == p1) && n >= 2 => Some((party, swap)),
+        Some(Tamper::Shuffle { party, step, swap })
+            if step == j && (party == p0 || party == p1) && n >= 2 =>
+        {
+            Some((party, swap))
+        }
         _ => None,
     };
     // The permutation a pair member actually applies.
@@ -112,9 +130,20 @@ fn step(e: &mut Engine, j: usize, xs: [&Arith; 2], n: usize, lanes: usize, label
         }
         p
     };
-    let y_of = |e: &Engine, k: usize, which: usize| words(e, k, &tag(label, if which == 0 { b"yv" } else { b"ym" }, j, block), total);
-    let sub = |a: &[u64], b: &[u64]| -> Vec<u64> { a.iter().zip(b).map(|(x, y)| x.wrapping_sub(*y)).collect() };
-    let add = |a: &[u64], b: &[u64]| -> Vec<u64> { a.iter().zip(b).map(|(x, y)| x.wrapping_add(*y)).collect() };
+    let y_of = |e: &Engine, k: usize, which: usize| {
+        words(
+            e,
+            k,
+            &tag(label, if which == 0 { b"yv" } else { b"ym" }, j, block),
+            total,
+        )
+    };
+    let sub = |a: &[u64], b: &[u64]| -> Vec<u64> {
+        a.iter().zip(b).map(|(x, y)| x.wrapping_sub(*y)).collect()
+    };
+    let add = |a: &[u64], b: &[u64]| -> Vec<u64> {
+        a.iter().zip(b).map(|(x, y)| x.wrapping_add(*y)).collect()
+    };
     let alter = |party: usize, c: &mut Vec<u64>, which: usize| {
         if cheat == Some((party, false)) && which == 0 {
             c[0] = c[0].wrapping_add(1);
@@ -128,7 +157,10 @@ fn step(e: &mut Engine, j: usize, xs: [&Arith; 2], n: usize, lanes: usize, label
         c
     };
     let send1 = |e: &Engine, which: usize, x: &Arith| -> Vec<u64> {
-        let mut c = sub(&permute(&x.parts[out], &perm_of(p1), lanes), &y_of(e, out, which));
+        let mut c = sub(
+            &permute(&x.parts[out], &perm_of(p1), lanes),
+            &y_of(e, out, which),
+        );
         alter(p1, &mut c, which);
         c
     };
@@ -146,12 +178,22 @@ fn step(e: &mut Engine, j: usize, xs: [&Arith; 2], n: usize, lanes: usize, label
             }
         }
         Some(me) if me == p0 || me == p1 => {
-            let mine: Vec<Vec<u64>> =
-                xs.iter().enumerate().map(|(which, x)| if me == p0 { send0(e, which, x) } else { send1(e, which, x) }).collect();
+            let mine: Vec<Vec<u64>> = xs
+                .iter()
+                .enumerate()
+                .map(|(which, x)| {
+                    if me == p0 {
+                        send0(e, which, x)
+                    } else {
+                        send1(e, which, x)
+                    }
+                })
+                .collect();
             let peer = if me == p0 { p1 } else { p0 };
             let got = from_bytes(&e.talk(peer, to_bytes(&mine.concat())), 2 * total);
             for which in 0..2 {
-                result[which].parts[p1] = add(&mine[which], &got[which * total..(which + 1) * total]);
+                result[which].parts[p1] =
+                    add(&mine[which], &got[which * total..(which + 1) * total]);
                 let k = if me == p0 { p0 } else { out };
                 result[which].parts[k] = y_of(e, k, which);
             }
@@ -172,13 +214,22 @@ fn step(e: &mut Engine, j: usize, xs: [&Arith; 2], n: usize, lanes: usize, label
 /// values and their MACs go into `macs`; check them with
 /// [`super::malicious::verify_macs`] after the last block, before using
 /// the output.
-pub fn shuffle_block(e: &mut Engine, macs: &mut Macs, records: &[Arith], label: &[u8], block: u64) -> Vec<Arith> {
+pub fn shuffle_block(
+    e: &mut Engine,
+    macs: &mut Macs,
+    records: &[Arith],
+    label: &[u8],
+    block: u64,
+) -> Vec<Arith> {
     let n = records.len();
     if n == 0 {
         return Vec::new();
     }
     let lanes = records[0].lanes;
-    assert!(records.iter().all(|r| r.lanes == lanes), "records of different lengths");
+    assert!(
+        records.iter().all(|r| r.lanes == lanes),
+        "records of different lengths"
+    );
     let auth = authenticate(e, macs, &Arith::concat(&records.iter().collect::<Vec<_>>()));
     let (mut v, mut m) = (auth.v, auth.m);
     for j in 0..3 {
@@ -198,7 +249,9 @@ mod tests {
 
     fn records(n: usize, lanes: usize) -> (Vec<Vec<u64>>, Vec<Arith>) {
         let mut rng = rand::rngs::StdRng::seed_from_u64(5);
-        let plain: Vec<Vec<u64>> = (0..n).map(|_| (0..lanes).map(|_| rng.gen_range(0..1 << 16)).collect()).collect();
+        let plain: Vec<Vec<u64>> = (0..n)
+            .map(|_| (0..lanes).map(|_| rng.gen_range(0..1 << 16)).collect())
+            .collect();
         let shared = plain.iter().map(|v| Arith::share(v, &mut rng)).collect();
         (plain, shared)
     }
@@ -219,8 +272,16 @@ mod tests {
         let a = shuffle_block(&mut e, &mut macs, &left, b"epoch 1", 0);
         let b = shuffle_block(&mut e, &mut macs, &right, b"epoch 1", 1);
         assert_eq!(verify_macs(&mut e, &mut macs, [8; 32]), Ok(()));
-        let out: Vec<Vec<u64>> = a.iter().zip(&b).map(|(x, y)| [x.reveal(&mut e), y.reveal(&mut e)].concat()).collect();
-        assert_eq!(sorted(out.clone()), sorted(plain.clone()), "the same records, block halves kept together");
+        let out: Vec<Vec<u64>> = a
+            .iter()
+            .zip(&b)
+            .map(|(x, y)| [x.reveal(&mut e), y.reveal(&mut e)].concat())
+            .collect();
+        assert_eq!(
+            sorted(out.clone()),
+            sorted(plain.clone()),
+            "the same records, block halves kept together"
+        );
         assert_ne!(out, plain, "in another order");
         // Another epoch, another order.
         let mut macs = Macs::new(&mut e);
@@ -237,7 +298,11 @@ mod tests {
                     e.tamper = Some(Tamper::Shuffle { party, step, swap });
                     let _ = shuffle_block(&mut e, &mut macs, &shared, b"epoch 1", 0);
                     e.tamper = None;
-                    assert_eq!(verify_macs(&mut e, &mut macs, [9; 32]), Err(Abort::Mac), "step {step} party {party} swap {swap}");
+                    assert_eq!(
+                        verify_macs(&mut e, &mut macs, [9; 32]),
+                        Err(Abort::Mac),
+                        "step {step} party {party} swap {swap}"
+                    );
                 }
             }
         }

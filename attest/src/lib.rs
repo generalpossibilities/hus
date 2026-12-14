@@ -214,18 +214,24 @@ impl Policy {
             }
             for d in &a.signing_cert_sha256 {
                 if hex::decode(d.trim_start_matches("0x")).map(|b| b.len()) != Ok(32) {
-                    return Err(AttestError::Policy(format!("signing digest {d} is not 32 bytes hex")));
+                    return Err(AttestError::Policy(format!(
+                        "signing digest {d} is not 32 bytes hex"
+                    )));
                 }
             }
         }
         if let Some(a) = &p.apple {
             let ok = |id: &String| {
                 id.split_once('.').is_some_and(|(team, bundle)| {
-                    team.len() == 10 && team.bytes().all(|b| b.is_ascii_alphanumeric()) && !bundle.is_empty()
+                    team.len() == 10
+                        && team.bytes().all(|b| b.is_ascii_alphanumeric())
+                        && !bundle.is_empty()
                 })
             };
             if a.app_ids.is_empty() || !a.app_ids.iter().all(ok) {
-                return Err(AttestError::Policy("apple needs App IDs of the form TEAMID.bundle.id".into()));
+                return Err(AttestError::Policy(
+                    "apple needs App IDs of the form TEAMID.bundle.id".into(),
+                ));
             }
         }
         if p.android.is_none() && p.apple.is_none() {
@@ -271,10 +277,15 @@ impl TrustAnchors {
             .map(|pem| {
                 let (_, p) = parse_x509_pem(pem.as_bytes()).expect("embedded root PEM");
                 let c = p.parse_x509().expect("embedded root certificate");
-                Anchor { spki: c.public_key().raw.to_vec() }
+                Anchor {
+                    spki: c.public_key().raw.to_vec(),
+                }
             })
             .collect();
-        TrustAnchors { roots, apple: APPLE_ROOTS.iter().map(|p| pem_der(p)).collect() }
+        TrustAnchors {
+            roots,
+            apple: APPLE_ROOTS.iter().map(|p| pem_der(p)).collect(),
+        }
     }
 
     /// Other roots, for tests only.
@@ -284,10 +295,15 @@ impl TrustAnchors {
             .iter()
             .map(|d| {
                 let (_, c) = x509_parser::parse_x509_certificate(d).expect("test root");
-                Anchor { spki: c.public_key().raw.to_vec() }
+                Anchor {
+                    spki: c.public_key().raw.to_vec(),
+                }
             })
             .collect();
-        TrustAnchors { roots, apple: Vec::new() }
+        TrustAnchors {
+            roots,
+            apple: Vec::new(),
+        }
     }
 
     /// Other Apple roots, for tests only.
@@ -301,7 +317,8 @@ impl TrustAnchors {
     fn apple_signed(&self, cert: &x509_parser::certificate::X509Certificate) -> bool {
         self.apple.iter().any(|d| {
             x509_parser::parse_x509_certificate(d).is_ok_and(|(_, r)| {
-                r.subject().as_raw() == cert.issuer().as_raw() && cert.verify_signature(Some(r.public_key())).is_ok()
+                r.subject().as_raw() == cert.issuer().as_raw()
+                    && cert.verify_signature(Some(r.public_key())).is_ok()
             })
         })
     }
@@ -331,8 +348,15 @@ impl RevocationList {
     pub fn from_json(body: &[u8], fetched_at: i64) -> Result<Self, AttestError> {
         let f: StatusFile =
             serde_json::from_slice(body).map_err(|_| AttestError::Malformed("status list"))?;
-        let serials = f.entries.into_keys().map(|k| k.to_ascii_lowercase()).collect();
-        Ok(RevocationList { serials, fetched_at })
+        let serials = f
+            .entries
+            .into_keys()
+            .map(|k| k.to_ascii_lowercase())
+            .collect();
+        Ok(RevocationList {
+            serials,
+            fetched_at,
+        })
     }
 
     pub fn fetched_at(&self) -> i64 {
@@ -383,12 +407,23 @@ pub fn verify(
                 .as_ref()
                 .ok_or_else(|| AttestError::Policy("android is not allowed".into()))?;
             let v = android::verify(chain, expected_challenge, p, anchors, revocations, now_unix)?;
-            Ok(Verdict { attestation_hash: attestation.hash(), android: Some(v), apple: None })
+            Ok(Verdict {
+                attestation_hash: attestation.hash(),
+                android: Some(v),
+                apple: None,
+            })
         }
         Attestation::AppleAppAttest { object } => {
-            let p = policy.apple.as_ref().ok_or_else(|| AttestError::Policy("apple is not allowed".into()))?;
+            let p = policy
+                .apple
+                .as_ref()
+                .ok_or_else(|| AttestError::Policy("apple is not allowed".into()))?;
             let v = apple::verify(object, expected_challenge, p, anchors, now_unix)?;
-            Ok(Verdict { attestation_hash: attestation.hash(), android: None, apple: Some(v) })
+            Ok(Verdict {
+                attestation_hash: attestation.hash(),
+                android: None,
+                apple: Some(v),
+            })
         }
     }
 }

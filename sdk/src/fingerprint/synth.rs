@@ -29,13 +29,22 @@ pub fn master(seed: u64) -> Master {
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     let (cores, deltas): (Vec<(f32, f32)>, Vec<(f32, f32)>) = match seed % 3 {
         0 => {
-            let c = (cx + rng.range(-25.0, 25.0), cy - 30.0 + rng.range(-20.0, 20.0));
+            let c = (
+                cx + rng.range(-25.0, 25.0),
+                cy - 30.0 + rng.range(-20.0, 20.0),
+            );
             let side = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
-            let d = (c.0 + side * rng.range(70.0, 110.0), c.1 + rng.range(100.0, 140.0));
+            let d = (
+                c.0 + side * rng.range(70.0, 110.0),
+                c.1 + rng.range(100.0, 140.0),
+            );
             (alloc::vec![c], alloc::vec![d])
         }
         1 => {
-            let c = (cx + rng.range(-20.0, 20.0), cy - 20.0 + rng.range(-15.0, 15.0));
+            let c = (
+                cx + rng.range(-20.0, 20.0),
+                cy - 20.0 + rng.range(-15.0, 15.0),
+            );
             let (a, r) = (rng.range(0.0, PI), rng.range(12.0, 22.0));
             let (ox, oy) = (r * libm::cosf(a), r * libm::sinf(a));
             (
@@ -62,7 +71,10 @@ pub fn master(seed: u64) -> Master {
                 base + libm::atanf(-bump * 2.0 * t * libm::expf(-t * t) * fall)
             } else {
                 let sum_c: f32 = cores.iter().map(|c| libm::atan2f(fy - c.1, fx - c.0)).sum();
-                let sum_d: f32 = deltas.iter().map(|d| libm::atan2f(fy - d.1, fx - d.0)).sum();
+                let sum_d: f32 = deltas
+                    .iter()
+                    .map(|d| libm::atan2f(fy - d.1, fx - d.0))
+                    .sum();
                 base + 0.5 * (sum_c - sum_d)
             };
             let mut th = th % PI;
@@ -73,7 +85,11 @@ pub fn master(seed: u64) -> Master {
         }
     }
     let period = rng.range(8.5, 10.0);
-    let mut f = Field { w, h, v: (0..w * h).map(|_| rng.range(-1.0, 1.0)).collect() };
+    let mut f = Field {
+        w,
+        h,
+        v: (0..w * h).map(|_| rng.range(-1.0, 1.0)).collect(),
+    };
     let bank = GaborBank::new(period, 0.27 * period, 24);
     for _ in 0..6 {
         f = bank.apply(&f, &orient, None);
@@ -102,7 +118,15 @@ pub struct Press {
 
 impl Press {
     pub fn clean() -> Self {
-        Press { rotation: 0.0, dx: 0.0, dy: 0.0, distortion: 0.0, noise: 6.0, dry: 0.0, seed: 1 }
+        Press {
+            rotation: 0.0,
+            dx: 0.0,
+            dy: 0.0,
+            distortion: 0.0,
+            noise: 6.0,
+            dry: 0.0,
+            seed: 1,
+        }
     }
 }
 
@@ -128,7 +152,8 @@ pub fn impression(m: &Master, p: &Press) -> Vec<u8> {
             let e = (u / (0.43 * IMP_W as f32)) * (u / (0.43 * IMP_W as f32))
                 + ((v + 6.0) / (0.47 * IMP_H as f32)) * ((v + 6.0) / (0.47 * IMP_H as f32));
             let contact = ((1.0 - e) * 8.0).clamp(0.0, 1.0);
-            let dryness = p.dry * (0.5 + 0.5 * libm::sinf(fx * 0.09 + ph[4]) * libm::sinf(fy * 0.07 + ph[5]));
+            let dryness =
+                p.dry * (0.5 + 0.5 * libm::sinf(fx * 0.09 + ph[4]) * libm::sinf(fy * 0.07 + ph[5]));
             let ink = ((r + 1.0) / 2.0) * (1.0 - dryness);
             let val = 215.0 - 150.0 * ink * contact + p.noise * rng.gauss();
             out.push(libm::roundf(val.clamp(0.0, 255.0)) as u8);

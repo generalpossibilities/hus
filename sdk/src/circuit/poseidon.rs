@@ -48,7 +48,9 @@ impl PoseidonConfig {
     /// The arkworks sponge parameters these constants form; used by tests to
     /// check this implementation against arkworks' own.
     #[cfg(test)]
-    pub(crate) fn arkworks_config(&self) -> ark_crypto_primitives::sponge::poseidon::PoseidonConfig<Fr> {
+    pub(crate) fn arkworks_config(
+        &self,
+    ) -> ark_crypto_primitives::sponge::poseidon::PoseidonConfig<Fr> {
         ark_crypto_primitives::sponge::poseidon::PoseidonConfig::new(
             FULL_ROUNDS,
             PARTIAL_ROUNDS,
@@ -109,11 +111,17 @@ impl PoseidonConfig {
         let mut state_vars = [Variable::Zero; T];
         let mut state_vals = [Fr::ZERO; T];
 
-        let absorb = |state_vars: &mut [Variable; T], state_vals: &mut [Fr; T], i: usize, var: Variable, val: Fr| -> Result<(), SynthesisError> {
+        let absorb = |state_vars: &mut [Variable; T],
+                      state_vals: &mut [Fr; T],
+                      i: usize,
+                      var: Variable,
+                      val: Fr|
+         -> Result<(), SynthesisError> {
             if state_vars[i].is_zero() {
                 state_vars[i] = var;
             } else {
-                state_vars[i] = sum_var_var_with_val(cs.clone(), state_vars[i], var, state_vals[i], val)?;
+                state_vars[i] =
+                    sum_var_var_with_val(cs.clone(), state_vars[i], var, state_vals[i], val)?;
             }
             state_vals[i] += val;
             Ok(())
@@ -161,8 +169,9 @@ impl PoseidonConfig {
             // MDS mix.
             for i in 0..T {
                 let val: Fr = (0..T).map(|j| after_sbox_vals[j] * self.mds[i][j]).sum();
-                let terms: Vec<(Variable, Fr)> =
-                    (0..T).map(|j| (after_sbox_vars[j], self.mds[i][j])).collect();
+                let terms: Vec<(Variable, Fr)> = (0..T)
+                    .map(|j| (after_sbox_vars[j], self.mds[i][j]))
+                    .collect();
                 s_vars[i] = linear_comb_with_val(cs.clone(), &terms, val)?;
                 s_vals[i] = val;
             }
@@ -293,7 +302,10 @@ mod tests {
     #[test]
     fn native_hash_different_inputs() {
         let config = PoseidonConfig::new();
-        assert_ne!(config.hash_native(&[Fr::from(1u64)]), config.hash_native(&[Fr::from(2u64)]));
+        assert_ne!(
+            config.hash_native(&[Fr::from(1u64)]),
+            config.hash_native(&[Fr::from(2u64)])
+        );
     }
 
     /// The standard construction, checked against an independent
@@ -303,7 +315,11 @@ mod tests {
         let config = PoseidonConfig::new();
         for n in [1usize, 2, 3, 4, 129, 130] {
             let inputs: Vec<Fr> = (0..n as u64).map(|i| Fr::from(i * 7 + 3)).collect();
-            assert_eq!(config.hash_native(&inputs), arkworks_hash(&config, &inputs), "n = {n}");
+            assert_eq!(
+                config.hash_native(&inputs),
+                arkworks_hash(&config, &inputs),
+                "n = {n}"
+            );
         }
     }
 
@@ -314,8 +330,10 @@ mod tests {
         let config = PoseidonConfig::new();
         let cs = ConstraintSystem::<Fr>::new_ref();
         let vals = [Fr::from(1u64), Fr::from(2u64), Fr::from(3u64)];
-        let vars: Vec<Variable> =
-            vals.iter().map(|v| cs.new_witness_variable(|| Ok(*v)).unwrap()).collect();
+        let vars: Vec<Variable> = vals
+            .iter()
+            .map(|v| cs.new_witness_variable(|| Ok(*v)).unwrap())
+            .collect();
         config.hash_r1cs(cs.clone(), &vars, &vals).unwrap();
         cs.finalize();
         assert!(cs.to_matrices().is_some());
@@ -328,8 +346,10 @@ mod tests {
         for n in [1usize, 2, 5] {
             let cs = ConstraintSystem::<Fr>::new_ref();
             let vals: Vec<Fr> = (0..n as u64).map(|i| Fr::from(i + 11)).collect();
-            let vars: Vec<Variable> =
-                vals.iter().map(|v| cs.new_witness_variable(|| Ok(*v)).unwrap()).collect();
+            let vars: Vec<Variable> = vals
+                .iter()
+                .map(|v| cs.new_witness_variable(|| Ok(*v)).unwrap())
+                .collect();
             let out = config.hash_r1cs(cs.clone(), &vars, &vals).unwrap();
             assert!(cs.is_satisfied().unwrap(), "n = {n}");
             let got = cs.borrow().unwrap().assigned_value(out).unwrap();

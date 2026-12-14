@@ -83,7 +83,12 @@ pub enum Finger {
 
 impl Finger {
     /// The fingers of a standard record, in template order.
-    pub const STANDARD: [Finger; 4] = [Finger::LeftThumb, Finger::RightThumb, Finger::LeftIndex, Finger::RightIndex];
+    pub const STANDARD: [Finger; 4] = [
+        Finger::LeftThumb,
+        Finger::RightThumb,
+        Finger::LeftIndex,
+        Finger::RightIndex,
+    ];
     /// All ten, standard ones first; `fingers[i]` of a record is `ALL[i]`.
     pub const ALL: [Finger; 10] = [
         Finger::LeftThumb,
@@ -159,12 +164,18 @@ impl PersonCodes {
 
     /// Captured irises, with their eye.
     pub fn present_irises(&self) -> impl Iterator<Item = (Eye, &IrisCode)> {
-        Eye::ALL.into_iter().zip(&self.irises).filter_map(|(e, s)| s.code().map(|c| (e, c)))
+        Eye::ALL
+            .into_iter()
+            .zip(&self.irises)
+            .filter_map(|(e, s)| s.code().map(|c| (e, c)))
     }
 
     /// Captured fingers, with their label.
     pub fn present_fingers(&self) -> impl Iterator<Item = (Finger, &FingerCode)> {
-        Finger::ALL.into_iter().zip(&self.fingers).filter_map(|(f, s)| s.code().map(|c| (f, c)))
+        Finger::ALL
+            .into_iter()
+            .zip(&self.fingers)
+            .filter_map(|(f, s)| s.code().map(|c| (f, c)))
     }
 
     /// Which kind of record this is, or why it is neither.
@@ -224,7 +235,9 @@ pub fn check_record(p: &PersonCodes, assurance: Assurance) -> Result<Profile, Re
     }
     let irises: Vec<_> = p.present_irises().collect();
     if let [(_, a), (_, b)] = irises[..] {
-        let m = a.compare(b, DEFAULT_MAX_SHIFT).ok_or(RecordError::Incomparable)?;
+        let m = a
+            .compare(b, DEFAULT_MAX_SHIFT)
+            .ok_or(RecordError::Incomparable)?;
         if is_same_iris(&m) {
             return Err(RecordError::SameEyeTwice);
         }
@@ -232,7 +245,10 @@ pub fn check_record(p: &PersonCodes, assurance: Assurance) -> Result<Profile, Re
     let fingers: Vec<_> = p.present_fingers().collect();
     for i in 0..fingers.len() {
         for j in i + 1..fingers.len() {
-            let m = fingers[i].1.compare(fingers[j].1, FINGER_CODE_MAX_SHIFT).ok_or(RecordError::Incomparable)?;
+            let m = fingers[i]
+                .1
+                .compare(fingers[j].1, FINGER_CODE_MAX_SHIFT)
+                .ok_or(RecordError::Incomparable)?;
             if is_same_finger_code(&m) {
                 return Err(RecordError::SameFingerTwice(fingers[i].0, fingers[j].0));
             }
@@ -284,7 +300,11 @@ pub fn compare_people(new: &PersonCodes, stored: &PersonCodes) -> PersonMatch {
             }
         }
     }
-    PersonMatch { iris_matches: one_to_one(iris_pairs), finger_matches: one_to_one(finger_pairs), best_iris }
+    PersonMatch {
+        iris_matches: one_to_one(iris_pairs),
+        finger_matches: one_to_one(finger_pairs),
+        best_iris,
+    }
 }
 
 /// Greedy one-to-one count of matching pairs `(distance, new, stored)`,
@@ -327,12 +347,21 @@ pub(crate) mod tests {
 
     fn iris(t: &Texture, sc: &Scene) -> IrisCode {
         let px = render(t, sc);
-        iris_code(&GrayImage::new(sc.width, sc.height, &px).unwrap(), &IrisCodeParams::default()).unwrap().0
+        iris_code(
+            &GrayImage::new(sc.width, sc.height, &px).unwrap(),
+            &IrisCodeParams::default(),
+        )
+        .unwrap()
+        .0
     }
 
     fn finger(m: &crate::fingerprint::synth::Master, p: &Press) -> FingerCode {
         let px = impression(m, p);
-        fingerprint_code(&FingerImage::new(IMP_W, IMP_H, &px).unwrap(), &FingerCodeParams::default()).unwrap()
+        fingerprint_code(
+            &FingerImage::new(IMP_W, IMP_H, &px).unwrap(),
+            &FingerCodeParams::default(),
+        )
+        .unwrap()
     }
 
     fn scene(visit: u64) -> Scene {
@@ -340,8 +369,16 @@ pub(crate) mod tests {
             Scene::standard()
         } else {
             Scene {
-                pupil: Circle { x: 300.0, y: 252.0, r: 50.0 },
-                iris: Circle { x: 303.0, y: 249.0, r: 112.0 },
+                pupil: Circle {
+                    x: 300.0,
+                    y: 252.0,
+                    r: 50.0,
+                },
+                iris: Circle {
+                    x: 303.0,
+                    y: 249.0,
+                    r: 112.0,
+                },
                 rotation: 0.04,
                 noise: 6.0,
                 upper_lid: Some(249.0 - 0.65 * 112.0),
@@ -353,9 +390,20 @@ pub(crate) mod tests {
 
     fn press(k: u64, visit: u64) -> Press {
         if visit == 0 {
-            Press { seed: 50 + k, ..Press::clean() }
+            Press {
+                seed: 50 + k,
+                ..Press::clean()
+            }
         } else {
-            Press { rotation: 0.15, dx: 10.0, dy: -8.0, distortion: 2.0, noise: 9.0, dry: 0.2, seed: 60 + k + visit }
+            Press {
+                rotation: 0.15,
+                dx: 10.0,
+                dy: -8.0,
+                distortion: 2.0,
+                noise: 9.0,
+                dry: 0.2,
+                seed: 60 + k + visit,
+            }
         }
     }
 
@@ -378,7 +426,12 @@ pub(crate) mod tests {
 
     /// An exception capture: `missing` parts declared missing, every other
     /// part captured.
-    pub(crate) fn capture_exception(b: &Body, visit: u64, missing_eyes: &[Eye], missing_fingers: &[Finger]) -> PersonCodes {
+    pub(crate) fn capture_exception(
+        b: &Body,
+        visit: u64,
+        missing_eyes: &[Eye],
+        missing_fingers: &[Finger],
+    ) -> PersonCodes {
         PersonCodes {
             irises: Eye::ALL.map(|e| {
                 if missing_eyes.contains(&e) {
@@ -401,7 +454,10 @@ pub(crate) mod tests {
     fn a_returning_person_is_a_duplicate_even_with_fingers_swapped() {
         let b = body(1);
         let stored = capture(&b, 0);
-        assert_eq!(check_record(&stored, Assurance::SelfScan), Ok(Profile::Standard));
+        assert_eq!(
+            check_record(&stored, Assurance::SelfScan),
+            Ok(Profile::Standard)
+        );
         let again = capture(&b, 1);
         let m = compare_people(&again, &stored);
         assert!(m.is_duplicate(), "{m:?}");
@@ -413,7 +469,11 @@ pub(crate) mod tests {
         swapped.fingers.swap(2, 3);
         swapped.irises.swap(0, 1);
         let s = compare_people(&swapped, &stored);
-        assert_eq!((s.iris_matches, s.finger_matches), (m.iris_matches, m.finger_matches), "{s:?}");
+        assert_eq!(
+            (s.iris_matches, s.finger_matches),
+            (m.iris_matches, m.finger_matches),
+            "{s:?}"
+        );
         assert!(s.is_duplicate());
     }
 
@@ -439,12 +499,24 @@ pub(crate) mod tests {
         let good = capture(&b, 0);
         let mut one_eye = good.clone();
         one_eye.irises[1] = one_eye.irises[0].clone();
-        assert_eq!(check_record(&one_eye, Assurance::SelfScan), Err(RecordError::SameEyeTwice));
+        assert_eq!(
+            check_record(&one_eye, Assurance::SelfScan),
+            Err(RecordError::SameEyeTwice)
+        );
         let mut one_finger = good.clone();
-        one_finger.fingers[3] = Slot::Code(finger(&b.fingers[0], &Press { seed: 99, ..Press::clean() }));
+        one_finger.fingers[3] = Slot::Code(finger(
+            &b.fingers[0],
+            &Press {
+                seed: 99,
+                ..Press::clean()
+            },
+        ));
         assert_eq!(
             check_record(&one_finger, Assurance::SelfScan),
-            Err(RecordError::SameFingerTwice(Finger::LeftThumb, Finger::RightIndex))
+            Err(RecordError::SameFingerTwice(
+                Finger::LeftThumb,
+                Finger::RightIndex
+            ))
         );
     }
 
@@ -453,8 +525,14 @@ pub(crate) mod tests {
         let b = body(4);
         // Missing a right thumb: every other finger and both eyes captured.
         let rec = capture_exception(&b, 0, &[], &[Finger::RightThumb]);
-        assert_eq!(check_record(&rec, Assurance::SelfScan), Err(RecordError::NeedsAgent));
-        assert_eq!(check_record(&rec, Assurance::AgentSupervised), Ok(Profile::Exception));
+        assert_eq!(
+            check_record(&rec, Assurance::SelfScan),
+            Err(RecordError::NeedsAgent)
+        );
+        assert_eq!(
+            check_record(&rec, Assurance::AgentSupervised),
+            Ok(Profile::Exception)
+        );
 
         // A part neither captured nor declared missing.
         let mut lazy = rec.clone();
@@ -463,12 +541,16 @@ pub(crate) mod tests {
 
         // No eyes and only three fingers: too little to tell people apart.
         let mut few_fingers: Vec<Finger> = Finger::ALL.to_vec();
-        few_fingers.retain(|f| ![Finger::LeftIndex, Finger::RightIndex, Finger::LeftMiddle].contains(f));
+        few_fingers
+            .retain(|f| ![Finger::LeftIndex, Finger::RightIndex, Finger::LeftMiddle].contains(f));
         let sparse = capture_exception(&b, 0, &Eye::ALL, &few_fingers);
         assert_eq!(sparse.profile(), Err(RecordError::TooFewParts));
         // Both eyes alone are enough.
         let eyes_only = capture_exception(&b, 0, &[], &Finger::ALL);
-        assert_eq!(check_record(&eyes_only, Assurance::AgentSupervised), Ok(Profile::Exception));
+        assert_eq!(
+            check_record(&eyes_only, Assurance::AgentSupervised),
+            Ok(Profile::Exception)
+        );
     }
 
     #[test]
@@ -493,15 +575,25 @@ pub(crate) mod tests {
         assert!(caught >= 3, "{caught} of 4");
         // An exception record stored, a standard one new: irises decide.
         let b = body(6);
-        assert!(compare_people(&capture(&b, 1), &capture_exception(&b, 0, &[Eye::Right], &[])).is_duplicate());
+        assert!(compare_people(
+            &capture(&b, 1),
+            &capture_exception(&b, 0, &[Eye::Right], &[])
+        )
+        .is_duplicate());
         // Exception records of different people don't collide.
         let a = capture_exception(&body(6), 1, &Eye::ALL, &[]);
-        assert!(!compare_people(&a, &capture_exception(&body(7), 0, &Eye::ALL, &[])).is_duplicate());
+        assert!(
+            !compare_people(&a, &capture_exception(&body(7), 0, &Eye::ALL, &[])).is_duplicate()
+        );
     }
 
     #[test]
     fn fingers_alone_need_three_matches() {
-        let m = |iris_matches, finger_matches, best_iris| PersonMatch { iris_matches, finger_matches, best_iris };
+        let m = |iris_matches, finger_matches, best_iris| PersonMatch {
+            iris_matches,
+            finger_matches,
+            best_iris,
+        };
         assert!(!m(0, 2, 0.45).is_duplicate(), "two chance finger matches");
         assert!(m(0, 3, 0.45).is_duplicate(), "irises hidden, fingers agree");
         assert!(m(1, 1, 0.30).is_duplicate());
@@ -516,7 +608,10 @@ pub(crate) mod tests {
         // Lenses: the irises seen are another pattern entirely.
         let lens = body(9);
         let mut back = capture(&b, 1);
-        back.irises = [Slot::Code(capture_iris(&lens, Eye::Left, 1)), Slot::Code(capture_iris(&lens, Eye::Right, 1))];
+        back.irises = [
+            Slot::Code(capture_iris(&lens, Eye::Left, 1)),
+            Slot::Code(capture_iris(&lens, Eye::Right, 1)),
+        ];
         let m = compare_people(&back, &stored);
         assert_eq!(m.iris_matches, 0, "{m:?}");
         assert!(m.is_duplicate(), "{m:?}");
@@ -551,7 +646,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_persons_record_round_trips_through_shares() {
-        use crate::record::{parse_template, reconstruct, share_template, template_bytes, TEMPLATE_LEN};
+        use crate::record::{
+            parse_template, reconstruct, share_template, template_bytes, TEMPLATE_LEN,
+        };
         use rand::SeedableRng;
         let stored = capture(&body(5), 0);
         let t = template_bytes(&stored).unwrap();

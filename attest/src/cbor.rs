@@ -19,7 +19,10 @@ impl<'a> Value<'a> {
     /// The value under text key `key` in a map.
     pub fn get(&self, key: &str) -> Option<&Value<'a>> {
         match self {
-            Value::Map(m) => m.iter().find(|(k, _)| *k == Value::Text(key)).map(|(_, v)| v),
+            Value::Map(m) => m
+                .iter()
+                .find(|(k, _)| *k == Value::Text(key))
+                .map(|(_, v)| v),
             _ => None,
         }
     }
@@ -96,7 +99,10 @@ fn item(data: &[u8], depth: usize) -> Result<(Value<'_>, &[u8]), AttestError> {
         }
         3 => {
             let (b, rest) = take(rest, arg)?;
-            Ok((Value::Text(std::str::from_utf8(b).map_err(|_| bad())?), rest))
+            Ok((
+                Value::Text(std::str::from_utf8(b).map_err(|_| bad())?),
+                rest,
+            ))
         }
         4 => {
             if arg > MAX_ITEMS {
@@ -140,11 +146,17 @@ mod tests {
     #[test]
     fn decodes_maps_arrays_and_strings() {
         // {"a": [1, -2, h'0102'], "b": "x"}
-        let d = [0xa2, 0x61, b'a', 0x83, 0x01, 0x21, 0x42, 1, 2, 0x61, b'b', 0x61, b'x'];
+        let d = [
+            0xa2, 0x61, b'a', 0x83, 0x01, 0x21, 0x42, 1, 2, 0x61, b'b', 0x61, b'x',
+        ];
         let v = decode(&d).unwrap();
         assert_eq!(
             v.get("a"),
-            Some(&Value::Array(vec![Value::Uint(1), Value::Nint(1), Value::Bytes(&[1, 2])]))
+            Some(&Value::Array(vec![
+                Value::Uint(1),
+                Value::Nint(1),
+                Value::Bytes(&[1, 2])
+            ]))
         );
         assert_eq!(v.get("b"), Some(&Value::Text("x")));
     }
@@ -152,13 +164,13 @@ mod tests {
     #[test]
     fn refuses_what_app_attest_never_sends() {
         for d in [
-            &[0x5f, 0x41, 0, 0xff][..], // indefinite bytes
-            &[0xc0, 0x00],              // tag
-            &[0xfa, 0, 0, 0, 0],        // float
-            &[0x18, 0x05],              // non-shortest integer
-            &[0x42, 0x01],              // short byte string
+            &[0x5f, 0x41, 0, 0xff][..],            // indefinite bytes
+            &[0xc0, 0x00],                         // tag
+            &[0xfa, 0, 0, 0, 0],                   // float
+            &[0x18, 0x05],                         // non-shortest integer
+            &[0x42, 0x01],                         // short byte string
             &[0xa2, 0x61, b'a', 1, 0x61, b'a', 2], // duplicate key
-            &[0x01, 0x02],              // trailing bytes
+            &[0x01, 0x02],                         // trailing bytes
         ] {
             assert!(decode(d).is_err(), "{d:02x?}");
         }

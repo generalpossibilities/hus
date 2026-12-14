@@ -124,7 +124,13 @@ struct Opener {
 
 impl Opener {
     fn new() -> Self {
-        Opener { views: [Some(Sha256::new()), Some(Sha256::new()), Some(Sha256::new())] }
+        Opener {
+            views: [
+                Some(Sha256::new()),
+                Some(Sha256::new()),
+                Some(Sha256::new()),
+            ],
+        }
     }
 
     /// Open `b`; returns this process's reconstruction as packed words.
@@ -190,8 +196,12 @@ fn pack(a: &Bits, b: &Bits, c: &Bits) -> Vec<u16> {
 /// join the bins. Uniform like a plain Fisher–Yates, but each step works in
 /// cache instead of jumping across the whole array.
 fn shuffle(t: &mut [u16], rng: &mut impl rand::RngCore) {
-    let below = |rng: &mut dyn rand::RngCore, m: usize| ((rng.next_u64() as u128 * m as u128) >> 64) as usize;
-    let mut bins: Vec<Vec<u16>> = (0..256).map(|_| Vec::with_capacity(t.len() / 256 + 64)).collect();
+    let below = |rng: &mut dyn rand::RngCore, m: usize| {
+        ((rng.next_u64() as u128 * m as u128) >> 64) as usize
+    };
+    let mut bins: Vec<Vec<u16>> = (0..256)
+        .map(|_| Vec::with_capacity(t.len() / 256 + 64))
+        .collect();
     for chunk in t.chunks(8) {
         let r = rng.next_u64().to_le_bytes();
         for (x, &bin) in chunk.iter().zip(&r) {
@@ -214,7 +224,10 @@ fn unpack(t: &[u16], v: usize) -> Bits {
     for i in 0..3 {
         let bit = 3 * v + i;
         for (k, chunk) in t.chunks(64).enumerate() {
-            out.parts[i][k] = chunk.iter().enumerate().fold(0u64, |w, (l, &x)| w | ((x >> bit & 1) as u64) << l);
+            out.parts[i][k] = chunk
+                .iter()
+                .enumerate()
+                .fold(0u64, |w, (l, &x)| w | ((x >> bit & 1) as u64) << l);
         }
     }
     out
@@ -228,7 +241,10 @@ fn and_words(a: &[u64], b: &[u64]) -> Vec<u64> {
 /// `(x ⊕ x′) ⊕ (y ∧ σ) ⊕ (y′ ∧ ρ) ⊕ ρσ`: zero in every lane when the
 /// triple `(a′, b′, x′)` checks the product `x` of `a, b` (y = a′, y′ = b′).
 fn check(x: &Bits, c: &Bits, a: &Bits, b: &Bits, rho: &[u64], sigma: &[u64]) -> Bits {
-    x.xor(c).xor(&a.and_public_words(sigma)).xor(&b.and_public_words(rho)).xor(&Bits::public_words(x.lanes, and_words(rho, sigma)))
+    x.xor(c)
+        .xor(&a.and_public_words(sigma))
+        .xor(&b.and_public_words(rho))
+        .xor(&Bits::public_words(x.lanes, and_words(rho, sigma)))
 }
 
 /// Open ring values, and in operator mode make sure all three operators
@@ -259,7 +275,10 @@ fn open_ring_agreed(e: &mut Engine, a: &Arith) -> Result<Vec<u64>, Abort> {
 /// must open to zero.
 pub fn check_macs(e: &mut Engine, macs: &mut Macs, coin: [u8; 32]) -> Result<(), Abort> {
     let wires = core::mem::take(&mut macs.wires);
-    let s = Arith { lanes: 1, parts: e.random_ring(1) };
+    let s = Arith {
+        lanes: 1,
+        parts: e.random_ring(1),
+    };
     let ms = super::arith::mul(e, macs.alpha(), &s);
     let coin = fresh_coin(e, coin)?;
     let mut h = Sha256::new();
@@ -355,8 +374,13 @@ pub fn verify(e: &mut Engine, coin: [u8; 32]) -> Result<Cost, Abort> {
     shuffle(&mut t, &mut stream);
     let mut op = Opener::new();
     // Opened triples must be correct.
-    let (oa, ob, oc) = (op.open(e, &unpack(&t[..c], 0)), op.open(e, &unpack(&t[..c], 1)), op.open(e, &unpack(&t[..c], 2)));
-    let cut_ok = (0..c).all(|l| (oc[l / 64] >> (l % 64) & 1) == (oa[l / 64] & ob[l / 64]) >> (l % 64) & 1);
+    let (oa, ob, oc) = (
+        op.open(e, &unpack(&t[..c], 0)),
+        op.open(e, &unpack(&t[..c], 1)),
+        op.open(e, &unpack(&t[..c], 2)),
+    );
+    let cut_ok =
+        (0..c).all(|l| (oc[l / 64] >> (l % 64) & 1) == (oa[l / 64] & ob[l / 64]) >> (l % 64) & 1);
 
     // 4. Buckets: slot j is lanes C + j·G .. C + (j + 1)·G.
     let slot = |j: usize| &t[c + j * gates..c + (j + 1) * gates];
@@ -406,14 +430,31 @@ mod tests {
     use rand::{Rng, SeedableRng};
 
     fn share_int(values: &[u64], width: usize, rng: &mut impl rand::RngCore) -> Int {
-        Int { planes: (0..width).map(|t| Bits::share(&values.iter().map(|v| v >> t & 1 == 1).collect::<Vec<_>>(), rng)).collect() }
+        Int {
+            planes: (0..width)
+                .map(|t| {
+                    Bits::share(
+                        &values.iter().map(|v| v >> t & 1 == 1).collect::<Vec<_>>(),
+                        rng,
+                    )
+                })
+                .collect(),
+        }
     }
 
     /// A small circuit: `a + b > c` on 300 lanes; returns the shared result
     /// (not opened) and the expected values.
     fn circuit(e: &mut Engine) -> (Bits, Vec<bool>) {
         let mut rng = rand::rngs::StdRng::seed_from_u64(40);
-        let v: Vec<[u64; 3]> = (0..300).map(|_| [rng.gen_range(0..1000), rng.gen_range(0..1000), rng.gen_range(0..2000)]).collect();
+        let v: Vec<[u64; 3]> = (0..300)
+            .map(|_| {
+                [
+                    rng.gen_range(0..1000),
+                    rng.gen_range(0..1000),
+                    rng.gen_range(0..2000),
+                ]
+            })
+            .collect();
         let (a, b, c) = (
             share_int(&v.iter().map(|x| x[0]).collect::<Vec<_>>(), 12, &mut rng),
             share_int(&v.iter().map(|x| x[1]).collect::<Vec<_>>(), 12, &mut rng),
@@ -434,18 +475,30 @@ mod tests {
     /// A small authenticated computation: bits to the ring, a dot product,
     /// a constant; returns the low bits of the result, the expected ones,
     /// and the engine's call count after the last ring product.
-    fn ring_circuit(e: &mut Engine, macs: &mut super::super::arith::Macs) -> (Vec<u64>, Vec<u64>, u64) {
+    fn ring_circuit(
+        e: &mut Engine,
+        macs: &mut super::super::arith::Macs,
+    ) -> (Vec<u64>, Vec<u64>, u64) {
         use super::super::arith::{auth_dot, auth_from_bits, to_int};
         let mut rng = rand::rngs::StdRng::seed_from_u64(61);
         let (lanes, terms) = (20usize, 30usize);
-        let bits: Vec<Vec<bool>> = (0..2 * terms).map(|_| (0..lanes).map(|_| rng.gen()).collect()).collect();
+        let bits: Vec<Vec<bool>> = (0..2 * terms)
+            .map(|_| (0..lanes).map(|_| rng.gen()).collect())
+            .collect();
         let shared: Vec<Bits> = bits.iter().map(|b| Bits::share(b, &mut rng)).collect();
         let ring = auth_from_bits(e, macs, &shared.iter().collect::<Vec<_>>());
-        let d = auth_dot(e, macs, &ring[..terms], &ring[terms..]).add_const(macs, 5u64.wrapping_neg());
+        let d =
+            auth_dot(e, macs, &ring[..terms], &ring[terms..]).add_const(macs, 5u64.wrapping_neg());
         let ring_calls = e.calls();
         let low = to_int(e, &d.v, 8).reveal(e);
         let want = (0..lanes)
-            .map(|l| ((0..terms).filter(|&t| bits[t][l] && bits[terms + t][l]).count() as u64).wrapping_sub(5) & 0xff)
+            .map(|l| {
+                ((0..terms)
+                    .filter(|&t| bits[t][l] && bits[terms + t][l])
+                    .count() as u64)
+                    .wrapping_sub(5)
+                    & 0xff
+            })
             .collect();
         (low, want, ring_calls)
     }
@@ -460,17 +513,29 @@ mod tests {
         assert_eq!(low, want);
         // The ring reshares (the AND gates after them are checked by `verify`).
         let reshares = ring_calls - start;
-        assert_eq!(reshares, 4, "three for the conversion, one for the dot product");
+        assert_eq!(
+            reshares, 4,
+            "three for the conversion, one for the dot product"
+        );
         assert_eq!(verify_macs(&mut e, &mut macs, [63; 32]), Ok(()));
         // Every reshare round, every party, small and high-bit errors.
         for call in 1..=reshares {
             for (party, delta) in [(0usize, 1u64), (1, 1 << 15), (2, 1 << 40)] {
                 let mut e = Engine::new([62; 32]);
                 let mut macs = Macs::new(&mut e);
-                e.tamper = Some(Tamper::RingAdd { party, call: start + call, lane: 3, delta });
+                e.tamper = Some(Tamper::RingAdd {
+                    party,
+                    call: start + call,
+                    lane: 3,
+                    delta,
+                });
                 let _ = ring_circuit(&mut e, &mut macs);
                 e.tamper = None;
-                assert_eq!(verify_macs(&mut e, &mut macs, [64; 32]), Err(Abort::Mac), "call {call} party {party} delta {delta}");
+                assert_eq!(
+                    verify_macs(&mut e, &mut macs, [64; 32]),
+                    Err(Abort::Mac),
+                    "call {call} party {party} delta {delta}"
+                );
             }
         }
     }
@@ -490,7 +555,10 @@ mod tests {
         // about a tenth of the small values.
         let small = |r: &[u16]| r.iter().filter(|&&v| v < 6_554).count();
         let (head, tail) = (small(&t[..n / 10]), small(&t[n - n / 10..]));
-        assert!((1_000..1_400).contains(&head) && (1_000..1_400).contains(&tail), "{head} {tail}");
+        assert!(
+            (1_000..1_400).contains(&head) && (1_000..1_400).contains(&tail),
+            "{head} {tail}"
+        );
     }
 
     #[test]
@@ -505,10 +573,18 @@ mod tests {
         for call in 1..=4 {
             for lane in [0usize, 77, 299] {
                 let mut e = recording();
-                e.tamper = Some(Tamper::FlipAnd { party: (call as usize) % 3, call, lane });
+                e.tamper = Some(Tamper::FlipAnd {
+                    party: (call as usize) % 3,
+                    call,
+                    lane,
+                });
                 let (out, _) = circuit(&mut e);
                 e.tamper = None;
-                assert_eq!(verify_then_open(&mut e, [2; 32], &out), Err(Abort::Gate), "call {call} lane {lane}");
+                assert_eq!(
+                    verify_then_open(&mut e, [2; 32], &out),
+                    Err(Abort::Gate),
+                    "call {call} lane {lane}"
+                );
             }
         }
     }
@@ -520,9 +596,19 @@ mod tests {
             let mut e = recording();
             let _ = circuit(&mut e);
             let triple_call = e.calls() + 3; // two random() calls, then the AND
-            e.tamper = Some(Tamper::FlipAnd { party: 1, call: triple_call, lane });
+            e.tamper = Some(Tamper::FlipAnd {
+                party: 1,
+                call: triple_call,
+                lane,
+            });
             let r = verify(&mut e, [3; 32]);
-            assert!(matches!(r, Err(Abort::CutAndChoose) | Err(Abort::Bucket) | Err(Abort::Gate)), "lane {lane}: {r:?}");
+            assert!(
+                matches!(
+                    r,
+                    Err(Abort::CutAndChoose) | Err(Abort::Bucket) | Err(Abort::Gate)
+                ),
+                "lane {lane}: {r:?}"
+            );
         }
     }
 
@@ -531,7 +617,11 @@ mod tests {
         for open in [1u64, 4, 9] {
             let mut e = recording();
             let _ = circuit(&mut e);
-            e.tamper = Some(Tamper::BadOpen { party: 2, open, lane: 0 });
+            e.tamper = Some(Tamper::BadOpen {
+                party: 2,
+                open,
+                lane: 0,
+            });
             assert_eq!(verify(&mut e, [4; 32]), Err(Abort::Views), "opening {open}");
         }
     }
@@ -545,11 +635,25 @@ mod tests {
         use crate::fingerprint::{fingerprint_template, FingerImage};
         let p = MccParams::default();
         let t = |seed: u64| {
-            let px = impression(&master(seed), &Press { seed, ..Press::clean() });
-            mcc_template(fingerprint_template(&FingerImage::new(IMP_W, IMP_H, &px).unwrap()).unwrap().minutiae(), &p)
+            let px = impression(
+                &master(seed),
+                &Press {
+                    seed,
+                    ..Press::clean()
+                },
+            );
+            mcc_template(
+                fingerprint_template(&FingerImage::new(IMP_W, IMP_H, &px).unwrap())
+                    .unwrap()
+                    .minutiae(),
+                &p,
+            )
         };
         let mut rng = rand::rngs::StdRng::seed_from_u64(42);
-        let (a, b) = (share_finger(&t(7000), &p, &mut rng), share_finger(&t(7001), &p, &mut rng));
+        let (a, b) = (
+            share_finger(&t(7000), &p, &mut rng),
+            share_finger(&t(7001), &p, &mut rng),
+        );
         let mut e = recording();
         mcc_match(&mut e, &[(&a, &b)], &MccMatchParams::default());
         let (g, r, s) = (e.and_gates, e.rounds, e.sent_bits);

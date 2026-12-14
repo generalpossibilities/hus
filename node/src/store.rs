@@ -29,7 +29,10 @@ pub struct Store {
 impl Store {
     pub fn open(dir: &Path, registry: [u8; 64]) -> Res<Self> {
         fs::create_dir_all(dir).map_err(|e| format!("record store {}: {e}", dir.display()))?;
-        Ok(Store { dir: dir.to_path_buf(), registry })
+        Ok(Store {
+            dir: dir.to_path_buf(),
+            registry,
+        })
     }
 
     fn path(&self, commitment: &[u8; 32]) -> PathBuf {
@@ -42,11 +45,16 @@ impl Store {
 
     /// Every record held, with when it was filed.
     pub fn list(&self) -> Vec<([u8; 32], std::time::SystemTime)> {
-        let Ok(rd) = fs::read_dir(&self.dir) else { return Vec::new() };
+        let Ok(rd) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
         rd.flatten()
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
-                let c: [u8; 32] = hex::decode(name.strip_suffix(".rec")?).ok()?.try_into().ok()?;
+                let c: [u8; 32] = hex::decode(name.strip_suffix(".rec")?)
+                    .ok()?
+                    .try_into()
+                    .ok()?;
                 Some((c, e.metadata().ok()?.modified().ok()?))
             })
             .collect()
@@ -59,13 +67,21 @@ impl Store {
     }
 
     pub fn evidence(&self, commitment: &[u8; 32]) -> Option<serde_json::Value> {
-        serde_json::from_slice(&fs::read(self.dir.join(format!("{}.att", hex::encode(commitment)))).ok()?).ok()
+        serde_json::from_slice(
+            &fs::read(self.dir.join(format!("{}.att", hex::encode(commitment)))).ok()?,
+        )
+        .ok()
     }
 
     /// Keep the request that removed the enrolment `commitment` (its record
     /// stays: it is still compared).
     pub fn put_removal(&self, commitment: &[u8; 32], request: &serde_json::Value) -> Res<()> {
-        fs::write(self.dir.join(format!("{}.removal", hex::encode(commitment))), request.to_string()).map_err(|e| e.to_string())
+        fs::write(
+            self.dir
+                .join(format!("{}.removal", hex::encode(commitment))),
+            request.to_string(),
+        )
+        .map_err(|e| e.to_string())
     }
 
     /// Mark that an enrolment attempt for `commitment` reached its audit
@@ -73,7 +89,9 @@ impl Store {
     /// abort, perhaps by an operator dodging an audit): the retry then gets
     /// the full comparison.
     pub fn begin_attempt(&self, commitment: &[u8; 32]) -> Res<bool> {
-        let path = self.dir.join(format!("{}.attempt", hex::encode(commitment)));
+        let path = self
+            .dir
+            .join(format!("{}.attempt", hex::encode(commitment)));
         let earlier = path.exists();
         if !earlier {
             fs::write(&path, b"").map_err(|e| e.to_string())?;
@@ -83,7 +101,10 @@ impl Store {
 
     /// The attempt reached a final outcome.
     pub fn end_attempt(&self, commitment: &[u8; 32]) {
-        let _ = fs::remove_file(self.dir.join(format!("{}.attempt", hex::encode(commitment))));
+        let _ = fs::remove_file(
+            self.dir
+                .join(format!("{}.attempt", hex::encode(commitment))),
+        );
     }
 
     /// Bind this node's enrolment signature for slot `index` to one
@@ -93,7 +114,12 @@ impl Store {
     /// `Ok(Ok(()))`: bound now, or already to this same enrolment (an
     /// identical retry). `Ok(Err(other))`: bound to another enrolment.
     /// Creation is exclusive, so concurrent jobs can't both win.
-    pub fn bind_slot(&self, index: u32, identity: &[u8; 32], record: &[u8; 32]) -> Res<Result<(), [u8; 64]>> {
+    pub fn bind_slot(
+        &self,
+        index: u32,
+        identity: &[u8; 32],
+        record: &[u8; 32],
+    ) -> Res<Result<(), [u8; 64]>> {
         let path = self.dir.join(format!("sign-{index}.bound"));
         let mut payload = [0u8; 64];
         payload[..32].copy_from_slice(identity);
@@ -101,10 +127,16 @@ impl Store {
         // Written whole to a unique temporary file, then linked into place:
         // the link is atomic and fails if the slot is already bound, so no
         // job ever sees a half-written binding.
-        let tmp = self.dir.join(format!(".sign-{index}.{}.{:?}.tmp", std::process::id(), std::thread::current().id()));
+        let tmp = self.dir.join(format!(
+            ".sign-{index}.{}.{:?}.tmp",
+            std::process::id(),
+            std::thread::current().id()
+        ));
         {
             let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-            f.write_all(&payload).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+            f.write_all(&payload)
+                .and_then(|_| f.sync_all())
+                .map_err(|e| e.to_string())?;
         }
         let linked = fs::hard_link(&tmp, &path);
         let _ = fs::remove_file(&tmp);
@@ -115,7 +147,8 @@ impl Store {
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let had = fs::read(&path).map_err(|e| e.to_string())?;
-                let other = <[u8; 64]>::try_from(had.as_slice()).map_err(|_| format!("{}: not a slot binding", path.display()))?;
+                let other = <[u8; 64]>::try_from(had.as_slice())
+                    .map_err(|_| format!("{}: not a slot binding", path.display()))?;
                 Ok(if other == payload { Ok(()) } else { Err(other) })
             }
             Err(e) => Err(format!("{}: {e}", path.display())),
@@ -145,9 +178,16 @@ impl Store {
         // Skipped only if the copy here is intact: a damaged one is replaced,
         // atomically, by this verified copy (its commitment is its name).
         if self.get(&c).is_none() {
-            let tmp = self.dir.join(format!(".{}.{}.{:?}.tmp", hex::encode(c), std::process::id(), std::thread::current().id()));
+            let tmp = self.dir.join(format!(
+                ".{}.{}.{:?}.tmp",
+                hex::encode(c),
+                std::process::id(),
+                std::thread::current().id()
+            ));
             let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-            f.write_all(record).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+            f.write_all(record)
+                .and_then(|_| f.sync_all())
+                .map_err(|e| e.to_string())?;
             fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
             crate::secret::sync_dir(&path)?;
         }
@@ -164,7 +204,10 @@ impl Store {
     /// Accept a record received for `commitment`; refuse anything else.
     pub fn put_expected(&self, commitment: &[u8; 32], record: &[u8]) -> Res<()> {
         if self.commitment(record) != *commitment {
-            return Err(format!("a record sent for {} doesn't match it", hex::encode(&commitment[..8])));
+            return Err(format!(
+                "a record sent for {} doesn't match it",
+                hex::encode(&commitment[..8])
+            ));
         }
         self.put(record).map(|_| ())
     }
@@ -189,7 +232,10 @@ impl Shares {
     pub fn open(dir: &Path) -> Res<Self> {
         fs::create_dir_all(dir).map_err(|e| format!("share store {}: {e}", dir.display()))?;
         let sp = dir.join(".salt");
-        let salt = match fs::read(&sp).ok().and_then(|b| <[u8; 16]>::try_from(b.as_slice()).ok()) {
+        let salt = match fs::read(&sp)
+            .ok()
+            .and_then(|b| <[u8; 16]>::try_from(b.as_slice()).ok())
+        {
             Some(s) => s,
             None => {
                 let s = crate::secret::process_salt();
@@ -197,7 +243,10 @@ impl Shares {
                 s
             }
         };
-        Ok(Shares { dir: dir.to_path_buf(), salt })
+        Ok(Shares {
+            dir: dir.to_path_buf(),
+            salt,
+        })
     }
 
     /// Seal every unsealed file (`njd-node seal-secrets`); how many.
@@ -218,7 +267,12 @@ impl Shares {
         self.dir.join(format!("{}.sh", hex::encode(commitment)))
     }
 
-    fn read(&self, commitment: &[u8; 32], me: usize, lanes: usize) -> Option<([u8; 32], zeroize::Zeroizing<Vec<u8>>)> {
+    fn read(
+        &self,
+        commitment: &[u8; 32],
+        me: usize,
+        lanes: usize,
+    ) -> Option<([u8; 32], zeroize::Zeroizing<Vec<u8>>)> {
         let raw = fs::read(self.path(commitment)).ok()?;
         let b = match crate::secret::open(&raw) {
             Ok(b) => b,
@@ -235,29 +289,52 @@ impl Shares {
         if u32::from_le_bytes(b[38..42].try_into().unwrap()) as usize != lanes {
             return None;
         }
-        Some((b[6..38].try_into().unwrap(), zeroize::Zeroizing::new(b[42..].to_vec())))
+        Some((
+            b[6..38].try_into().unwrap(),
+            zeroize::Zeroizing::new(b[42..].to_vec()),
+        ))
     }
 
     /// The commitments this operator holds shares for.
     pub fn list(&self) -> Vec<[u8; 32]> {
-        let Ok(rd) = fs::read_dir(&self.dir) else { return Vec::new() };
+        let Ok(rd) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
         rd.flatten()
-            .filter_map(|e| hex::decode(e.file_name().to_str()?.strip_suffix(".sh")?).ok()?.try_into().ok())
+            .filter_map(|e| {
+                hex::decode(e.file_name().to_str()?.strip_suffix(".sh")?)
+                    .ok()?
+                    .try_into()
+                    .ok()
+            })
             .collect()
     }
 
     /// The tag of the sharing held for `commitment`, or zeros if none (or
     /// unreadable).
     pub fn tag(&self, commitment: &[u8; 32], me: usize, lanes: usize) -> [u8; 32] {
-        self.read(commitment, me, lanes).map(|(t, _)| t).unwrap_or([0; 32])
+        self.read(commitment, me, lanes)
+            .map(|(t, _)| t)
+            .unwrap_or([0; 32])
     }
 
-    pub fn load(&self, commitment: &[u8; 32], me: usize, lanes: usize) -> Option<hus_sdk::mpc::arith::Arith> {
+    pub fn load(
+        &self,
+        commitment: &[u8; 32],
+        me: usize,
+        lanes: usize,
+    ) -> Option<hus_sdk::mpc::arith::Arith> {
         let (_, b) = self.read(commitment, me, lanes)?;
         hus_sdk::mpc::job::shares_from_bytes(me, &b, lanes)
     }
 
-    pub fn save(&self, commitment: &[u8; 32], me: usize, tag: &[u8; 32], a: &hus_sdk::mpc::arith::Arith) -> Res<()> {
+    pub fn save(
+        &self,
+        commitment: &[u8; 32],
+        me: usize,
+        tag: &[u8; 32],
+        a: &hus_sdk::mpc::arith::Arith,
+    ) -> Res<()> {
         let mut b = zeroize::Zeroizing::new(b"NJDS".to_vec());
         b.push(1);
         b.push(me as u8);
@@ -313,19 +390,36 @@ impl hus_sdk::mpc::job::PositionSource for EpochSource {
     }
     fn position(&self, k: usize, _: &hus_sdk::mpc::job::Layout) -> hus_sdk::mpc::arith::Arith {
         let key = iris_key(k);
-        assert_eq!(self.shares.tag(&key, self.me, self.iris_lanes), self.tag, "epoch position {k} is missing or from another epoch");
-        self.shares.load(&key, self.me, self.iris_lanes).unwrap_or_else(|| panic!("epoch position {k} is unreadable"))
+        assert_eq!(
+            self.shares.tag(&key, self.me, self.iris_lanes),
+            self.tag,
+            "epoch position {k} is missing or from another epoch"
+        );
+        self.shares
+            .load(&key, self.me, self.iris_lanes)
+            .unwrap_or_else(|| panic!("epoch position {k} is unreadable"))
     }
 }
 
 impl Epoch {
     /// The epoch in `dir`, if there is a readable one.
     pub fn open(dir: &Path) -> Option<Epoch> {
-        let v: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("epoch.json")).ok()?).ok()?;
-        let hex32 = |s: &serde_json::Value| -> Option<[u8; 32]> { hex::decode(s.as_str()?).ok()?.try_into().ok() };
+        let v: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("epoch.json")).ok()?).ok()?;
+        let hex32 = |s: &serde_json::Value| -> Option<[u8; 32]> {
+            hex::decode(s.as_str()?).ok()?.try_into().ok()
+        };
         let tag = hex32(&v["tag"])?;
-        let members = v["members"].as_array()?.iter().map(hex32).collect::<Option<Vec<_>>>()?;
-        Some(Epoch { dir: dir.to_path_buf(), tag, members })
+        let members = v["members"]
+            .as_array()?
+            .iter()
+            .map(hex32)
+            .collect::<Option<Vec<_>>>()?;
+        Some(Epoch {
+            dir: dir.to_path_buf(),
+            tag,
+            members,
+        })
     }
 
     /// The positions, read on demand; checks the first and last are there.
@@ -334,10 +428,18 @@ impl Epoch {
         let n = self.members.len();
         for k in [0, n.saturating_sub(1)] {
             if n > 0 && shares.tag(&iris_key(k), me, iris_lanes) != self.tag {
-                return Err(format!("epoch position {k} is missing or from another epoch"));
+                return Err(format!(
+                    "epoch position {k} is missing or from another epoch"
+                ));
             }
         }
-        Ok(EpochSource { shares, tag: self.tag, count: n, me, iris_lanes })
+        Ok(EpochSource {
+            shares,
+            tag: self.tag,
+            count: n,
+            me,
+            iris_lanes,
+        })
     }
 
     /// Write a new epoch into `dir`, replacing the old one only once the
@@ -474,7 +576,11 @@ mod tests {
         let back = sh.load(&[1; 32], 0, 5).unwrap();
         assert_eq!(back.parts[0], vec![1, 2, 3, 4, 5], "kept to 16 bits");
         assert_eq!(back.parts[1], a.parts[1]);
-        assert_eq!(sh.tag(&[1; 32], 1, 5), [0; 32], "another operator's file is not ours");
+        assert_eq!(
+            sh.tag(&[1; 32], 1, 5),
+            [0; 32],
+            "another operator's file is not ours"
+        );
         assert_eq!(sh.tag(&[1; 32], 0, 6), [0; 32], "another layout");
         assert_eq!(sh.tag(&[2; 32], 0, 5), [0; 32]);
         fs::remove_dir_all(&d).unwrap();
@@ -485,15 +591,25 @@ mod tests {
         let d = tmp("attempts");
         let s = Store::open(&d, [3; 64]).unwrap();
         assert!(!s.begin_attempt(&[1; 32]).unwrap(), "a first attempt");
-        assert!(s.begin_attempt(&[1; 32]).unwrap(), "a retry after an attempt that never finished");
+        assert!(
+            s.begin_attempt(&[1; 32]).unwrap(),
+            "a retry after an attempt that never finished"
+        );
         s.end_attempt(&[1; 32]);
-        assert!(!s.begin_attempt(&[1; 32]).unwrap(), "finished: a fresh start");
+        assert!(
+            !s.begin_attempt(&[1; 32]).unwrap(),
+            "finished: a fresh start"
+        );
         fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn the_lowest_holder_sends_and_a_lost_record_is_named() {
-        let lacks = [vec![false, true, false, true], vec![true, false, false, true], vec![true, true, false, false]];
+        let lacks = [
+            vec![false, true, false, true],
+            vec![true, false, false, true],
+            vec![true, true, false, false],
+        ];
         let sends = plan(&lacks).unwrap();
         assert_eq!(sends, [vec![0], vec![1], vec![3]]);
         let lost = [vec![false, true], vec![false, true], vec![false, true]];
@@ -509,19 +625,44 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let st = Store::open(&dir, [3; 64]).unwrap();
         assert_eq!(st.bind_slot(7, &[1; 32], &[2; 32]).unwrap(), Ok(()));
-        assert_eq!(st.bind_slot(7, &[1; 32], &[2; 32]).unwrap(), Ok(()), "an identical retry");
+        assert_eq!(
+            st.bind_slot(7, &[1; 32], &[2; 32]).unwrap(),
+            Ok(()),
+            "an identical retry"
+        );
         let mut other = [0u8; 64];
         other[..32].fill(1);
         other[32..].fill(2);
-        assert_eq!(st.bind_slot(7, &[1; 32], &[9; 32]).unwrap(), Err(other), "another record");
-        assert_eq!(st.bind_slot(8, &[1; 32], &[9; 32]).unwrap(), Ok(()), "another slot");
+        assert_eq!(
+            st.bind_slot(7, &[1; 32], &[9; 32]).unwrap(),
+            Err(other),
+            "another record"
+        );
+        assert_eq!(
+            st.bind_slot(8, &[1; 32], &[9; 32]).unwrap(),
+            Ok(()),
+            "another slot"
+        );
         // Racing jobs: exactly one record wins slot 9.
         let wins: usize = std::thread::scope(|sc| {
-            let hs: Vec<_> = (0..8u8).map(|k| sc.spawn({ let st = &st; move || st.bind_slot(9, &[k; 32], &[k; 32]).unwrap().is_ok() })).collect();
+            let hs: Vec<_> = (0..8u8)
+                .map(|k| {
+                    sc.spawn({
+                        let st = &st;
+                        move || st.bind_slot(9, &[k; 32], &[k; 32]).unwrap().is_ok()
+                    })
+                })
+                .collect();
             hs.into_iter().map(|h| h.join().unwrap() as usize).sum()
         });
         assert_eq!(wins, 1);
-        assert!(fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no temporary files left");
+        assert!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")),
+            "no temporary files left"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -542,7 +683,10 @@ mod tests {
             }
         });
         assert_eq!(st.get(&c), Some(rec.clone()));
-        assert!(st.put_expected(&c, &bad).is_err(), "a wrong copy is refused");
+        assert!(
+            st.put_expected(&c, &bad).is_err(),
+            "a wrong copy is refused"
+        );
         assert_eq!(st.get(&c), Some(rec));
         let _ = fs::remove_dir_all(&dir);
     }

@@ -33,13 +33,19 @@ pub fn seal(pk: &PublicKey, rng: &mut impl rand::RngCore) -> ([u8; 32], Cipherte
         rng.fill_bytes(x);
     }
     let [ms, mf, cs, cf] = m;
-    let ct = Ciphertext { saber: saber::encrypt(&pk.saber, &ms, &cs), frodo: frodo::encrypt(&pk.frodo, &mf, &cf) };
+    let ct = Ciphertext {
+        saber: saber::encrypt(&pk.saber, &ms, &cs),
+        frodo: frodo::encrypt(&pk.frodo, &mf, &cf),
+    };
     (core::array::from_fn(|i| ms[i] ^ mf[i]), ct)
 }
 
 /// Single-party decryption (tests; the committee decrypts on shares).
 pub fn open(s_saber: &saber::PolyVec, s_frodo: &[u16], ct: &Ciphertext) -> [u8; 32] {
-    let (a, b) = (saber::decrypt(s_saber, &ct.saber), frodo::decrypt(s_frodo, &ct.frodo));
+    let (a, b) = (
+        saber::decrypt(s_saber, &ct.saber),
+        frodo::decrypt(s_frodo, &ct.frodo),
+    );
     core::array::from_fn(|i| a[i] ^ b[i])
 }
 
@@ -53,7 +59,10 @@ impl PublicKey {
 
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
         let cut = b.len().checked_sub(frodo::PUBLIC_KEY_BYTES)?;
-        Some(PublicKey { saber: saber::PublicKey::from_bytes(&b[..cut])?, frodo: frodo::PublicKey::from_bytes(&b[cut..])? })
+        Some(PublicKey {
+            saber: saber::PublicKey::from_bytes(&b[..cut])?,
+            frodo: frodo::PublicKey::from_bytes(&b[cut..])?,
+        })
     }
 }
 
@@ -69,7 +78,10 @@ impl Ciphertext {
             return None;
         }
         let (s, f) = b.split_at(saber::CIPHERTEXT_BYTES);
-        Some(Ciphertext { saber: saber::Ciphertext::from_bytes(s)?, frodo: frodo::Ciphertext::from_bytes(f)? })
+        Some(Ciphertext {
+            saber: saber::Ciphertext::from_bytes(s)?,
+            frodo: frodo::Ciphertext::from_bytes(f)?,
+        })
     }
 }
 
@@ -82,7 +94,10 @@ mod tests {
     fn the_key_needs_both_halves() {
         let (sp, ss) = saber::keygen(&[1; 32], &[2; 32]);
         let (fp, fs) = frodo::keygen(&[3; 32], &[4; 32]);
-        let pk = PublicKey { saber: sp, frodo: fp };
+        let pk = PublicKey {
+            saber: sp,
+            frodo: fp,
+        };
         assert_eq!(PublicKey::from_bytes(&pk.to_bytes()), Some(pk.clone()));
         let mut rng = rand::rngs::StdRng::seed_from_u64(5);
         let (key, ct) = seal(&pk, &mut rng);

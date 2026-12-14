@@ -7,7 +7,9 @@ use ark_groth16::ProvingKey;
 use ark_serialize::CanonicalDeserialize;
 
 fn main() {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "keep/pk.bin".into());
+    let path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "keep/pk.bin".into());
     let pk = std::fs::read(&path).expect("proving key");
     let t = Instant::now();
     ProvingKey::<Bn254>::deserialize_uncompressed(&pk[..]).unwrap();

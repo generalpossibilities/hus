@@ -21,7 +21,11 @@ pub struct SharedKey {
 }
 
 pub fn share_key(key: &[u8], rng: &mut impl rand::RngCore) -> SharedKey {
-    SharedKey { bits: (0..8 * key.len()).map(|t| Bits::share(&[key[t / 8] >> (t % 8) & 1 == 1], rng)).collect() }
+    SharedKey {
+        bits: (0..8 * key.len())
+            .map(|t| Bits::share(&[key[t / 8] >> (t % 8) & 1 == 1], rng))
+            .collect(),
+    }
 }
 
 fn broadcast(b: &Bits, lanes: usize) -> Bits {
@@ -31,7 +35,15 @@ fn broadcast(b: &Bits, lanes: usize) -> Bits {
 /// The counter blocks as public planes: plane `8i + j`, lane `b`.
 fn counter_planes(nonce: &[u8; 12], blocks: usize) -> Vec<Bits> {
     let ctr: Vec<[u8; 16]> = (0..blocks).map(|b| ctr_block(nonce, b as u32)).collect();
-    (0..128).map(|t| Bits::public(&ctr.iter().map(|c| c[t / 8] >> (t % 8) & 1 == 1).collect::<Vec<_>>())).collect()
+    (0..128)
+        .map(|t| {
+            Bits::public(
+                &ctr.iter()
+                    .map(|c| c[t / 8] >> (t % 8) & 1 == 1)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect()
 }
 
 // ---------- AES on shared bytes (8 planes, least significant first) ----------
@@ -201,8 +213,17 @@ fn boyar_peralta() -> Circuit {
     let mut names: Vec<&str> = alloc::vec!["U0", "U1", "U2", "U3", "U4", "U5", "U6", "U7"];
     let mut depth: Vec<usize> = alloc::vec![0; 8];
     let mut gates = Vec::new();
-    let find = |names: &[&str], n: &str| names.iter().position(|&m| m == n).expect("wire defined before use");
-    for line in BOYAR_PERALTA.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    let find = |names: &[&str], n: &str| {
+        names
+            .iter()
+            .position(|&m| m == n)
+            .expect("wire defined before use")
+    };
+    for line in BOYAR_PERALTA
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
         let t: Vec<&str> = line.split_whitespace().collect();
         let (a, b) = (find(&names, t[2]), find(&names, t[4]));
         let op = match t[3] {
@@ -211,13 +232,24 @@ fn boyar_peralta() -> Circuit {
             _ => Op::And,
         };
         let d = depth[a].max(depth[b]) + (op == Op::And) as usize;
-        gates.push(Gate { out: names.len(), op, a, b, depth: d });
+        gates.push(Gate {
+            out: names.len(),
+            op,
+            a,
+            b,
+            depth: d,
+        });
         names.push(t[0]);
         depth.push(d);
     }
     let outputs = core::array::from_fn(|i| find(&names, &alloc::format!("S{i}")));
     let max = depth.iter().copied().max().unwrap_or(0);
-    Circuit { gates, wires: names.len(), outputs, depth: max }
+    Circuit {
+        gates,
+        wires: names.len(),
+        outputs,
+        depth: max,
+    }
 }
 
 /// The AES S-box on every lane by the Boyar–Peralta circuit: 34 ANDs per
@@ -235,7 +267,11 @@ fn sbox(e: &mut Engine, x: &Byte) -> Byte {
             w[g.out] = Some(if g.op == Op::Xnor { v.not() } else { v });
         }
         // Then every AND one deeper, in one round.
-        let ands: Vec<&Gate> = c.gates.iter().filter(|g| g.op == Op::And && g.depth == d + 1).collect();
+        let ands: Vec<&Gate> = c
+            .gates
+            .iter()
+            .filter(|g| g.op == Op::And && g.depth == d + 1)
+            .collect();
         if ands.is_empty() {
             continue;
         }
@@ -249,7 +285,16 @@ fn sbox(e: &mut Engine, x: &Byte) -> Byte {
 }
 
 fn xtime(a: &Byte) -> Byte {
-    [a[7].clone(), a[0].xor(&a[7]), a[1].clone(), a[2].xor(&a[7]), a[3].xor(&a[7]), a[4].clone(), a[5].clone(), a[6].clone()]
+    [
+        a[7].clone(),
+        a[0].xor(&a[7]),
+        a[1].clone(),
+        a[2].xor(&a[7]),
+        a[3].xor(&a[7]),
+        a[4].clone(),
+        a[5].clone(),
+        a[6].clone(),
+    ]
 }
 
 fn xor_byte(a: &Byte, b: &Byte) -> Byte {
@@ -258,12 +303,22 @@ fn xor_byte(a: &Byte, b: &Byte) -> Byte {
 
 /// AES-128 counter-mode keystream for `blocks` blocks, on shares (the
 /// key's first 128 bits): 128 planes, one lane per block.
-pub fn aes_keystream(e: &mut Engine, key: &SharedKey, nonce: &[u8; 12], blocks: usize) -> Vec<Bits> {
+pub fn aes_keystream(
+    e: &mut Engine,
+    key: &SharedKey,
+    nonce: &[u8; 12],
+    blocks: usize,
+) -> Vec<Bits> {
     aes_ctr_shares(e, &key.bits[..128], nonce, blocks)
 }
 
 /// AES-256 counter-mode keystream (the key's 256 bits), as above.
-pub fn aes256_keystream(e: &mut Engine, key: &SharedKey, nonce: &[u8; 12], blocks: usize) -> Vec<Bits> {
+pub fn aes256_keystream(
+    e: &mut Engine,
+    key: &SharedKey,
+    nonce: &[u8; 12],
+    blocks: usize,
+) -> Vec<Bits> {
     aes_ctr_shares(e, &key.bits[..256], nonce, blocks)
 }
 
@@ -276,16 +331,32 @@ fn aes_ctr_shares(e: &mut Engine, key: &[Bits], nonce: &[u8; 12], blocks: usize)
     assert!(nk == 4 || nk == 8);
     let nr = nk + 6;
     // The key schedule's words, four bytes of one-lane planes each.
-    let mut w: Vec<[Byte; 4]> =
-        (0..nk).map(|c| core::array::from_fn(|b| core::array::from_fn(|j| key[8 * (4 * c + b) + j].clone()))).collect();
-    let round_key = |w: &[[Byte; 4]], r: usize| -> Vec<Bits> { (0..128).map(|t| w[4 * r + t / 32][t / 8 % 4][t % 8].clone()).collect() };
-    let mut s: Vec<Bits> =
-        counter_planes(nonce, blocks).iter().zip(round_key(&w, 0)).map(|(c, k)| c.xor(&broadcast(&k, blocks))).collect();
+    let mut w: Vec<[Byte; 4]> = (0..nk)
+        .map(|c| {
+            core::array::from_fn(|b| core::array::from_fn(|j| key[8 * (4 * c + b) + j].clone()))
+        })
+        .collect();
+    let round_key = |w: &[[Byte; 4]], r: usize| -> Vec<Bits> {
+        (0..128)
+            .map(|t| w[4 * r + t / 32][t / 8 % 4][t % 8].clone())
+            .collect()
+    };
+    let mut s: Vec<Bits> = counter_planes(nonce, blocks)
+        .iter()
+        .zip(round_key(&w, 0))
+        .map(|(c, k)| c.xor(&broadcast(&k, blocks)))
+        .collect();
     for r in 1..=nr {
         // Round key r's first word needs an S-boxed word (rotated when
         // i ≡ 0 mod Nk), unless it is still one of the key's own.
         let i = 4 * r;
-        let sched: Option<[usize; 4]> = (i >= nk).then(|| if i % nk == 0 { [1, 2, 3, 0] } else { [0, 1, 2, 3] });
+        let sched: Option<[usize; 4]> = (i >= nk).then(|| {
+            if i % nk == 0 {
+                [1, 2, 3, 0]
+            } else {
+                [0, 1, 2, 3]
+            }
+        });
         let batched: Byte = core::array::from_fn(|j| {
             let mut parts: Vec<&Bits> = (0..16).map(|q| &s[8 * q + j]).collect();
             if let Some(order) = &sched {
@@ -296,9 +367,13 @@ fn aes_ctr_shares(e: &mut Engine, key: &[Bits], nonce: &[u8; 12], blocks: usize)
             Bits::concat(&parts)
         });
         let out = sbox(e, &batched);
-        let sub: Vec<Byte> = (0..16).map(|q| core::array::from_fn(|j| out[j].slice(q * blocks, blocks))).collect();
+        let sub: Vec<Byte> = (0..16)
+            .map(|q| core::array::from_fn(|j| out[j].slice(q * blocks, blocks)))
+            .collect();
         if sched.is_some() {
-            let mut t: [Byte; 4] = core::array::from_fn(|b| core::array::from_fn(|j| out[j].slice(16 * blocks + b, 1)));
+            let mut t: [Byte; 4] = core::array::from_fn(|b| {
+                core::array::from_fn(|j| out[j].slice(16 * blocks + b, 1))
+            });
             if i % nk == 0 {
                 for (j, plane) in t[0].iter_mut().enumerate() {
                     if RCON[i / nk - 1] >> j & 1 == 1 {
@@ -307,16 +382,23 @@ fn aes_ctr_shares(e: &mut Engine, key: &[Bits], nonce: &[u8; 12], blocks: usize)
                 }
             }
             for c in 0..4 {
-                let prev: [Byte; 4] = if c == 0 { t.clone() } else { w[i + c - 1].clone() };
-                let word: [Byte; 4] = core::array::from_fn(|b| xor_byte(&w[i + c - nk][b], &prev[b]));
+                let prev: [Byte; 4] = if c == 0 {
+                    t.clone()
+                } else {
+                    w[i + c - 1].clone()
+                };
+                let word: [Byte; 4] =
+                    core::array::from_fn(|b| xor_byte(&w[i + c - nk][b], &prev[b]));
                 w.push(word);
             }
         }
         // ShiftRows, MixColumns (not in the last round), AddRoundKey.
-        let shifted: Vec<Byte> = (0..16).map(|idx| {
-            let (row, col) = (idx % 4, idx / 4);
-            sub[row + 4 * ((col + row) % 4)].clone()
-        }).collect();
+        let shifted: Vec<Byte> = (0..16)
+            .map(|idx| {
+                let (row, col) = (idx % 4, idx / 4);
+                sub[row + 4 * ((col + row) % 4)].clone()
+            })
+            .collect();
         let mixed: Vec<Byte> = if r == nr {
             shifted
         } else {
@@ -326,20 +408,31 @@ fn aes_ctr_shares(e: &mut Engine, key: &[Bits], nonce: &[u8; 12], blocks: usize)
                 for row in 0..4 {
                     let two = xtime(a[row]);
                     let three = xor_byte(&xtime(a[(row + 1) % 4]), a[(row + 1) % 4]);
-                    m[4 * c + row] = xor_byte(&xor_byte(&two, &three), &xor_byte(a[(row + 2) % 4], a[(row + 3) % 4]));
+                    m[4 * c + row] = xor_byte(
+                        &xor_byte(&two, &three),
+                        &xor_byte(a[(row + 2) % 4], a[(row + 3) % 4]),
+                    );
                 }
             }
             m
         };
         let rk = round_key(&w, r);
-        s = (0..128).map(|t| mixed[t / 8][t % 8].xor(&broadcast(&rk[t], blocks))).collect();
+        s = (0..128)
+            .map(|t| mixed[t / 8][t % 8].xor(&broadcast(&rk[t], blocks)))
+            .collect();
     }
     s
 }
 
 /// LowMC counter-mode keystream on shares: `3m` ANDs per block per round,
 /// one round per LowMC round.
-pub fn lowmc_keystream(e: &mut Engine, c: &LowMc, key: &SharedKey, nonce: &[u8; 12], blocks: usize) -> Vec<Bits> {
+pub fn lowmc_keystream(
+    e: &mut Engine,
+    c: &LowMc,
+    key: &SharedKey,
+    nonce: &[u8; 12],
+    blocks: usize,
+) -> Vec<Bits> {
     assert_eq!((c.n, c.k), (128, 128));
     let apply = |m: &crate::cipher::lowmc::Matrix, v: &[Bits]| -> Vec<Bits> {
         m.rows
@@ -355,8 +448,17 @@ pub fn lowmc_keystream(e: &mut Engine, c: &LowMc, key: &SharedKey, nonce: &[u8; 
             })
             .collect()
     };
-    let round_key = |i: usize| -> Vec<Bits> { apply(&c.key[i], &key.bits[..128]).iter().map(|b| broadcast(b, blocks)).collect() };
-    let mut s: Vec<Bits> = counter_planes(nonce, blocks).iter().zip(round_key(0)).map(|(p, k)| p.xor(&k)).collect();
+    let round_key = |i: usize| -> Vec<Bits> {
+        apply(&c.key[i], &key.bits[..128])
+            .iter()
+            .map(|b| broadcast(b, blocks))
+            .collect()
+    };
+    let mut s: Vec<Bits> = counter_planes(nonce, blocks)
+        .iter()
+        .zip(round_key(0))
+        .map(|(p, k)| p.xor(&k))
+        .collect();
     for r in 0..c.rounds {
         let (mut xs, mut ys) = (Vec::new(), Vec::new());
         for j in 0..c.m {
@@ -388,7 +490,13 @@ pub fn lowmc_keystream(e: &mut Engine, c: &LowMc, key: &SharedKey, nonce: &[u8; 
 /// XOR the public ciphertext into a shared keystream: the plaintext,
 /// shared, lane `8·byte + bit`. Free.
 /// The keystream of `cipher` on shares.
-pub fn record_keystream(e: &mut Engine, cipher: &RecordCipher, key: &SharedKey, nonce: &[u8; 12], blocks: usize) -> Vec<Bits> {
+pub fn record_keystream(
+    e: &mut Engine,
+    cipher: &RecordCipher,
+    key: &SharedKey,
+    nonce: &[u8; 12],
+    blocks: usize,
+) -> Vec<Bits> {
     match cipher {
         RecordCipher::Aes256 => aes256_keystream(e, key, nonce, blocks),
         RecordCipher::Aes128 => aes_keystream(e, key, nonce, blocks),
@@ -407,7 +515,10 @@ pub fn decrypt_into_shares(keystream: &[Bits], body: &[u8]) -> Bits {
             (8 * i + j) * blocks + b
         })
         .collect();
-    let bits: Vec<bool> = body.iter().flat_map(|&v| (0..8).map(move |j| v >> j & 1 == 1)).collect();
+    let bits: Vec<bool> = body
+        .iter()
+        .flat_map(|&v| (0..8).map(move |j| v >> j & 1 == 1))
+        .collect();
     all.gather(&idx).xor(&Bits::public(&bits))
 }
 
@@ -418,7 +529,10 @@ mod tests {
     use rand::{Rng, SeedableRng};
 
     fn opened(e: &mut Engine, b: &Bits) -> Vec<u8> {
-        b.reveal(e).chunks(8).map(|c| c.iter().enumerate().map(|(j, &x)| (x as u8) << j).sum()).collect()
+        b.reveal(e)
+            .chunks(8)
+            .map(|c| c.iter().enumerate().map(|(j, &x)| (x as u8) << j).sum())
+            .collect()
     }
 
     /// The circuit on plain bits.
@@ -449,7 +563,12 @@ mod tests {
         // And on shares, all 256 inputs in one batch.
         let mut rng = rand::rngs::StdRng::seed_from_u64(20);
         let mut e = Engine::new([5; 32]);
-        let x: Byte = core::array::from_fn(|j| Bits::share(&(0..=255u8).map(|v| v >> j & 1 == 1).collect::<Vec<_>>(), &mut rng));
+        let x: Byte = core::array::from_fn(|j| {
+            Bits::share(
+                &(0..=255u8).map(|v| v >> j & 1 == 1).collect::<Vec<_>>(),
+                &mut rng,
+            )
+        });
         let y = sbox(&mut e, &x);
         let planes: Vec<Vec<bool>> = y.iter().map(|p| p.reveal(&mut e)).collect();
         for v in 0..256 {
@@ -467,7 +586,12 @@ mod tests {
         let template: Vec<u8> = (0..100).map(|_| rng.gen()).collect();
         let body = aes::ctr(&key, &nonce, &template);
         let mut e = Engine::new([6; 32]);
-        let ks = aes_keystream(&mut e, &share_key(&key, &mut rng), &nonce, body.len().div_ceil(16));
+        let ks = aes_keystream(
+            &mut e,
+            &share_key(&key, &mut rng),
+            &nonce,
+            body.len().div_ceil(16),
+        );
         let shared = decrypt_into_shares(&ks, &body);
         assert_eq!(opened(&mut e, &shared), template);
         let g128 = e.and_gates;
@@ -476,7 +600,12 @@ mod tests {
         let key: [u8; 32] = rng.gen();
         let body = aes::ctr_256(&key, &nonce, &template);
         let mut e = Engine::new([6; 32]);
-        let ks = aes256_keystream(&mut e, &share_key(&key, &mut rng), &nonce, body.len().div_ceil(16));
+        let ks = aes256_keystream(
+            &mut e,
+            &share_key(&key, &mut rng),
+            &nonce,
+            body.len().div_ceil(16),
+        );
         assert_eq!(opened(&mut e, &decrypt_into_shares(&ks, &body)), template);
         // 14 rounds of 16 S-boxes per block, 13 key-schedule S-boxes in all.
         let blocks = body.len().div_ceil(16) as u64;
@@ -487,7 +616,10 @@ mod tests {
         let mut e = Engine::new([5; 32]);
         let one = aes256_keystream(&mut e, &share_key(&key, &mut rng), &[0; 12], 1);
         let got = opened(&mut e, &Bits::concat(&one.iter().collect::<Vec<_>>()));
-        assert_eq!(got, aes::encrypt_block_256(&key, &crate::cipher::ctr_block(&[0; 12], 0)).to_vec());
+        assert_eq!(
+            got,
+            aes::encrypt_block_256(&key, &crate::cipher::ctr_block(&[0; 12], 0)).to_vec()
+        );
     }
 
     #[test]
@@ -499,7 +631,13 @@ mod tests {
         let template: Vec<u8> = (0..100).map(|_| rng.gen()).collect();
         let body = c.ctr(&key, &nonce, &template);
         let mut e = Engine::new([7; 32]);
-        let ks = lowmc_keystream(&mut e, &c, &share_key(&key, &mut rng), &nonce, body.len().div_ceil(16));
+        let ks = lowmc_keystream(
+            &mut e,
+            &c,
+            &share_key(&key, &mut rng),
+            &nonce,
+            body.len().div_ceil(16),
+        );
         let shared = decrypt_into_shares(&ks, &body);
         assert_eq!(opened(&mut e, &shared), template);
     }

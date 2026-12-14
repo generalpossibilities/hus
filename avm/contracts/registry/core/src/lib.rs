@@ -32,8 +32,8 @@ extern crate alloc;
 
 pub mod tree;
 
-pub use hus_membership as membership;
 use alloc::vec::Vec;
+pub use hus_membership as membership;
 use hus_membership::{digest_from_bytes, digest_to_bytes};
 use tree::{Digest, DEPTH, EMPTY};
 
@@ -140,7 +140,10 @@ fn arr32(b: &[u8], o: usize) -> [u8; 32] {
 }
 
 fn header_of(state: &[u8]) -> Result<Vec<u8>, Error> {
-    if state.len() < HEADER_LEN || state[O_MAGIC..O_MAGIC + 4] != MAGIC || state[O_VERSION] != VERSION {
+    if state.len() < HEADER_LEN
+        || state[O_MAGIC..O_MAGIC + 4] != MAGIC
+        || state[O_VERSION] != VERSION
+    {
         return Err(Error::BadState);
     }
     let log = state.len() - HEADER_LEN;
@@ -151,7 +154,9 @@ fn header_of(state: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 fn entries(state: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
-    state[HEADER_LEN..].chunks_exact(ENTRY).map(|e| (e[0], &e[1..]))
+    state[HEADER_LEN..]
+        .chunks_exact(ENTRY)
+        .map(|e| (e[0], &e[1..]))
 }
 
 fn entry(tag: u8, a: &[u8; 32], b: &[u8; 32]) -> Vec<u8> {
@@ -207,14 +212,18 @@ fn key_at(b: &[u8], o: usize) -> [u8; KEY] {
 
 fn committee(h: &[u8]) -> (usize, Vec<[u8; KEY]>) {
     let n = h[O_N] as usize;
-    (h[O_T] as usize, (0..n).map(|i| key_at(h, O_KEYS + KEY * i)).collect())
+    (
+        h[O_T] as usize,
+        (0..n).map(|i| key_at(h, O_KEYS + KEY * i)).collect(),
+    )
 }
 
 /// Both halves of a hybrid signature (`hus-hybrid-sig`).
 fn hybrid_verify(key: &[u8; KEY], sig: &[u8], msg: &[u8], env: &impl Env) -> bool {
     let (ek, pk) = key.split_at(32);
     let (es, ps) = sig.split_at(64);
-    env.ed25519_verify(ek.try_into().unwrap(), es.try_into().unwrap(), msg) && env.pq_verify(pk.try_into().unwrap(), ps, msg)
+    env.ed25519_verify(ek.try_into().unwrap(), es.try_into().unwrap(), msg)
+        && env.pq_verify(pk.try_into().unwrap(), ps, msg)
 }
 
 /// `sigs` = count (u8) ‖ count × (key index (u8) ‖ hybrid signature (7,920)).
@@ -296,7 +305,9 @@ fn parse_committee(b: &[u8]) -> Result<(u8, Vec<[u8; KEY]>, usize), Error> {
     // lower the threshold.
     let half = |k: &[u8; KEY], h: usize| -> [u8; 32] { k[32 * h..32 * h + 32].try_into().unwrap() };
     for h in 0..2 {
-        if keys.iter().any(|k| half(k, h) == [0; 32]) || (1..n).any(|i| keys[..i].iter().any(|k| half(k, h) == half(&keys[i], h))) {
+        if keys.iter().any(|k| half(k, h) == [0; 32])
+            || (1..n).any(|i| keys[..i].iter().any(|k| half(k, h) == half(&keys[i], h)))
+        {
             return Err(Error::InvalidInput);
         }
     }
@@ -320,7 +331,11 @@ fn bump_nonce(h: &mut [u8]) {
 /// The initial state. `init_data` = scope (32, any bytes) ‖ t ‖ n ‖ n ×
 /// hybrid key (64).
 pub fn init(owner: &[u8; 32], init_data: &[u8]) -> Result<Vec<u8>, Error> {
-    let scope: [u8; 32] = init_data.get(..32).ok_or(Error::InvalidInput)?.try_into().unwrap();
+    let scope: [u8; 32] = init_data
+        .get(..32)
+        .ok_or(Error::InvalidInput)?
+        .try_into()
+        .unwrap();
     let (t, keys, used) = parse_committee(&init_data[32..])?;
     if 32 + used != init_data.len() {
         return Err(Error::InvalidInput);
@@ -351,7 +366,12 @@ pub fn enroll(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     if count >= tree::CAPACITY {
         return Err(Error::TreeFull);
     }
-    check_signatures(&h, &enroll_message(me, count, &identity, &record), &body[64..], env)?;
+    check_signatures(
+        &h,
+        &enroll_message(me, count, &identity, &record),
+        &body[64..],
+        env,
+    )?;
     if entries(state).any(|(tag, e)| tag == TAG_ENROLL && e[..32] == identity) {
         return Err(Error::Duplicate);
     }
@@ -361,7 +381,10 @@ pub fn enroll(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     set_root(&mut h, &digest_to_bytes(&root));
     h[O_COUNT..O_COUNT + 4].copy_from_slice(&(count + 1).to_le_bytes());
     bump_entries(&mut h, 1);
-    Ok(Update { header: h, append: entry(TAG_ENROLL, &identity, &record) })
+    Ok(Update {
+        header: h,
+        append: entry(TAG_ENROLL, &identity, &record),
+    })
 }
 
 /// `body` = leaf index (u32) ‖ 20 sibling hashes (leaf upwards) ‖ signatures.
@@ -400,7 +423,10 @@ pub fn revoke(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     bump_entries(&mut h, 1);
     let mut idx = [0u8; 32];
     idx[..4].copy_from_slice(&index.to_le_bytes());
-    Ok(Update { header: h, append: entry(TAG_REVOKE, &idx, &[0; 32]) })
+    Ok(Update {
+        header: h,
+        append: entry(TAG_REVOKE, &idx, &[0; 32]),
+    })
 }
 
 /// `body` = t ‖ n ‖ n × key ‖ signatures of the current committee.
@@ -411,7 +437,10 @@ pub fn rotate(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     check_signatures(&h, &rotate_message(me, nonce, t, &keys), &body[used..], env)?;
     set_committee(&mut h, t, &keys);
     bump_nonce(&mut h);
-    Ok(Update { header: h, append: Vec::new() })
+    Ok(Update {
+        header: h,
+        append: Vec::new(),
+    })
 }
 
 /// `body` = public (root ‖ scope ‖ nullifier ‖ signal, 4 × 32) ‖ proof.
@@ -421,7 +450,12 @@ pub fn signup(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error
         return Err(Error::InvalidInput);
     }
     let public: &[u8; 128] = body[..128].try_into().unwrap();
-    let (root, scope, nullifier, signal) = (arr32(public, 0), arr32(public, 32), arr32(public, 64), arr32(public, 96));
+    let (root, scope, nullifier, signal) = (
+        arr32(public, 0),
+        arr32(public, 32),
+        arr32(public, 64),
+        arr32(public, 96),
+    );
     // Root and nullifier are digests; scope and signal any 32 bytes.
     let _ = canonical(&root)?;
     let _ = canonical(&nullifier)?;
@@ -438,7 +472,10 @@ pub fn signup(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error
         return Err(Error::InvalidProof);
     }
     bump_entries(&mut h, 1);
-    Ok(Update { header: h, append: entry(TAG_SIGNUP, &nullifier, &signal) })
+    Ok(Update {
+        header: h,
+        append: entry(TAG_SIGNUP, &nullifier, &signal),
+    })
 }
 
 /// Reading: the committee's threshold and keys, in signature-index order.
@@ -467,7 +504,10 @@ pub fn leaves(state: &[u8]) -> Result<Vec<[u8; 32]>, Error> {
 /// Nullifiers and their signals, in sign-up order.
 pub fn signups(state: &[u8]) -> Result<Vec<([u8; 32], [u8; 32])>, Error> {
     header_of(state)?;
-    Ok(entries(state).filter(|(t, _)| *t == TAG_SIGNUP).map(|(_, e)| (arr32(e, 0), arr32(e, 32))).collect())
+    Ok(entries(state)
+        .filter(|(t, _)| *t == TAG_SIGNUP)
+        .map(|(_, e)| (arr32(e, 0), arr32(e, 32)))
+        .collect())
 }
 
 pub fn root(state: &[u8]) -> Result<[u8; 32], Error> {
@@ -498,6 +538,11 @@ pub fn identity_commitment(secret: &Digest) -> [u8; 32] {
 /// The membership check behind [`Env::verify_membership`]: `public` = root ‖
 /// scope ‖ nullifier ‖ signal, `proof` a `hus_membership` proof.
 pub fn verify_proof(public: &[u8; 128], proof: &[u8]) -> bool {
-    let p = hus_membership::Public { root: arr32(public, 0), scope: arr32(public, 32), nullifier: arr32(public, 64), signal: arr32(public, 96) };
+    let p = hus_membership::Public {
+        root: arr32(public, 0),
+        scope: arr32(public, 32),
+        nullifier: arr32(public, 64),
+        signal: arr32(public, 96),
+    };
     hus_membership::verify(&p, proof)
 }

@@ -77,7 +77,11 @@ pub fn encode(polar: &Polar, p: &IrisCodeParams) -> Result<IrisCode, IrisError> 
     if polar.rows != p.polar_rows || polar.cols != p.polar_cols {
         return Err(IrisError::BadParams);
     }
-    let (cols, band, stride) = (polar.cols, polar.rows / p.code_rows, polar.cols / p.code_cols);
+    let (cols, band, stride) = (
+        polar.cols,
+        polar.rows / p.code_rows,
+        polar.cols / p.code_cols,
+    );
 
     // Complex Gabor taps; the real part is made zero-mean so the overall
     // brightness of the band doesn't leak into the bits (the imaginary part

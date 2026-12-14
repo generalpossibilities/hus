@@ -142,9 +142,14 @@ impl ModalitySelection {
                 }
             }
         }
-        let configs: Vec<ModalityConfig> =
-            modalities.iter().map(|m| ModalityConfig::for_modality(*m)).collect();
-        Ok(Self { modalities, configs })
+        let configs: Vec<ModalityConfig> = modalities
+            .iter()
+            .map(|m| ModalityConfig::for_modality(*m))
+            .collect();
+        Ok(Self {
+            modalities,
+            configs,
+        })
     }
 
     /// Both modalities with their default configs.
@@ -166,7 +171,10 @@ impl ModalitySelection {
             }
         }
         let modalities: Vec<Modality> = configs.iter().map(|c| c.modality).collect();
-        Ok(Self { modalities, configs })
+        Ok(Self {
+            modalities,
+            configs,
+        })
     }
 
     pub fn modalities(&self) -> &[Modality] {
@@ -260,12 +268,18 @@ mod tests {
             assert_eq!(Modality::from_id(m.id()), Ok(*m));
         }
         for gone in [0u8, 2, 4, 5, 6] {
-            assert!(Modality::from_id(gone).is_err(), "id {gone} must stay retired");
+            assert!(
+                Modality::from_id(gone).is_err(),
+                "id {gone} must stay retired"
+            );
         }
     }
 
     #[test]
     fn both_modalities_must_pass() {
-        assert_eq!(ModalitySelection::iris_and_fingerprint().required_passing(), 2);
+        assert_eq!(
+            ModalitySelection::iris_and_fingerprint().required_passing(),
+            2
+        );
     }
 }

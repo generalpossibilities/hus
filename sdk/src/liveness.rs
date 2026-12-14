@@ -218,7 +218,10 @@ mod tests {
         assert!(s.finalize().passed);
 
         let flat = RawCapture {
-            meta: CaptureMeta { modality: Modality::Fingerprint, ..good.meta.clone() },
+            meta: CaptureMeta {
+                modality: Modality::Fingerprint,
+                ..good.meta.clone()
+            },
             data: alloc::vec![0x80; good.data.len()],
         };
         let mut s = create_fingerprint_session(&[]);

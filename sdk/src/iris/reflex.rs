@@ -85,7 +85,11 @@ pub fn light_schedule(nonce: &[u8; 32], frames: usize, frame_ms: u32) -> LightSc
             block += 1;
         }
         let r = u16::from_le_bytes([rand.pop().unwrap(), rand.pop().unwrap()]) as u32;
-        let (lo, hi) = if state { (MIN_STEP_MS, MAX_STEP_MS) } else { (MIN_DARK_MS, MAX_DARK_MS) };
+        let (lo, hi) = if state {
+            (MIN_STEP_MS, MAX_STEP_MS)
+        } else {
+            (MIN_DARK_MS, MAX_DARK_MS)
+        };
         let ms = lo + r % (hi - lo + 1);
         let n = ((ms + frame_ms / 2) / frame_ms).max(1) as usize;
         for _ in 0..n.min(frames - on.len()) {
@@ -125,10 +129,17 @@ pub fn pupil_follows(schedule: &LightSchedule, ratios: &[Option<f32>]) -> Result
     }
     let ms = schedule.frame_ms as usize;
     let mean = |from: usize, to: usize| -> Option<f32> {
-        let v: Vec<f32> = ratios[from.min(n)..to.min(n)].iter().flatten().copied().collect();
+        let v: Vec<f32> = ratios[from.min(n)..to.min(n)]
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
         (!v.is_empty()).then(|| v.iter().sum::<f32>() / v.len() as f32)
     };
-    let (from, to) = (RESPONSE_FROM_MS as usize / ms, RESPONSE_TO_MS as usize / ms + 1);
+    let (from, to) = (
+        RESPONSE_FROM_MS as usize / ms,
+        RESPONSE_TO_MS as usize / ms + 1,
+    );
     let mut onsets = 0;
     for t in 1..n {
         if schedule.on[t] == schedule.on[t - 1] || t + to > n {
@@ -136,7 +147,11 @@ pub fn pupil_follows(schedule: &LightSchedule, ratios: &[Option<f32>]) -> Result
         }
         let base = mean(t.saturating_sub(250 / ms + 1), t);
         // Dilation is slower: look a little later after the light goes off.
-        let (f, e) = if schedule.on[t] { (from, to) } else { (2 * from, (2 * to).min(n - t)) };
+        let (f, e) = if schedule.on[t] {
+            (from, to)
+        } else {
+            (2 * from, (2 * to).min(n - t))
+        };
         let resp = mean(t + f, t + e);
         let change = match (base, resp) {
             (Some(b), Some(r)) if b > 0.0 => (b - r) / b,
@@ -144,11 +159,17 @@ pub fn pupil_follows(schedule: &LightSchedule, ratios: &[Option<f32>]) -> Result
         };
         if schedule.on[t] {
             if change < MIN_CONSTRICTION {
-                return Err(ReflexError::NoConstriction { onset: t, constriction: change });
+                return Err(ReflexError::NoConstriction {
+                    onset: t,
+                    constriction: change,
+                });
             }
             onsets += 1;
         } else if -change < MIN_DILATION {
-            return Err(ReflexError::NoDilation { offset: t, dilation: -change });
+            return Err(ReflexError::NoDilation {
+                offset: t,
+                dilation: -change,
+            });
         }
     }
     if onsets < MIN_ONSETS {
@@ -157,7 +178,10 @@ pub fn pupil_follows(schedule: &LightSchedule, ratios: &[Option<f32>]) -> Result
     let correlation = correlation(schedule, ratios);
     let delay = best_delay_ms(schedule, ratios);
     if correlation < MIN_CORRELATION || !(MIN_DELAY_MS..=MAX_DELAY_MS).contains(&delay) {
-        return Err(ReflexError::WrongTiming { correlation, delay_ms: delay });
+        return Err(ReflexError::WrongTiming {
+            correlation,
+            delay_ms: delay,
+        });
     }
     Ok(())
 }
@@ -189,18 +213,28 @@ fn correlation_at(schedule: &LightSchedule, ratios: &[Option<f32>], delay: usize
     let ms = schedule.frame_ms as usize;
     let mut level = 0.0f32;
     let expected = (0..schedule.on.len()).map(|i| {
-        let target = if i >= delay && schedule.on[i - delay] { 1.0 } else { 0.0 };
+        let target = if i >= delay && schedule.on[i - delay] {
+            1.0
+        } else {
+            0.0
+        };
         let tau = if target > level { 250.0 } else { 600.0 };
         level += (target - level) * (1.0 - libm::expf(-(ms as f32) / tau));
         level
     });
-    let pairs: Vec<(f32, f32)> = expected.zip(ratios).filter_map(|(e, r)| r.map(|r| (e, -r))).collect();
+    let pairs: Vec<(f32, f32)> = expected
+        .zip(ratios)
+        .filter_map(|(e, r)| r.map(|r| (e, -r)))
+        .collect();
     pearson(&pairs)
 }
 
 fn pearson(p: &[(f32, f32)]) -> f32 {
     let n = p.len() as f32;
-    let (mx, my) = (p.iter().map(|a| a.0).sum::<f32>() / n, p.iter().map(|a| a.1).sum::<f32>() / n);
+    let (mx, my) = (
+        p.iter().map(|a| a.0).sum::<f32>() / n,
+        p.iter().map(|a| a.1).sum::<f32>() / n,
+    );
     let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
     for (x, y) in p {
         sxy += (x - mx) * (y - my);
@@ -257,7 +291,11 @@ mod tests {
         for seed in 0..40u8 {
             let s = light_schedule(&[seed; 32], FRAMES, FRAME_MS);
             assert!(s.onsets().count() >= MIN_ONSETS);
-            assert_eq!(pupil_follows(&s, &live_pupil(&s.on, seed as u64 + 1)), Ok(()), "seed {seed}");
+            assert_eq!(
+                pupil_follows(&s, &live_pupil(&s.on, seed as u64 + 1)),
+                Ok(()),
+                "seed {seed}"
+            );
         }
     }
 
@@ -265,8 +303,13 @@ mod tests {
     fn a_print_or_a_glass_eye_does_not_react() {
         let s = light_schedule(&[1; 32], FRAMES, FRAME_MS);
         let mut rng = Noise(5);
-        let still: Vec<Option<f32>> = (0..FRAMES).map(|_| Some(0.40 + 0.004 * rng.next())).collect();
-        assert!(matches!(pupil_follows(&s, &still), Err(ReflexError::NoConstriction { .. })));
+        let still: Vec<Option<f32>> = (0..FRAMES)
+            .map(|_| Some(0.40 + 0.004 * rng.next()))
+            .collect();
+        assert!(matches!(
+            pupil_follows(&s, &still),
+            Err(ReflexError::NoConstriction { .. })
+        ));
     }
 
     #[test]
@@ -301,10 +344,22 @@ mod tests {
             let live = pupil_follows(&s, &live_pupil(&s.on, seed as u64 + 1));
             let other = light_schedule(&[seed + 100; 32], FRAMES, FRAME_MS);
             let replay = pupil_follows(&s, &live_pupil(&other.on, seed as u64));
-            let pulse: Vec<bool> = (0..FRAMES).map(|i| (i / (30 + seed as usize)) % 2 == 1).collect();
+            let pulse: Vec<bool> = (0..FRAMES)
+                .map(|i| (i / (30 + seed as usize)) % 2 == 1)
+                .collect();
             let p = pupil_follows(&s, &live_pupil(&pulse, 9));
-            let c = (correlation(&s, &live_pupil(&s.on, seed as u64 + 1)), correlation(&s, &live_pupil(&other.on, seed as u64)), best_delay_ms(&s, &live_pupil(&s.on, seed as u64 + 1)), best_delay_ms(&s, &live_pupil(&other.on, seed as u64)));
-            std::println!("{seed}: {c:.2?} live {} replay {} pulse {}", live.is_ok(), replay.is_ok(), p.is_ok());
+            let c = (
+                correlation(&s, &live_pupil(&s.on, seed as u64 + 1)),
+                correlation(&s, &live_pupil(&other.on, seed as u64)),
+                best_delay_ms(&s, &live_pupil(&s.on, seed as u64 + 1)),
+                best_delay_ms(&s, &live_pupil(&other.on, seed as u64)),
+            );
+            std::println!(
+                "{seed}: {c:.2?} live {} replay {} pulse {}",
+                live.is_ok(),
+                replay.is_ok(),
+                p.is_ok()
+            );
         }
     }
 
@@ -319,15 +374,31 @@ mod tests {
             if a.on[i] == a.on[i - 1] {
                 run += 1;
             } else {
-                let (lo, hi) = if a.on[i - 1] { (MIN_STEP_MS, MAX_STEP_MS) } else { (MIN_DARK_MS, MAX_DARK_MS) };
-                assert!(run * FRAME_MS >= lo - FRAME_MS && run * FRAME_MS <= hi + FRAME_MS, "{run}");
+                let (lo, hi) = if a.on[i - 1] {
+                    (MIN_STEP_MS, MAX_STEP_MS)
+                } else {
+                    (MIN_DARK_MS, MAX_DARK_MS)
+                };
+                assert!(
+                    run * FRAME_MS >= lo - FRAME_MS && run * FRAME_MS <= hi + FRAME_MS,
+                    "{run}"
+                );
                 run = 1;
             }
         }
         // Wrong length, too few frames.
-        assert_eq!(pupil_follows(&a, &[Some(0.4); 10]), Err(ReflexError::BadSequence));
+        assert_eq!(
+            pupil_follows(&a, &[Some(0.4); 10]),
+            Err(ReflexError::BadSequence)
+        );
         let short = light_schedule(&[5; 32], 200, FRAME_MS);
-        assert_eq!(pupil_follows(&short, &live_pupil(&short.on, 1)), Err(ReflexError::BadSequence));
-        assert_eq!(pupil_follows(&a, &alloc::vec![None; FRAMES]), Err(ReflexError::TooFewFrames));
+        assert_eq!(
+            pupil_follows(&short, &live_pupil(&short.on, 1)),
+            Err(ReflexError::BadSequence)
+        );
+        assert_eq!(
+            pupil_follows(&a, &alloc::vec![None; FRAMES]),
+            Err(ReflexError::TooFewFrames)
+        );
     }
 }

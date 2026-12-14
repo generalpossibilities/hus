@@ -104,7 +104,8 @@ pub fn prove_projected(
 /// SHA-256 of the proving keys [`ProverKey::load`] accepts: the current
 /// setup's `keep/pk.bin` (dev setup, single party; replaced by the
 /// multi-party setup's key).
-pub const PROVING_KEY_SHA256: &[&str] = &["37ed630e4767c87240768dd3a9f761d1135c87b94e9a01ad06b33207105efc18"];
+pub const PROVING_KEY_SHA256: &[&str] =
+    &["37ed630e4767c87240768dd3a9f761d1135c87b94e9a01ad06b33207105efc18"];
 
 /// A proving key checked by hash. Checking every curve point of the 17 MB
 /// key takes close to a minute (several on a phone); a key whose SHA-256
@@ -122,14 +123,22 @@ impl ProverKey {
             let _ = write!(hex, "{b:02x}");
         }
         if !PROVING_KEY_SHA256.contains(&hex.as_str()) {
-            return Err(SdkError::CryptoError { reason: "proving key is not the pinned one" });
+            return Err(SdkError::CryptoError {
+                reason: "proving key is not the pinned one",
+            });
         }
         ProvingKey::<Bn254>::deserialize_uncompressed_unchecked(bytes)
             .map(ProverKey)
-            .map_err(|_| SdkError::CryptoError { reason: "PK deserialize failed" })
+            .map_err(|_| SdkError::CryptoError {
+                reason: "PK deserialize failed",
+            })
     }
 
-    pub fn prove(&self, v_obf: &[f32], binding: &[u8; 32]) -> Result<(Vec<u8>, [u8; 32]), SdkError> {
+    pub fn prove(
+        &self,
+        v_obf: &[f32],
+        binding: &[u8; 32],
+    ) -> Result<(Vec<u8>, [u8; 32]), SdkError> {
         prove_with(&self.0, v_obf, binding)
     }
 }
@@ -221,8 +230,8 @@ pub fn verify_projected(
             reason: "proof deserialize failed",
         })?;
 
-    let public_comm = Fr::deserialize_uncompressed(&commitment[..])
-        .map_err(|_| SdkError::CryptoError {
+    let public_comm =
+        Fr::deserialize_uncompressed(&commitment[..]).map_err(|_| SdkError::CryptoError {
             reason: "commitment deserialize failed",
         })?;
 
@@ -230,8 +239,7 @@ pub fn verify_projected(
     if v_obf.len() > MAX_PROJ_DIM {
         return Ok(false);
     }
-    let mut public_inputs =
-        core::iter::once(public_comm).collect::<alloc::vec::Vec<_>>();
+    let mut public_inputs = core::iter::once(public_comm).collect::<alloc::vec::Vec<_>>();
     public_inputs.extend(v_obf_i64_to_frs(v_obf));
     public_inputs.push(binding_fr(binding)?);
 
@@ -297,15 +305,10 @@ mod tests {
     }
 
     fn to_fixed(v: &[f32]) -> Vec<i64> {
-        v.iter()
-            .map(|x| (*x as f64 * 1_000_000.0) as i64)
-            .collect()
+        v.iter().map(|x| (*x as f64 * 1_000_000.0) as i64).collect()
     }
 
-    fn run_roundtrip(
-        v_obf_input: &[f32],
-        wrong_comm: Option<[u8; 32]>,
-    ) -> bool {
+    fn run_roundtrip(v_obf_input: &[f32], wrong_comm: Option<[u8; 32]>) -> bool {
         run_roundtrip_bound(v_obf_input, wrong_comm, Fr::from(7u64), Fr::from(7u64))
     }
 
@@ -376,8 +379,14 @@ mod tests {
         let b = binding_fr(&proof_binding(b"owner-B", b"challenge-1")).unwrap();
         let a2 = binding_fr(&proof_binding(b"owner-A", b"challenge-2")).unwrap();
         assert!(run_roundtrip_bound(&[0.5f32; 2], None, a, a));
-        assert!(!run_roundtrip_bound(&[0.5f32; 2], None, a, b), "another owner");
-        assert!(!run_roundtrip_bound(&[0.5f32; 2], None, a, a2), "another challenge");
+        assert!(
+            !run_roundtrip_bound(&[0.5f32; 2], None, a, b),
+            "another owner"
+        );
+        assert!(
+            !run_roundtrip_bound(&[0.5f32; 2], None, a, a2),
+            "another challenge"
+        );
     }
 
     #[test]
@@ -392,13 +401,28 @@ mod tests {
         let b = [2u8; 32];
         let v = [3i64, -4];
         let base = attestation_challenge("0:AB", 1, &c, &v, b"proof", &b);
-        assert_eq!(base, attestation_challenge(" 0:ab ", 1, &c, &v, b"proof", &b));
+        assert_eq!(
+            base,
+            attestation_challenge(" 0:ab ", 1, &c, &v, b"proof", &b)
+        );
         assert_ne!(base, attestation_challenge("0:ac", 1, &c, &v, b"proof", &b));
         assert_ne!(base, attestation_challenge("0:ab", 2, &c, &v, b"proof", &b));
-        assert_ne!(base, attestation_challenge("0:ab", 1, &[9; 32], &v, b"proof", &b));
-        assert_ne!(base, attestation_challenge("0:ab", 1, &c, &[3, -5], b"proof", &b));
-        assert_ne!(base, attestation_challenge("0:ab", 1, &c, &v, b"proof!", &b));
-        assert_ne!(base, attestation_challenge("0:ab", 1, &c, &v, b"proof", &[9; 32]));
+        assert_ne!(
+            base,
+            attestation_challenge("0:ab", 1, &[9; 32], &v, b"proof", &b)
+        );
+        assert_ne!(
+            base,
+            attestation_challenge("0:ab", 1, &c, &[3, -5], b"proof", &b)
+        );
+        assert_ne!(
+            base,
+            attestation_challenge("0:ab", 1, &c, &v, b"proof!", &b)
+        );
+        assert_ne!(
+            base,
+            attestation_challenge("0:ab", 1, &c, &v, b"proof", &[9; 32])
+        );
     }
 
     /// C1: the proof must bind v_obf itself — a proof made for one vector

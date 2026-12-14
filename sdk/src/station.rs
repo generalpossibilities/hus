@@ -106,7 +106,13 @@ pub fn station_challenge(registry: &[u8; 64], record_commitment: &[u8; 32]) -> [
 /// the one slot and the one fresh scan, and it expires, so an enrolment's
 /// evidence ([`station_challenge`]), an old scan or a consent for another
 /// slot can't stand in for it. Nodes accept a consent valid for at most a day.
-pub fn self_removal_challenge(registry: &[u8; 64], index: u32, slot: &[u8; 32], scan: &[u8; 32], expires: u64) -> [u8; 32] {
+pub fn self_removal_challenge(
+    registry: &[u8; 64],
+    index: u32,
+    slot: &[u8; 32],
+    scan: &[u8; 32],
+    expires: u64,
+) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(b"HUS-SELF-REMOVE-v1");
@@ -135,9 +141,18 @@ struct EyeResult {
     correlation: f32,
 }
 
-fn eye(frames: &[GrayImage], k: usize, nonce: &[u8; 32], frame_ms: u32, params: &IrisCodeParams) -> Result<EyeResult, StationError> {
+fn eye(
+    frames: &[GrayImage],
+    k: usize,
+    nonce: &[u8; 32],
+    frame_ms: u32,
+    params: &IrisCodeParams,
+) -> Result<EyeResult, StationError> {
     // 1. The reflex: the pupil-to-iris ratio of every frame.
-    let ratios: Vec<Option<f32>> = frames.iter().map(|f| segment(f).ok().map(|s| s.pupil.r / s.iris.r)).collect();
+    let ratios: Vec<Option<f32>> = frames
+        .iter()
+        .map(|f| segment(f).ok().map(|s| s.pupil.r / s.iris.r))
+        .collect();
     let schedule = light_schedule(nonce, frames.len(), frame_ms);
     pupil_follows(&schedule, &ratios).map_err(|error| StationError::Reflex { eye: k, error })?;
     let corr = correlation(&schedule, &ratios);
@@ -157,20 +172,34 @@ fn eye(frames: &[GrayImage], k: usize, nonce: &[u8; 32], frame_ms: u32, params: 
             Err(e) => last_err = e,
         }
     }
-    let (code, valid_fraction) = best.ok_or(StationError::Iris { eye: k, error: last_err })?;
+    let (code, valid_fraction) = best.ok_or(StationError::Iris {
+        eye: k,
+        error: last_err,
+    })?;
 
     // 3. The lens check: most constricted against most dilated.
     let by_ratio = |pick_max: bool| {
         usable.iter().copied().max_by(|&a, &b| {
             let (x, y) = (ratios[a].unwrap(), ratios[b].unwrap());
-            if pick_max { x.total_cmp(&y) } else { y.total_cmp(&x) }
+            if pick_max {
+                x.total_cmp(&y)
+            } else {
+                y.total_cmp(&x)
+            }
         })
     };
     let lens = match (by_ratio(false), by_ratio(true)) {
-        (Some(c), Some(d)) => texture_follows_pupil(&frames[c], &frames[d], params).unwrap_or(LensCheck::Inconclusive),
+        (Some(c), Some(d)) => {
+            texture_follows_pupil(&frames[c], &frames[d], params).unwrap_or(LensCheck::Inconclusive)
+        }
         _ => LensCheck::Inconclusive,
     };
-    Ok(EyeResult { code, valid_fraction, lens, correlation: corr })
+    Ok(EyeResult {
+        code,
+        valid_fraction,
+        lens,
+        correlation: corr,
+    })
 }
 
 /// The whole station pipeline (see the module notes).
@@ -187,8 +216,20 @@ pub fn seal_enrolment(
         return Err(StationError::Shape);
     }
     let params = IrisCodeParams::default();
-    let e0 = eye(input.eyes[0], 0, &input.session_nonce, input.frame_ms, &params)?;
-    let e1 = eye(input.eyes[1], 1, &input.session_nonce, input.frame_ms, &params)?;
+    let e0 = eye(
+        input.eyes[0],
+        0,
+        &input.session_nonce,
+        input.frame_ms,
+        &params,
+    )?;
+    let e1 = eye(
+        input.eyes[1],
+        1,
+        &input.session_nonce,
+        input.frame_ms,
+        &params,
+    )?;
     {
         let b = e0.code.bits();
         if (b.rows(), b.row_bits()) != (layout.iris_rows, layout.iris_row_bits) {
@@ -196,7 +237,10 @@ pub fn seal_enrolment(
         }
     }
 
-    let empty = MccTemplate { words: layout.mcc.words(), cylinders: alloc::vec![alloc::vec![0u64; layout.mcc.words()]; layout.mcc.max_cylinders] };
+    let empty = MccTemplate {
+        words: layout.mcc.words(),
+        cylinders: alloc::vec![alloc::vec![0u64; layout.mcc.words()]; layout.mcc.max_cylinders],
+    };
     let mut fingers = Vec::with_capacity(layout.fingers);
     let mut missing_finger = false;
     for (k, f) in input.fingers.iter().enumerate() {
@@ -206,7 +250,8 @@ pub fn seal_enrolment(
                 fingers.push(empty.clone());
             }
             Some(img) => {
-                let t = fingerprint_template(img).map_err(|error| StationError::Finger { finger: k, error })?;
+                let t = fingerprint_template(img)
+                    .map_err(|error| StationError::Finger { finger: k, error })?;
                 fingers.push(mcc_template(t.minutiae(), &layout.mcc));
             }
         }
@@ -227,7 +272,13 @@ pub fn seal_enrolment(
     record.extend(sealed.to_bytes());
     let commitment = record_commitment(registry, &record);
     let challenge = station_challenge(registry, &commitment);
-    Ok(Sealed { record, commitment, challenge, report, signals })
+    Ok(Sealed {
+        record,
+        commitment,
+        challenge,
+        report,
+        signals,
+    })
 }
 
 /// Synthetic reflex sessions, for tests and demos (feature `synth`).
@@ -258,7 +309,13 @@ pub mod synth {
     /// One eye's frames for a ratio sequence (`None` renders a closed eye):
     /// a living iris, the same behind a patterned lens, or a print (the
     /// pupil doesn't move).
-    pub fn frames(tex: &Texture, ratios: &[Option<f32>], lens: bool, still: bool, noise_seed: u64) -> Vec<Vec<u8>> {
+    pub fn frames(
+        tex: &Texture,
+        ratios: &[Option<f32>],
+        lens: bool,
+        still: bool,
+        noise_seed: u64,
+    ) -> Vec<Vec<u8>> {
         ratios
             .iter()
             .enumerate()
@@ -267,7 +324,13 @@ pub mod synth {
                 sc.noise_seed = noise_seed + i as u64;
                 match r {
                     None => sc.upper_lid = Some(sc.iris.y + sc.iris.r),
-                    Some(r) => sc.pupil.r = if still { 0.40 * sc.iris.r } else { r * sc.iris.r },
+                    Some(r) => {
+                        sc.pupil.r = if still {
+                            0.40 * sc.iris.r
+                        } else {
+                            r * sc.iris.r
+                        }
+                    }
                 }
                 if lens {
                     render_lens(tex, &sc, 20.0)
@@ -279,7 +342,14 @@ pub mod synth {
     }
 
     /// Both eyes' sessions for the light schedule of `nonce`.
-    pub fn session(eye_seeds: [u64; 2], nonce: &[u8; 32], frame_ms: u32, n: usize, lens: bool, noise_seed: u64) -> [Vec<Vec<u8>>; 2] {
+    pub fn session(
+        eye_seeds: [u64; 2],
+        nonce: &[u8; 32],
+        frame_ms: u32,
+        n: usize,
+        lens: bool,
+        noise_seed: u64,
+    ) -> [Vec<Vec<u8>>; 2] {
         let ratios = live_ratios(&light_schedule(nonce, n, frame_ms).on, frame_ms);
         eye_seeds.map(|t| frames(&Texture::new(t), &ratios, lens, false, noise_seed))
     }
@@ -298,7 +368,13 @@ mod tests {
     const FRAMES: usize = 250; // 12.5 s
 
     fn finger(seed: u64) -> Vec<u8> {
-        impression(&master(seed), &Press { seed, ..Press::clean() })
+        impression(
+            &master(seed),
+            &Press {
+                seed,
+                ..Press::clean()
+            },
+        )
     }
 
     struct Setup {
@@ -310,19 +386,60 @@ mod tests {
     }
 
     fn setup() -> Setup {
-        let layout = Layout { fingers: 2, ..Layout::default() };
+        let layout = Layout {
+            fingers: 2,
+            ..Layout::default()
+        };
         let mut e = crate::mpc::rss::Engine::new([1; 32]);
         let (pk, _) = crate::mpc::custody::dkg(&mut e, &[2; 32], [3; 32]).unwrap();
-        Setup { layout, pk, cipher: RecordCipher::RECORDS, registry: [7; 64], nonce: [9; 32] }
+        Setup {
+            layout,
+            pk,
+            cipher: RecordCipher::RECORDS,
+            registry: [7; 64],
+            nonce: [9; 32],
+        }
     }
 
-    fn run(s: &Setup, eye_px: &[Vec<Vec<u8>>; 2], fingers: &[Option<Vec<u8>>], agent: bool) -> Result<Sealed, StationError> {
+    fn run(
+        s: &Setup,
+        eye_px: &[Vec<Vec<u8>>; 2],
+        fingers: &[Option<Vec<u8>>],
+        agent: bool,
+    ) -> Result<Sealed, StationError> {
         let sc = Scene::standard();
-        let imgs: Vec<Vec<GrayImage>> = eye_px.iter().map(|f| f.iter().map(|p| GrayImage::new(sc.width, sc.height, p).unwrap()).collect()).collect();
-        let fimgs: Vec<Option<FingerImage>> = fingers.iter().map(|f| f.as_ref().map(|p| FingerImage::new(IMP_W, IMP_H, p).unwrap())).collect();
-        let input = StationInput { session_nonce: s.nonce, frame_ms: FRAME_MS, eyes: [&imgs[0], &imgs[1]], fingers: &fimgs, agent_flag: agent };
+        let imgs: Vec<Vec<GrayImage>> = eye_px
+            .iter()
+            .map(|f| {
+                f.iter()
+                    .map(|p| GrayImage::new(sc.width, sc.height, p).unwrap())
+                    .collect()
+            })
+            .collect();
+        let fimgs: Vec<Option<FingerImage>> = fingers
+            .iter()
+            .map(|f| {
+                f.as_ref()
+                    .map(|p| FingerImage::new(IMP_W, IMP_H, p).unwrap())
+            })
+            .collect();
+        let input = StationInput {
+            session_nonce: s.nonce,
+            frame_ms: FRAME_MS,
+            eyes: [&imgs[0], &imgs[1]],
+            fingers: &fimgs,
+            agent_flag: agent,
+        };
         let mut rng = rand::rngs::StdRng::seed_from_u64(11);
-        seal_enrolment(&input, &s.layout, &[0x42; 32], &s.registry, &s.pk, &s.cipher, &mut rng)
+        seal_enrolment(
+            &input,
+            &s.layout,
+            &[0x42; 32],
+            &s.registry,
+            &s.pk,
+            &s.cipher,
+            &mut rng,
+        )
     }
 
     #[test]
@@ -331,14 +448,20 @@ mod tests {
         let light = light_schedule(&s.nonce, FRAMES, FRAME_MS).on;
         let ratios = live_ratios(&light, FRAME_MS);
         let (t0, t1) = (Texture::new(700), Texture::new(701));
-        let living = [frames(&t0, &ratios, false, false, 100), frames(&t1, &ratios, false, false, 100)];
+        let living = [
+            frames(&t0, &ratios, false, false, 100),
+            frames(&t1, &ratios, false, false, 100),
+        ];
         let fingers = vec![Some(finger(9800)), Some(finger(9801))];
 
         // A living person: sealed, nothing to flag.
         let out = run(&s, &living, &fingers, false).unwrap();
         assert_eq!(out.report.reasons, 0, "{:?}", out.signals);
         assert_eq!(&out.record[..32], &[0x42; 32]);
-        assert_eq!(CaptureReport::from_bytes(&out.record[32..]), Some(out.report));
+        assert_eq!(
+            CaptureReport::from_bytes(&out.record[32..]),
+            Some(out.report)
+        );
         assert!(Record::from_bytes(&out.record[32 + REPORT_BYTES..]).is_some());
         assert_eq!(out.commitment, record_commitment(&s.registry, &out.record));
 
@@ -347,19 +470,48 @@ mod tests {
             let sc = Scene::standard();
             let flat = |v: &[Vec<u8>]| v.concat();
             let (e0, e1) = (flat(&living[0]), flat(&living[1]));
-            let fb: Vec<u8> = fingers.iter().map(|f| f.clone().unwrap()).collect::<Vec<_>>().concat();
+            let fb: Vec<u8> = fingers
+                .iter()
+                .map(|f| f.clone().unwrap())
+                .collect::<Vec<_>>()
+                .concat();
             let pkb = s.pk.to_bytes();
-            let (mut rec, mut len, mut com, mut reasons) = (core::ptr::null_mut::<u8>(), 0usize, [0u8; 32], 9u8);
-            let call = |frames: u32, rec: &mut *mut u8, len: &mut usize, com: &mut [u8; 32], reasons: &mut u8| {
+            let (mut rec, mut len, mut com, mut reasons) =
+                (core::ptr::null_mut::<u8>(), 0usize, [0u8; 32], 9u8);
+            let call = |frames: u32,
+                        rec: &mut *mut u8,
+                        len: &mut usize,
+                        com: &mut [u8; 32],
+                        reasons: &mut u8| {
                 crate::ffi::hus_station_seal(
-                    s.nonce.as_ptr(), FRAME_MS, sc.width as u32, sc.height as u32,
-                    e0.as_ptr(), frames, e1.as_ptr(), frames,
-                    IMP_W as u32, IMP_H as u32, fb.as_ptr(), 2, [1u8, 1].as_ptr(), 0,
-                    [0x42u8; 32].as_ptr(), s.registry.as_ptr(), pkb.as_ptr(), pkb.len(),
-                    rec, len, com.as_mut_ptr(), reasons,
+                    s.nonce.as_ptr(),
+                    FRAME_MS,
+                    sc.width as u32,
+                    sc.height as u32,
+                    e0.as_ptr(),
+                    frames,
+                    e1.as_ptr(),
+                    frames,
+                    IMP_W as u32,
+                    IMP_H as u32,
+                    fb.as_ptr(),
+                    2,
+                    [1u8, 1].as_ptr(),
+                    0,
+                    [0x42u8; 32].as_ptr(),
+                    s.registry.as_ptr(),
+                    pkb.as_ptr(),
+                    pkb.len(),
+                    rec,
+                    len,
+                    com.as_mut_ptr(),
+                    reasons,
                 )
             };
-            assert_eq!(call(FRAMES as u32, &mut rec, &mut len, &mut com, &mut reasons), 0);
+            assert_eq!(
+                call(FRAMES as u32, &mut rec, &mut len, &mut com, &mut reasons),
+                0
+            );
             #[allow(unsafe_code)]
             let record = unsafe { core::slice::from_raw_parts(rec, len) }.to_vec();
             crate::ffi::hus_free_buffer(rec as *mut core::ffi::c_void);
@@ -368,7 +520,9 @@ mod tests {
             // A session too short for the reflex check: refused, with a reason.
             assert_eq!(call(40, &mut rec, &mut len, &mut com, &mut reasons), -1);
             #[allow(unsafe_code)]
-            let err = unsafe { std::ffi::CStr::from_ptr(crate::ffi::hus_last_error()) }.to_string_lossy().into_owned();
+            let err = unsafe { std::ffi::CStr::from_ptr(crate::ffi::hus_last_error()) }
+                .to_string_lossy()
+                .into_owned();
             assert!(err.contains("Reflex"), "{err}");
         }
 
@@ -377,12 +531,26 @@ mod tests {
         assert_eq!(out.report.reasons, reason::MISSING_PART | reason::AGENT);
 
         // Patterned lenses: the pupils react, but the print doesn't stretch.
-        let lensed = [frames(&t0, &ratios, true, false, 100), frames(&t1, &ratios, true, false, 100)];
+        let lensed = [
+            frames(&t0, &ratios, true, false, 100),
+            frames(&t1, &ratios, true, false, 100),
+        ];
         let out = run(&s, &lensed, &fingers, false).unwrap();
-        assert_ne!(out.report.reasons & reason::LENS_SUSPECT, 0, "{:?}", out.signals);
+        assert_ne!(
+            out.report.reasons & reason::LENS_SUSPECT,
+            0,
+            "{:?}",
+            out.signals
+        );
 
         // A print or a glass eye: no reflex, refused.
-        let still = [frames(&t0, &ratios, false, true, 100), frames(&t1, &ratios, false, true, 100)];
-        assert!(matches!(run(&s, &still, &fingers, false), Err(StationError::Reflex { eye: 0, .. })));
+        let still = [
+            frames(&t0, &ratios, false, true, 100),
+            frames(&t1, &ratios, false, true, 100),
+        ];
+        assert!(matches!(
+            run(&s, &still, &fingers, false),
+            Err(StationError::Reflex { eye: 0, .. })
+        ));
     }
 }

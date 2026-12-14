@@ -5,8 +5,8 @@
 use super::*;
 use crate::{verify, Attestation, Policy, RevocationList};
 use rcgen::{
-    date_time_ymd, BasicConstraints, Certificate, CertificateParams, CustomExtension, DnType, IsCa, KeyPair,
-    PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384,
+    date_time_ymd, BasicConstraints, Certificate, CertificateParams, CustomExtension, DnType, IsCa,
+    KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384,
 };
 
 // ── Apple's sample ───────────────────────────────────────────
@@ -17,17 +17,29 @@ const GUIDE_CLIENT_DATA: &[u8] = b"example_server_challenge";
 const GUIDE_TIME: i64 = 1_776_800_000; // 2026-04-21, inside the credential certificate's 3 days
 
 fn guide_policy(app: &str) -> ApplePolicy {
-    ApplePolicy { app_ids: vec![app.into()], allow_development: false }
+    ApplePolicy {
+        app_ids: vec![app.into()],
+        allow_development: false,
+    }
 }
 
 #[test]
 fn apples_sample_verifies_under_apples_root() {
-    let v = verify_client_data(GUIDE, GUIDE_CLIENT_DATA, &guide_policy(GUIDE_APP), &TrustAnchors::google(), GUIDE_TIME)
-        .unwrap();
+    let v = verify_client_data(
+        GUIDE,
+        GUIDE_CLIENT_DATA,
+        &guide_policy(GUIDE_APP),
+        &TrustAnchors::google(),
+        GUIDE_TIME,
+    )
+    .unwrap();
     assert_eq!(v.app_id, GUIDE_APP);
     assert!(!v.development);
     // The guide's key identifier, zgSY9YSD+7TaDXssY6WlOPVS1K3Lmk+pFhlcSWE+ZV0=.
-    assert_eq!(v.key_id, "ce0498f58483fbb4da0d7b2c63a5a538f552d4adcb9a4fa916195c49613e655d");
+    assert_eq!(
+        v.key_id,
+        "ce0498f58483fbb4da0d7b2c63a5a538f552d4adcb9a4fa916195c49613e655d"
+    );
 }
 
 #[test]
@@ -39,16 +51,35 @@ fn apples_sample_is_refused_for_another_request_app_or_time() {
         AttestError::ChallengeMismatch
     );
     assert!(matches!(
-        verify_client_data(GUIDE, GUIDE_CLIENT_DATA, &guide_policy("1234567890.com.example.other"), &anchors, GUIDE_TIME),
+        verify_client_data(
+            GUIDE,
+            GUIDE_CLIENT_DATA,
+            &guide_policy("1234567890.com.example.other"),
+            &anchors,
+            GUIDE_TIME
+        ),
         Err(AttestError::App(_))
     ));
     assert!(matches!(
-        verify_client_data(GUIDE, GUIDE_CLIENT_DATA, &p, &anchors, GUIDE_TIME + 30 * 86_400),
+        verify_client_data(
+            GUIDE,
+            GUIDE_CLIENT_DATA,
+            &p,
+            &anchors,
+            GUIDE_TIME + 30 * 86_400
+        ),
         Err(AttestError::Chain(_))
     ));
     // Without Apple's root nothing is trusted.
     assert_eq!(
-        verify_client_data(GUIDE, GUIDE_CLIENT_DATA, &p, &TrustAnchors::for_tests(&[]), GUIDE_TIME).unwrap_err(),
+        verify_client_data(
+            GUIDE,
+            GUIDE_CLIENT_DATA,
+            &p,
+            &TrustAnchors::for_tests(&[]),
+            GUIDE_TIME
+        )
+        .unwrap_err(),
         AttestError::UntrustedRoot
     );
 }
@@ -89,7 +120,13 @@ struct Make {
 
 impl Default for Make {
     fn default() -> Self {
-        Make { app: APP, aaguid: *AAGUID_PRODUCTION, counter: 0, wrong_cred_id: false, challenge: CHALLENGE }
+        Make {
+            app: APP,
+            aaguid: *AAGUID_PRODUCTION,
+            counter: 0,
+            wrong_cred_id: false,
+            challenge: CHALLENGE,
+        }
     }
 }
 
@@ -129,10 +166,14 @@ fn object(m: &Make, inter: &Ca) -> Vec<u8> {
     let ext = [&[0x30, 0x24, 0xa1, 0x22, 0x04, 0x20][..], &nonce].concat();
 
     let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
-    p.distinguished_name.push(DnType::CommonName, hex::encode(cred_id));
+    p.distinguished_name
+        .push(DnType::CommonName, hex::encode(cred_id));
     p.not_before = date_time_ymd(2026, 10, 25);
     p.not_after = date_time_ymd(2026, 10, 28);
-    p.custom_extensions = vec![CustomExtension::from_oid_content(&[1, 2, 840, 113635, 100, 8, 2], ext)];
+    p.custom_extensions = vec![CustomExtension::from_oid_content(
+        &[1, 2, 840, 113635, 100, 8, 2],
+        ext,
+    )];
     let cred = p.signed_by(&key, &inter.cert, &inter.key).unwrap();
 
     let mut o = cbor_head(5, 3);
@@ -167,11 +208,16 @@ fn anchors(w: &World) -> TrustAnchors {
 }
 
 fn policy(dev: bool) -> Policy {
-    Policy::from_json(&format!(r#"{{"apple":{{"app_ids":["{APP}"],"allow_development":{dev}}}}}"#)).unwrap()
+    Policy::from_json(&format!(
+        r#"{{"apple":{{"app_ids":["{APP}"],"allow_development":{dev}}}}}"#
+    ))
+    .unwrap()
 }
 
 fn check(w: &World, m: &Make, dev: bool) -> Result<crate::Verdict, AttestError> {
-    let a = Attestation::AppleAppAttest { object: object(m, &w.inter) };
+    let a = Attestation::AppleAppAttest {
+        object: object(m, &w.inter),
+    };
     // Apple attestations don't depend on Google's revocation list, however old.
     let stale = RevocationList::from_json(br#"{"entries":{}}"#, 0).unwrap();
     verify(&a, &CHALLENGE, &policy(dev), &anchors(w), &stale, NOW)
@@ -189,18 +235,57 @@ fn an_attestation_for_this_request_passes() {
 fn every_rejection() {
     let w = world();
     let cases: Vec<(Make, &str)> = vec![
-        (Make { challenge: [0x11; 32], ..Make::default() }, "challenge"),
-        (Make { app: "ABCDE12345.com.example.other", ..Make::default() }, "app id"),
-        (Make { counter: 1, ..Make::default() }, "counter"),
-        (Make { wrong_cred_id: true, ..Make::default() }, "credential id"),
-        (Make { aaguid: *AAGUID_DEVELOPMENT, ..Make::default() }, "development build"),
-        (Make { aaguid: *b"somethingelse\0\0\0", ..Make::default() }, "aaguid"),
+        (
+            Make {
+                challenge: [0x11; 32],
+                ..Make::default()
+            },
+            "challenge",
+        ),
+        (
+            Make {
+                app: "ABCDE12345.com.example.other",
+                ..Make::default()
+            },
+            "app id",
+        ),
+        (
+            Make {
+                counter: 1,
+                ..Make::default()
+            },
+            "counter",
+        ),
+        (
+            Make {
+                wrong_cred_id: true,
+                ..Make::default()
+            },
+            "credential id",
+        ),
+        (
+            Make {
+                aaguid: *AAGUID_DEVELOPMENT,
+                ..Make::default()
+            },
+            "development build",
+        ),
+        (
+            Make {
+                aaguid: *b"somethingelse\0\0\0",
+                ..Make::default()
+            },
+            "aaguid",
+        ),
     ];
     for (m, what) in cases {
         assert!(check(&w, &m, false).is_err(), "{what} should be refused");
     }
     // Development builds pass only when the policy allows them.
-    let dev = Make { aaguid: *AAGUID_DEVELOPMENT, ..Make::default() };
+    let dev = Make {
+        aaguid: *AAGUID_DEVELOPMENT,
+        ..Make::default()
+    };
     assert!(check(&w, &dev, true).unwrap().apple.unwrap().development);
 }
 
@@ -208,30 +293,55 @@ fn every_rejection() {
 fn another_ca_or_no_apple_policy_is_refused() {
     let w = world();
     let other = world();
-    let a = Attestation::AppleAppAttest { object: object(&Make::default(), &other.inter) };
+    let a = Attestation::AppleAppAttest {
+        object: object(&Make::default(), &other.inter),
+    };
     let list = RevocationList::from_json(br#"{"entries":{}}"#, NOW).unwrap();
-    assert_eq!(verify(&a, &CHALLENGE, &policy(false), &anchors(&w), &list, NOW).unwrap_err(), AttestError::UntrustedRoot);
+    assert_eq!(
+        verify(&a, &CHALLENGE, &policy(false), &anchors(&w), &list, NOW).unwrap_err(),
+        AttestError::UntrustedRoot
+    );
 
     let android_only = Policy::from_json(
         r#"{"android":{"package_names":["a.b"],"signing_cert_sha256":["0000000000000000000000000000000000000000000000000000000000000000"]}}"#,
     )
     .unwrap();
-    let a = Attestation::AppleAppAttest { object: object(&Make::default(), &w.inter) };
-    assert!(matches!(verify(&a, &CHALLENGE, &android_only, &anchors(&w), &list, NOW), Err(AttestError::Policy(_))));
+    let a = Attestation::AppleAppAttest {
+        object: object(&Make::default(), &w.inter),
+    };
+    assert!(matches!(
+        verify(&a, &CHALLENGE, &android_only, &anchors(&w), &list, NOW),
+        Err(AttestError::Policy(_))
+    ));
 }
 
 #[test]
 fn the_wire_format_round_trips_and_hashes_by_format() {
-    let a: Attestation = serde_json::from_str(r#"{"format":"apple-app-attest","object":"AQID"}"#).unwrap();
-    assert_eq!(a, Attestation::AppleAppAttest { object: vec![1, 2, 3] });
-    assert_eq!(serde_json::to_string(&a).unwrap(), r#"{"format":"apple-app-attest","object":"AQID"}"#);
-    let android = Attestation::AndroidKey { chain: vec![vec![1, 2, 3]] };
+    let a: Attestation =
+        serde_json::from_str(r#"{"format":"apple-app-attest","object":"AQID"}"#).unwrap();
+    assert_eq!(
+        a,
+        Attestation::AppleAppAttest {
+            object: vec![1, 2, 3]
+        }
+    );
+    assert_eq!(
+        serde_json::to_string(&a).unwrap(),
+        r#"{"format":"apple-app-attest","object":"AQID"}"#
+    );
+    let android = Attestation::AndroidKey {
+        chain: vec![vec![1, 2, 3]],
+    };
     assert_ne!(a.hash(), android.hash());
 }
 
 #[test]
 fn policies_need_well_formed_app_ids() {
-    for bad in [r#"{"apple":{"app_ids":[]}}"#, r#"{"apple":{"app_ids":["com.example.app"]}}"#, r#"{}"#] {
+    for bad in [
+        r#"{"apple":{"app_ids":[]}}"#,
+        r#"{"apple":{"app_ids":["com.example.app"]}}"#,
+        r#"{}"#,
+    ] {
         assert!(Policy::from_json(bad).is_err(), "{bad}");
     }
 }

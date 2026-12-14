@@ -248,7 +248,12 @@ pub extern "C" fn hus_verify(
     v_obf_len: usize,
     binding: *const u8,
 ) -> i32 {
-    if vk.is_null() || proof.is_null() || commitment.is_null() || v_obf.is_null() || binding.is_null() {
+    if vk.is_null()
+        || proof.is_null()
+        || commitment.is_null()
+        || v_obf.is_null()
+        || binding.is_null()
+    {
         set_error("null pointer argument");
         return -1;
     }
@@ -461,7 +466,9 @@ pub extern "C" fn hus_prover_key_load_file(path: *const c_char) -> *mut c_void {
 }
 
 #[allow(dead_code)]
-fn enrollment_json(r: Result<crate::enroll::Enrollment, crate::enroll::EnrollError>) -> *mut c_char {
+fn enrollment_json(
+    r: Result<crate::enroll::Enrollment, crate::enroll::EnrollError>,
+) -> *mut c_char {
     match r {
         Ok(r) => {
             let json = serde_json::json!({
@@ -576,7 +583,9 @@ pub extern "C" fn hus_station_seal(
     use crate::fingerprint::FingerImage;
     use crate::iris::GrayImage;
     use crate::station::{seal_enrolment, StationInput};
-    let ptrs_ok = [nonce, eye0, eye1, identity, registry, pk].iter().all(|p| !p.is_null())
+    let ptrs_ok = [nonce, eye0, eye1, identity, registry, pk]
+        .iter()
+        .all(|p| !p.is_null())
         && !out_record.is_null()
         && !out_record_len.is_null()
         && !out_commitment.is_null()
@@ -597,16 +606,30 @@ pub extern "C" fn hus_station_seal(
             core::slice::from_raw_parts(pk, pk_len),
             core::slice::from_raw_parts(eye0, eye0_frames as usize * w * h),
             core::slice::from_raw_parts(eye1, eye1_frames as usize * w * h),
-            if n_fingers == 0 { &[][..] } else { core::slice::from_raw_parts(fingers, n_fingers * fw * fh) },
-            if n_fingers == 0 { &[][..] } else { core::slice::from_raw_parts(finger_present, n_fingers) },
+            if n_fingers == 0 {
+                &[][..]
+            } else {
+                core::slice::from_raw_parts(fingers, n_fingers * fw * fh)
+            },
+            if n_fingers == 0 {
+                &[][..]
+            } else {
+                core::slice::from_raw_parts(finger_present, n_fingers)
+            },
         )
     };
     let Some(pk) = crate::lattice::capsule::PublicKey::from_bytes(pk_b) else {
         set_error("bad public key");
         return -1;
     };
-    fn frames(b: &[u8], w: usize, h: usize) -> Result<alloc::vec::Vec<GrayImage<'_>>, alloc::string::String> {
-        b.chunks_exact(w * h).map(|f| GrayImage::new(w, h, f).map_err(|e| alloc::format!("iris frame: {e}"))).collect()
+    fn frames(
+        b: &[u8],
+        w: usize,
+        h: usize,
+    ) -> Result<alloc::vec::Vec<GrayImage<'_>>, alloc::string::String> {
+        b.chunks_exact(w * h)
+            .map(|f| GrayImage::new(w, h, f).map_err(|e| alloc::format!("iris frame: {e}")))
+            .collect()
     }
     let (e0, e1) = match (frames(eye0_b, w, h), frames(eye1_b, w, h)) {
         (Ok(a), Ok(b)) => (a, b),
@@ -636,7 +659,10 @@ pub extern "C" fn hus_station_seal(
         fingers: &finger_imgs,
         agent_flag: agent_flag != 0,
     };
-    let layout = crate::mpc::job::Layout { fingers: n_fingers, ..Default::default() };
+    let layout = crate::mpc::job::Layout {
+        fingers: n_fingers,
+        ..Default::default()
+    };
     let cipher = crate::cipher::RecordCipher::RECORDS;
     let result = seal_enrolment(
         &input,
@@ -668,12 +694,21 @@ pub extern "C" fn hus_station_seal(
 /// buffer. Returns 0, or -1 on a null pointer.
 #[no_mangle]
 #[allow(unsafe_code)]
-pub extern "C" fn hus_station_challenge(registry: *const u8, commitment: *const u8, out: *mut u8) -> i32 {
+pub extern "C" fn hus_station_challenge(
+    registry: *const u8,
+    commitment: *const u8,
+    out: *mut u8,
+) -> i32 {
     if registry.is_null() || commitment.is_null() || out.is_null() {
         set_error("null pointer argument");
         return -1;
     }
-    let (r, c) = unsafe { (core::slice::from_raw_parts(registry, 64), core::slice::from_raw_parts(commitment, 32)) };
+    let (r, c) = unsafe {
+        (
+            core::slice::from_raw_parts(registry, 64),
+            core::slice::from_raw_parts(commitment, 32),
+        )
+    };
     let ch = crate::station::station_challenge(r.try_into().unwrap(), c.try_into().unwrap());
     unsafe { core::ptr::copy_nonoverlapping(ch.as_ptr(), out, 32) };
     0
@@ -690,7 +725,9 @@ pub extern "C" fn hus_identity_commitment(seed: *const u8, out: *mut u8) -> i32 
         set_error("null pointer argument");
         return -1;
     }
-    let s: [u8; 32] = unsafe { core::slice::from_raw_parts(seed, 32) }.try_into().unwrap();
+    let s: [u8; 32] = unsafe { core::slice::from_raw_parts(seed, 32) }
+        .try_into()
+        .unwrap();
     let c = crate::membership::commitment(&crate::membership::secret_from_seed(&s));
     unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), out, 32) };
     0
@@ -714,16 +751,40 @@ pub extern "C" fn hus_membership_signup(
     out_body: *mut *mut u8,
     out_body_len: *mut usize,
 ) -> i32 {
-    if seed.is_null() || (leaves.is_null() && leaf_count > 0) || scope.is_null() || signal.is_null() || entropy.is_null() || out_body.is_null() || out_body_len.is_null() {
+    if seed.is_null()
+        || (leaves.is_null() && leaf_count > 0)
+        || scope.is_null()
+        || signal.is_null()
+        || entropy.is_null()
+        || out_body.is_null()
+        || out_body_len.is_null()
+    {
         set_error("null pointer argument");
         return -1;
     }
-    let arr = |p: *const u8| -> [u8; 32] { unsafe { core::slice::from_raw_parts(p, 32) }.try_into().unwrap() };
+    let arr = |p: *const u8| -> [u8; 32] {
+        unsafe { core::slice::from_raw_parts(p, 32) }
+            .try_into()
+            .unwrap()
+    };
     let (s, sc, sg, en) = (arr(seed), arr(scope), arr(signal), arr(entropy));
-    let raw = if leaf_count == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(leaves, 32 * leaf_count) } };
-    let leaves: alloc::vec::Vec<[u8; 32]> = raw.chunks_exact(32).map(|c| c.try_into().unwrap()).collect();
+    let raw = if leaf_count == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(leaves, 32 * leaf_count) }
+    };
+    let leaves: alloc::vec::Vec<[u8; 32]> = raw
+        .chunks_exact(32)
+        .map(|c| c.try_into().unwrap())
+        .collect();
     let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::from_seed(en);
-    match crate::membership::signup_body(&crate::membership::secret_from_seed(&s), &leaves, &sc, &sg, &mut rng) {
+    match crate::membership::signup_body(
+        &crate::membership::secret_from_seed(&s),
+        &leaves,
+        &sc,
+        &sg,
+        &mut rng,
+    ) {
         Ok(body) => unsafe {
             *out_body = alloc_buf(&body);
             *out_body_len = body.len();
