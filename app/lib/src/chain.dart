@@ -18,7 +18,7 @@ class BlockManagerReader {
   final http.Client _client;
 
   BlockManagerReader(this.base, {http.Client? client})
-      : _client = client ?? http.Client();
+    : _client = client ?? http.Client();
 
   /// The account's payload (its `boc`, base64-decoded).
   Future<Uint8List> accountPayload(String dappId, String accountId) async {

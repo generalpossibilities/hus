@@ -3,7 +3,7 @@
   setup:  python3 enrol_demo.py setup --sdk <0.6.8> --registry <registry artifacts> \
               --wallet <wallet artifacts> --committee committee.json --out <dir>   → <dir>/chain.json
 
-`setup` makes a fresh stand and deploys a HUS registry (scope 77) with the
+`setup` makes a fresh stand and deploys a HUS registry (bound to a test app) with the
 committee's hybrid (Ed25519 + SLH-DSA) keys at threshold 2 of 3, and the operators' wallet.
 That is all the chain holds: the records themselves live in the nodes'
 stores, and the registry's entries carry their commitments.
@@ -55,8 +55,10 @@ def deploy(art, salt, init_hex, owner=owner, extra=None):
     assert code == 0, r
     return q['address']
 
-scope = (77).to_bytes(32, 'little').hex()
-registry = deploy(a.registry, '687573', scope + committee)
+# Bound to a test app (registry v3).
+app = b'org.example.app'
+binding = '01' + bytes([len(app)]).hex() + app.hex() + 'c5' * 32
+registry = deploy(a.registry, '687573', binding + committee)
 c['registry'] = registry
 wallet = deploy(a.wallet, '01', None, owner=init['identities']['user'], extra='0:10000')
 c['wallet'] = {'address': wallet}

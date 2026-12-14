@@ -1,7 +1,8 @@
 """HUS on Shellnet, Acki Nacki's public AVM test network, with no key holders.
 
   python3 shellnet.py nodes    --sdk S --dir chain --artifacts <node-registry> --keys key0.json key1.json key2.json
-  python3 shellnet.py registry --sdk S --dir chain --artifacts <registry> --committee committee.json --scope 77
+  python3 shellnet.py registry --sdk S --dir chain --artifacts <registry> --committee committee.json \
+                                    --app <package> --app-cert <signing cert SHA-256 hex>
   python3 shellnet.py wallet   --sdk S --dir chain --key user.json --salt 40 --out chain/user.json
   python3 shellnet.py epoch    --sdk S --dir chain --artifacts <node-registry> [--join key3.json] [--leave 2]
 
@@ -20,7 +21,11 @@ that joins with the operator's 64-byte hybrid key and a 1,000 SHELL stake,
 then, after epoch 0, sends `node.advance` from wallet 0 (anyone may).
 Writes <dir>/chain.json (backend and node registry) and <dir>/wallets.json.
 
-`registry`: deploys the HUS registry with the committee (t = 2), checks
+`registry`: deploys the HUS registry bound to one Android app (--app, its
+package name; --app-cert, the SHA-256 of its signing certificate, as
+`apksigner verify --print-certs` shows it): only that app may ask the HUS
+app for sign-ups to it, and the binding can never change. With the
+committee (t = 2); checks
 its owner slot is zero and that an external call is refused, and writes
 the registry into <dir>/chain.json and one <dir>/op-<k>.json per operator
 wallet (its own wallet, for submitting committee-signed calls).
@@ -46,7 +51,8 @@ p.add_argument('--dir', required=True, type=Path)
 p.add_argument('--artifacts', type=Path)
 p.add_argument('--keys', nargs='+')
 p.add_argument('--committee', type=Path)
-p.add_argument('--scope', type=int, default=77)
+p.add_argument('--app')
+p.add_argument('--app-cert')
 p.add_argument('--key', type=Path)
 p.add_argument('--salt', type=int)
 p.add_argument('--out', type=Path)
@@ -232,7 +238,10 @@ elif a.cmd == 'epoch':
 elif a.cmd == 'registry':
     art = a.artifacts.resolve()
     members = json.loads(a.committee.read_text())['members']
-    init = a.scope.to_bytes(32, 'little').hex() + '02' + le(len(members), 1) + ''.join(m['key'] for m in members)
+    app, cert = (a.app or '').encode(), (a.app_cert or '').replace(':', '').lower()
+    assert app and len(app) < 256 and len(cert) == 64 and cert != '0' * 64, '--app and --app-cert (64 hex digits) are required'
+    binding = '01' + le(len(app), 1) + app.hex() + cert
+    init = binding + '02' + le(len(members), 1) + ''.join(m['key'] for m in members)
     reg = deploy(art, deployer, '687573', '0x' + init, 10**12)
     d = data(reg)
     say(registry=reg, owner_slot_zero=d[:32] == bytes(32), version=d[36] if len(d) > 36 else None,

@@ -17,6 +17,14 @@ const registryHex =
     '9c1fb6d6371e160baff3690d48242abb916ff4f460c1446b5235e2469479ecc3';
 final signalHex = 'ab' * 32;
 
+// The v3 fixture (sdk/src/app.rs, the_app_fixture_is_current): a registry at
+// 0x21…:0x21…, bound to org.example.app with certificate 0xC5…; "stored"
+// signed up with signal 0x5A…, "newcomer" enrolled and not signed up.
+final fixtureAddress = Uint8List.fromList(List.filled(64, 0x21));
+const fixtureApp = 'org.example.app';
+final fixtureCert = Uint8List.fromList(List.filled(32, 0xC5));
+final otherCert = Uint8List.fromList(List.filled(32, 0x01));
+
 class MemoryStore implements SecretStore {
   final Map<String, String> values = {};
   @override
@@ -26,22 +34,32 @@ class MemoryStore implements SecretStore {
 }
 
 /// `njd-node`'s demo identities: seed = SHA-256 of the label.
-Uint8List demoSeed(String name) =>
-    Uint8List.fromList(sha256.convert(utf8.encode('demo identity $name')).bytes);
+Uint8List demoSeed(String name) => Uint8List.fromList(
+  sha256.convert(utf8.encode('demo identity $name')).bytes,
+);
 
 void main() {
   group('SignupRequest', () {
-    test('accepts a well-formed request and defaults to Shellnet', () {
-      final r = SignupRequest.parse({
-        'registry': '$registryHex:$registryHex',
-        'signal': signalHex,
-        'caller': 'org.example.app',
-      });
-      expect(r.registry, '$registryHex:$registryHex');
-      expect(r.signal, hexDecode(signalHex));
-      expect(r.reader.toString(), shellnetReader);
-      expect(r.caller, 'org.example.app');
-    });
+    test(
+      'accepts a well-formed request; reads only from the built-in reader',
+      () {
+        final r = SignupRequest.parse({
+          'registry': '$registryHex:$registryHex',
+          'signal': signalHex,
+          'caller': 'org.example.app',
+          'caller_certs': [fixtureCert, Uint8List(5)],
+          'reader': 'https://evil.example', // ignored
+        });
+        expect(r.registry, '$registryHex:$registryHex');
+        expect(r.address, hexDecode(registryHex + registryHex));
+        expect(r.signal, hexDecode(signalHex));
+        expect(r.caller, 'org.example.app');
+        expect(r.callerCerts, [
+          fixtureCert,
+        ], reason: 'malformed digests dropped');
+        expect(readerUrl, shellnetReader);
+      },
+    );
 
     test('refuses malformed requests', () {
       for (final bad in <Map<Object?, Object?>>[
@@ -55,12 +73,14 @@ void main() {
         {
           'registry': '$registryHex:$registryHex',
           'signal': signalHex,
-          'reader': 'http://evil.example',
-          'caller': 'org.example.app',
+          'caller': '',
         },
       ]) {
-        expect(() => SignupRequest.parse(bad), throwsFormatException,
-            reason: '$bad');
+        expect(
+          () => SignupRequest.parse(bad),
+          throwsFormatException,
+          reason: '$bad',
+        );
       }
     });
   });
@@ -70,7 +90,12 @@ void main() {
       late Uri asked;
       final client = MockClient((req) async {
         asked = req.url;
-        return http.Response(jsonEncode({'boc': base64Encode([2, 0, 0, 0])}), 200);
+        return http.Response(
+          jsonEncode({
+            'boc': base64Encode([2, 0, 0, 0]),
+          }),
+          200,
+        );
       });
       final r = BlockManagerReader(Uri.parse(shellnetReader), client: client);
       expect(await r.accountPayload('aa', 'bb'), [2, 0, 0, 0]);
@@ -85,10 +110,14 @@ void main() {
         http.Response('not json', 200),
         http.Response(jsonEncode({'nope': 1}), 200),
       ]) {
-        final r = BlockManagerReader(Uri.parse(shellnetReader),
-            client: MockClient((_) async => resp));
-        await expectLater(r.accountPayload('aa', 'bb'),
-            throwsA(isA<ChainException>()));
+        final r = BlockManagerReader(
+          Uri.parse(shellnetReader),
+          client: MockClient((_) async => resp),
+        );
+        await expectLater(
+          r.accountPayload('aa', 'bb'),
+          throwsA(isA<ChainException>()),
+        );
       }
     });
   });
@@ -106,56 +135,134 @@ void main() {
   // The native library: built from sdk/ for the host and named by
   // HUS_SDK_LIB (e.g. target/debug/libhus_sdk.so); skipped without it.
   final lib = Platform.environment['HUS_SDK_LIB'];
-  group('HusNative on the live Shellnet registry', () {
-    late HusNative native;
-    late Uint8List state;
-    setUpAll(() {
-      native = HusNative.open();
-      state = native.accountData(
-          File('test/fixtures/shellnet_registry.boc').readAsBytesSync());
-    });
+  group(
+    'HusNative',
+    () {
+      late HusNative native;
+      late Uint8List state;
+      setUpAll(() {
+        native = HusNative.open();
+        state = File('test/fixtures/registry_v3.state').readAsBytesSync();
+      });
 
-    test('reads who is enrolled and who signed up', () {
-      final stored = native.status(demoSeed('stored'), state);
-      expect(stored.enrolled, isTrue);
-      expect(stored.signedUp, isTrue);
-      expect(stored.scope[0], 77);
-      expect(native.landed(state, stored.nullifier, stored.signedUpWith!), isTrue);
-      expect(native.landed(state, stored.nullifier, hexDecode(signalHex)), isFalse);
+      test('allows only the app the registry is bound to', () {
+        expect(native.callerAllowed(state, fixtureApp, [fixtureCert]), isTrue);
+        // Any certificate in the lineage (key rotation).
+        expect(
+          native.callerAllowed(state, fixtureApp, [otherCert, fixtureCert]),
+          isTrue,
+        );
+        expect(native.callerAllowed(state, fixtureApp, [otherCert]), isFalse);
+        expect(native.callerAllowed(state, fixtureApp, []), isFalse);
+        expect(
+          native.callerAllowed(state, 'org.example.thief', [fixtureCert]),
+          isFalse,
+        );
+      });
 
-      final newcomer = native.status(demoSeed('newcomer'), state);
-      expect(newcomer.enrolled, isTrue);
-      expect(newcomer.signedUp, isFalse);
+      test('reads who is enrolled and who signed up', () {
+        final stored = native.status(demoSeed('stored'), state, fixtureAddress);
+        expect(stored.enrolled, isTrue);
+        expect(stored.signedUpWith, Uint8List.fromList(List.filled(32, 0x5A)));
+        expect(
+          native.landed(state, stored.nullifier, stored.signedUpWith!),
+          isTrue,
+        );
+        expect(
+          native.landed(state, stored.nullifier, hexDecode(signalHex)),
+          isFalse,
+        );
 
-      final nobody = native.status(demoSeed('nobody'), state);
-      expect(nobody.enrolled, isFalse);
-    });
+        final newcomer = native.status(
+          demoSeed('newcomer'),
+          state,
+          fixtureAddress,
+        );
+        expect(newcomer.enrolled, isTrue);
+        expect(newcomer.signedUp, isFalse);
 
-    test('makes a sign-up only for an enrolled person who has not signed up', () {
-      final entropy = Uint8List(32);
-      final signal = hexDecode(signalHex);
-      final ok = native.signup(demoSeed('newcomer'), state, signal, entropy);
-      expect(ok.outcome, SignupOutcome.ok);
-      final body = ok.body!;
-      final st = native.status(demoSeed('newcomer'), state);
-      // root ‖ scope ‖ nullifier ‖ signal ‖ proof
-      expect(body.sublist(32, 64), st.scope);
-      expect(body.sublist(64, 96), st.nullifier);
-      expect(body.sublist(96, 128), signal);
-      // About 61 KB: well inside what an Intent result can carry.
-      expect(body.length, inInclusiveRange(50000, 200000));
+        final nobody = native.status(demoSeed('nobody'), state, fixtureAddress);
+        expect(nobody.enrolled, isFalse);
+      });
 
-      expect(native.signup(demoSeed('stored'), state, signal, entropy).outcome,
-          SignupOutcome.alreadySignedUp);
-      expect(native.signup(demoSeed('nobody'), state, signal, entropy).outcome,
-          SignupOutcome.notEnrolled);
-    });
+      test('makes a sign-up only for the bound app, for an enrolled person '
+          'who has not signed up', () {
+        final entropy = Uint8List(32);
+        final signal = hexDecode(signalHex);
+        SignupResult signup(String who, String app, Uint8List cert) =>
+            native.signup(
+              demoSeed(who),
+              state,
+              fixtureAddress,
+              app,
+              [cert],
+              signal,
+              entropy,
+            );
 
-    test('refuses an account that is not a registry', () {
-      expect(() => native.accountData(Uint8List.fromList([1, 2, 3])),
-          throwsA(isA<HusNativeException>()));
-      expect(() => native.status(demoSeed('stored'), Uint8List(10)),
-          throwsA(isA<HusNativeException>()));
-    });
-  }, skip: lib == null ? 'set HUS_SDK_LIB to a host build of libhus_sdk' : false);
+        final ok = signup('newcomer', fixtureApp, fixtureCert);
+        expect(ok.outcome, SignupOutcome.ok);
+        final body = ok.body!;
+        final st = native.status(demoSeed('newcomer'), state, fixtureAddress);
+        // root ‖ scope ‖ nullifier ‖ signal ‖ proof
+        expect(body.sublist(32, 64), st.scope);
+        expect(body.sublist(64, 96), st.nullifier);
+        expect(body.sublist(96, 128), signal);
+        // About 61 KB: well inside what an Intent result can carry.
+        expect(body.length, inInclusiveRange(50000, 200000));
+
+        expect(
+          signup('stored', fixtureApp, fixtureCert).outcome,
+          SignupOutcome.alreadySignedUp,
+        );
+        expect(
+          signup('nobody', fixtureApp, fixtureCert).outcome,
+          SignupOutcome.notEnrolled,
+        );
+        // Another app gets the same answer whoever the person is.
+        for (final who in ['newcomer', 'stored', 'nobody']) {
+          expect(
+            signup(who, fixtureApp, otherCert).outcome,
+            SignupOutcome.wrongApp,
+          );
+          expect(
+            signup(who, 'org.example.thief', fixtureCert).outcome,
+            SignupOutcome.wrongApp,
+          );
+        }
+      });
+
+      test('another address is another scope', () {
+        final here = native.status(demoSeed('newcomer'), state, fixtureAddress);
+        final elsewhere = native.status(
+          demoSeed('newcomer'),
+          state,
+          Uint8List.fromList(List.filled(64, 0x22)),
+        );
+        expect(elsewhere.scope, isNot(here.scope));
+        expect(elsewhere.nullifier, isNot(here.nullifier));
+      });
+
+      test('refuses accounts that are not v3 registries', () {
+        expect(
+          () => native.accountData(Uint8List.fromList([1, 2, 3])),
+          throwsA(isA<HusNativeException>()),
+        );
+        // The Shellnet registry of 4 Dec is version 2: no app binding.
+        final v2 = native.accountData(
+          File('test/fixtures/shellnet_registry.boc').readAsBytesSync(),
+        );
+        expect(
+          () => native.callerAllowed(v2, fixtureApp, [fixtureCert]),
+          throwsA(isA<HusNativeException>()),
+        );
+        expect(
+          () =>
+              native.status(demoSeed('stored'), Uint8List(10), fixtureAddress),
+          throwsA(isA<HusNativeException>()),
+        );
+      });
+    },
+    skip: lib == null ? 'set HUS_SDK_LIB to a host build of libhus_sdk' : false,
+  );
 }

@@ -48,10 +48,13 @@ fn sign(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let keys = committee();
-    let scope = [77u8; 32];
     match args.get(1).map(String::as_str) {
         Some("init") => {
-            let mut d = scope.to_vec();
+            // The app binding (a test app), then the committee.
+            let name = b"org.example.app";
+            let mut d = vec![PLATFORM_ANDROID, name.len() as u8];
+            d.extend_from_slice(name);
+            d.extend_from_slice(&[0xC5; 32]);
             d.extend([2u8, 3]);
             for k in &keys {
                 d.extend_from_slice(&k.public());
@@ -86,7 +89,7 @@ fn main() {
                 &self::secret(1005),
                 5,
                 &sib,
-                &scope,
+                &scope_of(&me),
                 &[0x51; 32],
                 [0x77; 32],
             );

@@ -826,28 +826,92 @@ pub extern "C" fn hus_account_data(
     }
 }
 
+#[allow(unsafe_code)]
+fn arr64(p: *const u8) -> [u8; 64] {
+    unsafe { core::slice::from_raw_parts(p, 64) }
+        .try_into()
+        .unwrap()
+}
+
+/// The caller's package (UTF-8, `package_len` bytes) and `cert_count`
+/// certificate digests (32 bytes each), or None if the package isn't UTF-8.
+#[allow(unsafe_code)]
+fn caller_parts<'a>(
+    package: *const u8,
+    package_len: usize,
+    certs: *const u8,
+    cert_count: usize,
+) -> Option<(&'a str, alloc::vec::Vec<[u8; 32]>)> {
+    let name = core::str::from_utf8(bytes(package, package_len)).ok()?;
+    let certs = bytes(certs, 32 * cert_count)
+        .chunks_exact(32)
+        .map(|c| c.try_into().unwrap())
+        .collect();
+    Some((name, certs))
+}
+
+/// Whether the app `package` (UTF-8), signed with any of the `cert_count`
+/// certificates whose SHA-256 digests are at `certs`, is the app the
+/// registry with contract data `state` is bound to:
+/// `crate::app::caller_allowed`. Check it before anything else.
+/// Returns 1 (allowed), 0 (not), or -1 (`hus_last_error`).
+#[no_mangle]
+#[allow(unsafe_code)]
+pub extern "C" fn hus_app_caller_allowed(
+    state: *const u8,
+    state_len: usize,
+    package: *const u8,
+    package_len: usize,
+    certs: *const u8,
+    cert_count: usize,
+) -> i32 {
+    if (state.is_null() && state_len > 0)
+        || (package.is_null() && package_len > 0)
+        || (certs.is_null() && cert_count > 0)
+    {
+        set_error("null pointer argument");
+        return -1;
+    }
+    let Some((name, certs)) = caller_parts(package, package_len, certs, cert_count) else {
+        set_error("the package name is not UTF-8");
+        return -1;
+    };
+    let caller = crate::app::Caller {
+        package: name,
+        certs: &certs,
+    };
+    match crate::app::caller_allowed(bytes(state, state_len), &caller) {
+        Ok(ok) => ok as i32,
+        Err(e) => {
+            set_error(&e);
+            -1
+        }
+    }
+}
+
 /// Bytes `hus_app_status` writes.
 pub const HUS_APP_STATUS_LEN: usize = 98;
 
-/// Where the person with identity `seed` stands in the registry whose
-/// contract data is `state`: `crate::app::status`. Writes 98 bytes to
-/// `out`: scope (32) ‖ enrolled (1: 0/1) ‖ nullifier (32) ‖ signed up
-/// (1: 0/1) ‖ the signal it signed up with (32, zero if none).
-/// Returns 0, or -1 (`hus_last_error`).
+/// Where the person with identity `seed` stands in the registry at `me`
+/// (dapp id ‖ account id, 64 bytes) whose contract data is `state`:
+/// `crate::app::status`. Writes 98 bytes to `out`: scope (32) ‖ enrolled
+/// (1: 0/1) ‖ nullifier (32) ‖ signed up (1: 0/1) ‖ the signal it signed up
+/// with (32, zero if none). Returns 0, or -1 (`hus_last_error`).
 #[no_mangle]
 #[allow(unsafe_code)]
 pub extern "C" fn hus_app_status(
     seed: *const u8,
     state: *const u8,
     state_len: usize,
+    me: *const u8,
     out: *mut u8,
 ) -> i32 {
-    if seed.is_null() || (state.is_null() && state_len > 0) || out.is_null() {
+    if seed.is_null() || (state.is_null() && state_len > 0) || me.is_null() || out.is_null() {
         set_error("null pointer argument");
         return -1;
     }
     let secret = crate::membership::secret_from_seed(&arr32(seed));
-    match crate::app::status(&secret, bytes(state, state_len)) {
+    match crate::app::status(&secret, bytes(state, state_len), &arr64(me)) {
         Ok(s) => {
             let mut b = [0u8; HUS_APP_STATUS_LEN];
             b[..32].copy_from_slice(&s.scope);
@@ -868,17 +932,24 @@ pub extern "C" fn hus_app_status(
 }
 
 /// The `registry.signup` body for the person with identity `seed`, bound to
-/// `signal` (32 bytes), from the registry's contract data `state`:
-/// `crate::app::signup`. `entropy` is 32 fresh random bytes for the proof's
-/// masking. On success `*out_body`/`*out_len` receive the body (free with
-/// `hus_free_buffer`). Returns 0; 1 if the person isn't enrolled; 2 if
-/// their nullifier already signed up; -1 on an error (`hus_last_error`).
+/// `signal` (32 bytes), for the registry at `me` (64 bytes) whose contract
+/// data is `state`, if the caller (as for `hus_app_caller_allowed`) is its
+/// app: `crate::app::signup`. `entropy` is 32 fresh random bytes for the
+/// proof's masking. On success `*out_body`/`*out_len` receive the body
+/// (free with `hus_free_buffer`). Returns 0; 1 if the person isn't
+/// enrolled; 2 if their nullifier already signed up; 3 if the caller isn't
+/// the registry's app (checked first); -1 on an error (`hus_last_error`).
 #[no_mangle]
 #[allow(unsafe_code)]
 pub extern "C" fn hus_app_signup(
     seed: *const u8,
     state: *const u8,
     state_len: usize,
+    me: *const u8,
+    package: *const u8,
+    package_len: usize,
+    certs: *const u8,
+    cert_count: usize,
     signal: *const u8,
     entropy: *const u8,
     out_body: *mut *mut u8,
@@ -886,6 +957,9 @@ pub extern "C" fn hus_app_signup(
 ) -> i32 {
     if seed.is_null()
         || (state.is_null() && state_len > 0)
+        || me.is_null()
+        || (package.is_null() && package_len > 0)
+        || (certs.is_null() && cert_count > 0)
         || signal.is_null()
         || entropy.is_null()
         || out_body.is_null()
@@ -894,10 +968,25 @@ pub extern "C" fn hus_app_signup(
         set_error("null pointer argument");
         return -1;
     }
+    let Some((name, certs)) = caller_parts(package, package_len, certs, cert_count) else {
+        set_error("the package name is not UTF-8");
+        return -1;
+    };
+    let caller = crate::app::Caller {
+        package: name,
+        certs: &certs,
+    };
     let secret = crate::membership::secret_from_seed(&arr32(seed));
     let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::from_seed(arr32(entropy));
     use crate::app::SignupRefused;
-    match crate::app::signup(&secret, bytes(state, state_len), &arr32(signal), &mut rng) {
+    match crate::app::signup(
+        &secret,
+        bytes(state, state_len),
+        &arr64(me),
+        &caller,
+        &arr32(signal),
+        &mut rng,
+    ) {
         Ok(body) => unsafe {
             *out_body = alloc_buf(&body);
             *out_len = body.len();
@@ -910,6 +999,10 @@ pub extern "C" fn hus_app_signup(
         Err(SignupRefused::AlreadySignedUp(_)) => {
             set_error("already signed up in this registry");
             2
+        }
+        Err(SignupRefused::WrongApp) => {
+            set_error("this app may not ask for sign-ups to this registry");
+            3
         }
         Err(SignupRefused::Error(e)) => {
             set_error(&e);

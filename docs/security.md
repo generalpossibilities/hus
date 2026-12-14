@@ -111,6 +111,26 @@ A sign-up reveals a zero-knowledge membership proof and the nullifier for
 that app's scope. The proof doesn't reveal which registration is the
 person's; nullifiers of different apps can't be linked.
 
+Only the app a registry is bound to (its Android package and signing
+certificate, fixed at init) can get a sign-up from the HUS app. Another
+app gets one generic refusal, so it can't collect a person's nullifiers
+from other apps' registries, can't learn whether the person is enrolled
+in them, and can't take their one sign-up for an account it controls. The
+scope is derived from the registry's address, so a copied registry (same
+enrolments, bound to another app) can't produce proofs the original
+accepts.
+
+**Open:** HUS doesn't yet check who runs a registry. An app can deploy a
+registry bound to itself, with its own committee, and enrol any public
+identity commitments it chooses. Each time the person opens HUS from that
+app, it learns one bit: whether this phone's commitment is among them.
+Over repeated requests that can narrow down the commitment, and so the
+apps the person enrolled in. The fix under consideration has two parts:
+- HUS accepts only registries running the published registry code (the
+  account's code hash);
+- the registry's committee must be the operators' current committee from
+  the node registry.
+
 ## 4. Cryptographic Guarantees
 
 ### 4.1 Commitment Binding

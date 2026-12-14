@@ -1,7 +1,12 @@
 //! HUS registry state machine, independent of the AVM SDK so it can be tested
 //! natively.
 //!
-//! A registry belongs to one app (one nullifier `scope`). It keeps:
+//! A registry belongs to one app. It keeps:
+//!
+//! - the **app binding**: a hash of the one app allowed to ask the HUS app
+//!   for sign-ups to this registry (`app_id`: platform, package name and
+//!   signing certificate), set at init and never changed. The contract only
+//!   stores it; the HUS app refuses every other caller;
 //!
 //! - a Poseidon2 (KoalaBear) Merkle tree of **identity commitments** (depth
 //!   20), computed on chain, plus the last 32 roots;
@@ -20,7 +25,9 @@
 //! | `signup` | a valid membership proof | record an unused nullifier |
 //!
 //! Committee messages name the registry's own address, so a signature for one
-//! registry is useless on another. Committee keys and signatures are hybrid
+//! registry is useless on another. The nullifier scope is derived from that
+//! address too (`scope_of`), so a proof made for a copy of a registry (same
+//! enrolments, same root, another app binding) is useless on the original. Committee keys and signatures are hybrid
 //! (`hus-hybrid-sig`): an Ed25519 key and an SLH-DSA-SHA2-128s key (64
 //! bytes), and a signature counts only if both halves verify.
 //!
@@ -38,9 +45,9 @@ use hus_membership::{digest_from_bytes, digest_to_bytes};
 use tree::{Digest, DEPTH, EMPTY};
 
 pub const MAGIC: [u8; 4] = *b"HUSR";
-/// 2: the Poseidon2 (KoalaBear) tree, the STARK proof and hybrid committee
-/// keys (1 was Poseidon over BN254, Halo2 and Ed25519 alone).
-pub const VERSION: u8 = 2;
+/// 3: the app binding, and the scope derived from the registry's address
+/// (2 stored a chosen scope; 1 was Poseidon over BN254, Halo2 and Ed25519).
+pub const VERSION: u8 = 3;
 pub const MAX_COMMITTEE: usize = 16;
 pub const HISTORY: usize = 32;
 /// Log entry: tag (1) ‖ 64 bytes.
@@ -51,7 +58,8 @@ const O_VERSION: usize = 36;
 const O_T: usize = 37;
 const O_N: usize = 38;
 const O_RING: usize = 39;
-const O_SCOPE: usize = 40;
+/// The app binding (`app_id`). Version 2 kept the scope here.
+const O_APP: usize = 40;
 const O_NONCE: usize = 72;
 const O_COUNT: usize = 80;
 const O_ENTRIES: usize = 84;
@@ -67,6 +75,13 @@ pub const TAG_REVOKE: u8 = 2;
 pub const TAG_SIGNUP: u8 = 3;
 
 pub use hus_hybrid_sig::{KEY, SIG};
+
+/// Domain of the nullifier scope (`scope_of`).
+pub const SCOPE_DOMAIN: &[u8] = b"HUS-SCOPE-v1";
+/// Domain of the app binding (`app_id`).
+pub const APP_DOMAIN: &[u8] = b"HUS-APP-v1";
+/// An Android app: package name, and the SHA-256 of a signing certificate.
+pub const PLATFORM_ANDROID: u8 = 1;
 
 /// Domain of every committee message.
 pub const DOMAIN: &[u8] = b"HUS-REGISTRY-v1";
@@ -330,21 +345,19 @@ fn bump_nonce(h: &mut [u8]) {
 
 /// The initial state. `init_data` = scope (32, any bytes) ‖ t ‖ n ‖ n ×
 /// hybrid key (64).
+/// `init_data` = app binding (platform (1) ‖ name length (1) ‖ name ‖
+/// certificate SHA-256 (32)) ‖ committee (t ‖ n ‖ n keys).
 pub fn init(owner: &[u8; 32], init_data: &[u8]) -> Result<Vec<u8>, Error> {
-    let scope: [u8; 32] = init_data
-        .get(..32)
-        .ok_or(Error::InvalidInput)?
-        .try_into()
-        .unwrap();
-    let (t, keys, used) = parse_committee(&init_data[32..])?;
-    if 32 + used != init_data.len() {
+    let (app, used_app) = parse_app(init_data)?;
+    let (t, keys, used) = parse_committee(&init_data[used_app..])?;
+    if used_app + used != init_data.len() {
         return Err(Error::InvalidInput);
     }
     let mut h = alloc::vec![0u8; HEADER_LEN];
     h[..32].copy_from_slice(owner);
     h[O_MAGIC..O_MAGIC + 4].copy_from_slice(&MAGIC);
     h[O_VERSION] = VERSION;
-    h[O_SCOPE..O_SCOPE + 32].copy_from_slice(&scope);
+    h[O_APP..O_APP + 32].copy_from_slice(&app);
     set_committee(&mut h, t, &keys);
     reset_root(&mut h, &digest_to_bytes(&tree::zeros()[DEPTH]));
     Ok(h)
@@ -443,8 +456,9 @@ pub fn rotate(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result
     })
 }
 
-/// `body` = public (root ‖ scope ‖ nullifier ‖ signal, 4 × 32) ‖ proof.
-pub fn signup(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error> {
+/// `body` = public (root ‖ scope ‖ nullifier ‖ signal, 4 × 32) ‖ proof. The
+/// scope must be this registry's (`scope_of(me)`).
+pub fn signup(state: &[u8], me: &Address, body: &[u8], env: &impl Env) -> Result<Update, Error> {
     let mut h = header_of(state)?;
     if body.len() <= 128 {
         return Err(Error::InvalidInput);
@@ -459,7 +473,7 @@ pub fn signup(state: &[u8], body: &[u8], env: &impl Env) -> Result<Update, Error
     // Root and nullifier are digests; scope and signal any 32 bytes.
     let _ = canonical(&root)?;
     let _ = canonical(&nullifier)?;
-    if scope != arr32(&h, O_SCOPE) {
+    if scope != scope_with(me, |d| env.sha256(d)) {
         return Err(Error::WrongScope);
     }
     if root == [0; 32] || !(0..HISTORY).any(|i| arr32(&h, O_HISTORY + 32 * i) == root) {
@@ -514,8 +528,56 @@ pub fn root(state: &[u8]) -> Result<[u8; 32], Error> {
     Ok(arr32(&header_of(state)?, O_ROOT))
 }
 
-pub fn scope(state: &[u8]) -> Result<[u8; 32], Error> {
-    Ok(arr32(&header_of(state)?, O_SCOPE))
+/// The nullifier scope of the registry at `me`: SHA-256(`SCOPE_DOMAIN` ‖
+/// dapp id ‖ account id).
+pub fn scope_of(me: &Address) -> [u8; 32] {
+    scope_with(me, hus_hybrid_sig::sha256)
+}
+
+fn scope_with(me: &Address, sha256: impl Fn(&[u8]) -> [u8; 32]) -> [u8; 32] {
+    let mut m = Vec::with_capacity(SCOPE_DOMAIN.len() + 64);
+    m.extend_from_slice(SCOPE_DOMAIN);
+    m.extend_from_slice(me);
+    sha256(&m)
+}
+
+/// The app binding: SHA-256(`APP_DOMAIN` ‖ platform ‖ name length ‖ name ‖
+/// certificate SHA-256). For Android, the name is the package name and the
+/// certificate any one in the app's signing lineage.
+pub fn app_id(platform: u8, name: &[u8], cert: &[u8; 32]) -> [u8; 32] {
+    let mut m = Vec::with_capacity(APP_DOMAIN.len() + 2 + name.len() + 32);
+    m.extend_from_slice(APP_DOMAIN);
+    m.push(platform);
+    m.push(name.len() as u8);
+    m.extend_from_slice(name);
+    m.extend_from_slice(cert);
+    hus_hybrid_sig::sha256(&m)
+}
+
+/// Reading: the registry's app binding (`app_id`).
+pub fn app(state: &[u8]) -> Result<[u8; 32], Error> {
+    Ok(arr32(&header_of(state)?, O_APP))
+}
+
+/// An app binding at the start of `b`: its `app_id` and the bytes it used.
+fn parse_app(b: &[u8]) -> Result<([u8; 32], usize), Error> {
+    let (&platform, rest) = b.split_first().ok_or(Error::InvalidInput)?;
+    let (&len, rest) = rest.split_first().ok_or(Error::InvalidInput)?;
+    let len = len as usize;
+    if platform != PLATFORM_ANDROID || rest.len() < len + 32 {
+        return Err(Error::InvalidInput);
+    }
+    let (name, cert) = (&rest[..len], arr32(rest, len));
+    // An Android package name: two or more segments of [A-Za-z0-9_], each
+    // starting with a letter.
+    let segments_ok = name.split(|&c| c == b'.').all(|seg| {
+        seg.first().is_some_and(u8::is_ascii_alphabetic)
+            && seg.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    });
+    if !name.contains(&b'.') || !segments_ok || cert == [0; 32] {
+        return Err(Error::InvalidInput);
+    }
+    Ok((app_id(platform, name, &cert), 2 + len + 32))
 }
 
 /// The sibling path for `index` from a list of current leaves (client side).

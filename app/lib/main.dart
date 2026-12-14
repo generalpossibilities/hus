@@ -18,10 +18,10 @@ class HusApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'HUS',
-        theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
-        home: const StartScreen(),
-      );
+    title: 'HUS',
+    theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+    home: const StartScreen(),
+  );
 }
 
 /// Loads the identity, then shows either the request from another app or
@@ -43,27 +43,27 @@ class _StartScreenState extends State<StartScreen> {
 
   @override
   Widget build(BuildContext context) => FutureBuilder(
-        future: _start,
-        builder: (context, snap) {
-          if (snap.hasError) {
-            return _Message(title: 'HUS could not start', body: '${snap.error}');
-          }
-          if (!snap.hasData) {
-            return const Scaffold(body: Center(child: CircularProgressIndicator()));
-          }
-          final (seed, extras) = snap.data!;
-          if (extras == null) return HomeScreen(seed: seed);
-          try {
-            return SignupScreen(seed: seed, request: SignupRequest.parse(extras));
-          } on FormatException catch (e) {
-            return _Message(
-              title: 'This request is not valid',
-              body: e.message,
-              onClose: () => Caller.fail('bad_request'),
-            );
-          }
-        },
-      );
+    future: _start,
+    builder: (context, snap) {
+      if (snap.hasError) {
+        return _Message(title: 'HUS could not start', body: '${snap.error}');
+      }
+      if (!snap.hasData) {
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
+      final (seed, extras) = snap.data!;
+      if (extras == null) return HomeScreen(seed: seed);
+      try {
+        return SignupScreen(seed: seed, request: SignupRequest.parse(extras));
+      } on FormatException catch (e) {
+        return _Message(
+          title: 'This request is not valid',
+          body: e.message,
+          onClose: () => Caller.fail('bad_request'),
+        );
+      }
+    },
+  );
 }
 
 class HomeScreen extends StatelessWidget {
@@ -83,10 +83,15 @@ class HomeScreen extends StatelessWidget {
             'without telling it who you are. Your secret never leaves this phone.',
           ),
           const SizedBox(height: 24),
-          Text('Your identity commitment',
-              style: Theme.of(context).textTheme.titleMedium),
+          Text(
+            'Your identity commitment',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
           const SizedBox(height: 8),
-          SelectableText(commitment, style: const TextStyle(fontFamily: 'monospace')),
+          SelectableText(
+            commitment,
+            style: const TextStyle(fontFamily: 'monospace'),
+          ),
           TextButton.icon(
             icon: const Icon(Icons.copy),
             label: const Text('Copy'),
@@ -103,7 +108,15 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
-enum _Stage { reading, ready, proving, notEnrolled, alreadySignedUp, failed }
+enum _Stage {
+  reading,
+  ready,
+  proving,
+  notAllowed,
+  notEnrolled,
+  alreadySignedUp,
+  failed,
+}
 
 class SignupScreen extends StatefulWidget {
   final Uint8List seed;
@@ -128,16 +141,24 @@ class _SignupScreenState extends State<SignupScreen> {
   Future<void> _read() async {
     final r = widget.request;
     try {
-      final payload = await BlockManagerReader(r.reader)
-          .accountPayload(r.dappId, r.accountId);
+      final payload = await BlockManagerReader(
+        Uri.parse(readerUrl),
+      ).accountPayload(r.dappId, r.accountId);
       final native = HusNative.open();
       final state = native.accountData(payload);
-      final st = native.status(widget.seed, state);
+      // The caller first: an app the registry isn't bound to learns nothing
+      // about this person, not even whether they are enrolled.
+      if (!native.callerAllowed(state, r.caller, r.callerCerts)) {
+        setState(() => _stage = _Stage.notAllowed);
+        return;
+      }
+      final st = native.status(widget.seed, state, r.address);
       setState(() {
         _state = state;
-        _stage = !st.enrolled
-            ? _Stage.notEnrolled
-            : st.signedUp
+        _stage =
+            !st.enrolled
+                ? _Stage.notEnrolled
+                : st.signedUp
                 ? _Stage.alreadySignedUp
                 : _Stage.ready;
       });
@@ -151,17 +172,21 @@ class _SignupScreenState extends State<SignupScreen> {
 
   Future<void> _prove() async {
     setState(() => _stage = _Stage.proving);
-    final seed = widget.seed, state = _state!, signal = widget.request.signal;
+    final r = widget.request;
+    final seed = widget.seed, state = _state!, signal = r.signal;
+    final address = r.address, caller = r.caller, certs = r.callerCerts;
     final rnd = Random.secure();
-    final entropy = Uint8List.fromList(List.generate(32, (_) => rnd.nextInt(256)));
+    final entropy = Uint8List.fromList(
+      List.generate(32, (_) => rnd.nextInt(256)),
+    );
     try {
       // The proof takes about a second: off the UI isolate. The library is
       // opened there too (its error string is per thread).
       final (result, nullifier) = await Isolate.run(() {
         final native = HusNative.open();
         return (
-          native.signup(seed, state, signal, entropy),
-          native.status(seed, state).nullifier,
+          native.signup(seed, state, address, caller, certs, signal, entropy),
+          native.status(seed, state, address).nullifier,
         );
       });
       switch (result.outcome) {
@@ -171,6 +196,8 @@ class _SignupScreenState extends State<SignupScreen> {
           setState(() => _stage = _Stage.notEnrolled);
         case SignupOutcome.alreadySignedUp:
           setState(() => _stage = _Stage.alreadySignedUp);
+        case SignupOutcome.wrongApp:
+          setState(() => _stage = _Stage.notAllowed);
       }
     } catch (e) {
       setState(() {
@@ -188,13 +215,18 @@ class _SignupScreenState extends State<SignupScreen> {
       case _Stage.proving:
         return Scaffold(
           body: Center(
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const CircularProgressIndicator(),
-              const SizedBox(height: 16),
-              Text(_stage == _Stage.reading
-                  ? 'Reading the app\'s registry…'
-                  : 'Making your proof…'),
-            ]),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(height: 16),
+                Text(
+                  _stage == _Stage.reading
+                      ? 'Reading the app\'s registry…'
+                      : 'Making your proof…',
+                ),
+              ],
+            ),
           ),
         );
       case _Stage.ready:
@@ -202,33 +234,52 @@ class _SignupScreenState extends State<SignupScreen> {
           appBar: AppBar(title: const Text('Sign up with HUS')),
           body: Padding(
             padding: const EdgeInsets.all(20),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('${r.caller} asks you to prove you are a unique person.',
-                  style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 12),
-              const Text(
-                'It learns only that you have not signed up to it before. '
-                'It does not learn who you are, and it cannot link you to '
-                'other apps.',
-              ),
-              const SizedBox(height: 12),
-              Text('Registry ${r.accountId.substring(0, 12)}… on ${r.reader.host}',
-                  style: Theme.of(context).textTheme.bodySmall),
-              const Spacer(),
-              Row(children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Caller.fail('cancelled'),
-                    child: const Text('Cancel'),
-                  ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${r.caller} asks you to prove you are a unique person.',
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(onPressed: _prove, child: const Text('Prove')),
+                const SizedBox(height: 12),
+                const Text(
+                  'It learns only that you have not signed up to it before. '
+                  'It does not learn who you are, and it cannot link you to '
+                  'other apps.',
                 ),
-              ]),
-            ]),
+                const SizedBox(height: 12),
+                Text(
+                  'Registry ${r.accountId.substring(0, 12)}… on '
+                  '${Uri.parse(readerUrl).host}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const Spacer(),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Caller.fail('cancelled'),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _prove,
+                        child: const Text('Prove'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
+        );
+      case _Stage.notAllowed:
+        return _Message(
+          title: 'This app can\'t ask HUS for a sign-up here',
+          body: '${r.caller} is not the app this registry belongs to.',
+          onClose: () => Caller.fail('not_allowed'),
         );
       case _Stage.notEnrolled:
         return _Message(
@@ -260,20 +311,26 @@ class _Message extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('HUS')),
-        body: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 12),
-            Text(body),
-            const Spacer(),
-            if (onClose != null)
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(onPressed: onClose, child: const Text('Back to the app')),
+    appBar: AppBar(title: const Text('HUS')),
+    body: Padding(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 12),
+          Text(body),
+          const Spacer(),
+          if (onClose != null)
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: onClose,
+                child: const Text('Back to the app'),
               ),
-          ]),
-        ),
-      );
+            ),
+        ],
+      ),
+    ),
+  );
 }

@@ -5,17 +5,40 @@
 //! its `boc` field base64-decoded), turns it into the contract's state with
 //! [`account_data`], and then:
 //!
+//! - [`caller_allowed`]: is the app asking for this sign-up the one the
+//!   registry is bound to. Checked first: an app that isn't learns nothing
+//!   about the person, not even whether they are enrolled;
 //! - [`status`]: is this person enrolled in the registry, and has their
 //!   nullifier for the registry's scope already signed up (and to which
 //!   signal);
-//! - [`signup`]: the `registry.signup` body for a signal. The app that asked
-//!   for the sign-up sends it from its own wallet; the proof is bound to the
-//!   signal, so that app can't move it to another account;
+//! - [`signup`]: the `registry.signup` body for a signal, for the bound app
+//!   only. That app sends it from its own wallet; the proof is bound to the
+//!   signal and to the registry's address (its scope), so it can't be moved
+//!   to another account or another registry;
 //! - [`landed`]: whether a sign-up's (nullifier, signal) is in the log.
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::membership::{self, Digest};
+pub use hus_registry_core::Address;
+
+/// The app asking for a sign-up, as the phone's OS reports it: the package
+/// name, and the SHA-256 of each certificate in its signing lineage.
+#[derive(Clone, Copy, Debug)]
+pub struct Caller<'a> {
+    pub package: &'a str,
+    pub certs: &'a [[u8; 32]],
+}
+
+/// Whether `caller` is the app the registry with `state` is bound to.
+pub fn caller_allowed(state: &[u8], caller: &Caller) -> Result<bool, String> {
+    let bound = hus_registry_core::app(state).map_err(registry_error)?;
+    let name = caller.package.as_bytes();
+    Ok(name.len() <= 255
+        && caller.certs.iter().any(|c| {
+            hus_registry_core::app_id(hus_registry_core::PLATFORM_ANDROID, name, c) == bound
+        }))
+}
 
 /// A Block Manager account payload (`02000000` ‖ fixed-width little-endian
 /// fields, the data last; avm-sdk docs/network.md) → the contract's data.
@@ -81,9 +104,10 @@ fn registry_error(e: hus_registry_core::Error) -> String {
     alloc::format!("registry state: {e:?}")
 }
 
-/// Where the person behind `secret` stands in the registry with `state`.
-pub fn status(secret: &Digest, state: &[u8]) -> Result<Status, String> {
-    let scope = hus_registry_core::scope(state).map_err(registry_error)?;
+/// Where the person behind `secret` stands in the registry at `me` with
+/// `state`.
+pub fn status(secret: &Digest, state: &[u8], me: &Address) -> Result<Status, String> {
+    let scope = hus_registry_core::scope_of(me);
     let mine = membership::commitment(secret);
     let enrolled = hus_registry_core::leaves(state)
         .map_err(registry_error)?
@@ -105,6 +129,8 @@ pub fn status(secret: &Digest, state: &[u8]) -> Result<Status, String> {
 /// Why [`signup`] made no body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignupRefused {
+    /// The asking app isn't the one the registry is bound to.
+    WrongApp,
     /// The person's identity isn't among the registry's leaves.
     NotEnrolled,
     /// The person's nullifier already signed up, with this signal.
@@ -113,14 +139,20 @@ pub enum SignupRefused {
     Error(String),
 }
 
-/// The `registry.signup` body binding this person's sign-up to `signal`.
+/// The `registry.signup` body binding this person's sign-up to `signal`, for
+/// the registry at `me` with `state`, if `caller` is its app.
 pub fn signup(
     secret: &Digest,
     state: &[u8],
+    me: &Address,
+    caller: &Caller,
     signal: &[u8; 32],
     rng: &mut impl rand::RngCore,
 ) -> Result<Vec<u8>, SignupRefused> {
-    let st = status(secret, state).map_err(SignupRefused::Error)?;
+    if !caller_allowed(state, caller).map_err(SignupRefused::Error)? {
+        return Err(SignupRefused::WrongApp);
+    }
+    let st = status(secret, state, me).map_err(SignupRefused::Error)?;
     if let Some(s) = st.signed_up {
         return Err(SignupRefused::AlreadySignedUp(s));
     }
@@ -181,11 +213,21 @@ mod tests {
         }
     }
 
-    /// A registry (scope 77, 2 of 3) with these identities enrolled.
-    fn registry(identities: &[[u8; 32]]) -> (Vec<u8>, [u8; 64]) {
-        let me = [0x21u8; 64];
-        let mut init = [0u8; 32].to_vec();
-        init[0] = 77;
+    const ME: Address = [0x21; 64];
+    const PACKAGE: &str = "org.example.app";
+    const CERT: [u8; 32] = [0xC5; 32];
+    const APP: Caller = Caller {
+        package: PACKAGE,
+        certs: &[CERT],
+    };
+
+    /// A registry at `ME` bound to `APP` (2 of 3), with these identities
+    /// enrolled.
+    fn registry(identities: &[[u8; 32]]) -> Vec<u8> {
+        let me = ME;
+        let mut init = vec![hus_registry_core::PLATFORM_ANDROID, PACKAGE.len() as u8];
+        init.extend_from_slice(PACKAGE.as_bytes());
+        init.extend_from_slice(&CERT);
         init.extend([2u8, 3]);
         for i in 1..=3u8 {
             init.extend([i; 64]);
@@ -203,7 +245,7 @@ mod tests {
                 .unwrap()
                 .apply(&st);
         }
-        (st, me)
+        st
     }
 
     #[test]
@@ -211,31 +253,125 @@ mod tests {
         let me = membership::secret_from_seed(&[1; 32]);
         let other = membership::secret_from_seed(&[2; 32]);
         let stranger = membership::secret_from_seed(&[3; 32]);
-        let (st, _) = registry(&[membership::commitment(&other), membership::commitment(&me)]);
+        let st = registry(&[membership::commitment(&other), membership::commitment(&me)]);
         let signal = [0x5A; 32];
 
-        let s = status(&me, &st).unwrap();
+        let s = status(&me, &st, &ME).unwrap();
+        assert_eq!(s.scope, hus_registry_core::scope_of(&ME));
         assert!(s.enrolled);
         assert_eq!(s.signed_up, None);
         assert_eq!(s.nullifier, membership::nullifier(&me, &s.scope));
         assert!(!landed(&st, &s.nullifier, &signal).unwrap());
         assert_eq!(
-            signup(&stranger, &st, &signal, &mut rand::rngs::OsRng),
+            signup(&stranger, &st, &ME, &APP, &signal, &mut rand::rngs::OsRng),
             Err(SignupRefused::NotEnrolled)
         );
 
         // The body the app hands back is what the registry accepts.
-        let body = signup(&me, &st, &signal, &mut rand::rngs::OsRng).unwrap();
-        let st = hus_registry_core::signup(&st, &body, &Host)
+        let body = signup(&me, &st, &ME, &APP, &signal, &mut rand::rngs::OsRng).unwrap();
+        let st = hus_registry_core::signup(&st, &ME, &body, &Host)
             .unwrap()
             .apply(&st);
         assert!(landed(&st, &s.nullifier, &signal).unwrap());
         assert!(!landed(&st, &s.nullifier, &[0x5B; 32]).unwrap());
-        assert_eq!(status(&me, &st).unwrap().signed_up, Some(signal));
-        assert_eq!(status(&other, &st).unwrap().signed_up, None);
+        assert_eq!(status(&me, &st, &ME).unwrap().signed_up, Some(signal));
+        assert_eq!(status(&other, &st, &ME).unwrap().signed_up, None);
         assert_eq!(
-            signup(&me, &st, &[0x5B; 32], &mut rand::rngs::OsRng),
+            signup(&me, &st, &ME, &APP, &[0x5B; 32], &mut rand::rngs::OsRng),
             Err(SignupRefused::AlreadySignedUp(signal))
+        );
+    }
+
+    #[test]
+    fn only_the_bound_app_gets_a_sign_up() {
+        let me = membership::secret_from_seed(&[1; 32]);
+        let nobody = membership::secret_from_seed(&[3; 32]);
+        let st = registry(&[membership::commitment(&me)]);
+        let signal = [0x5A; 32];
+        let rng = &mut rand::rngs::OsRng;
+        // The certificate may be any one in the app's lineage.
+        let rotated = Caller {
+            package: PACKAGE,
+            certs: &[[1; 32], CERT],
+        };
+        assert!(caller_allowed(&st, &APP).unwrap());
+        assert!(caller_allowed(&st, &rotated).unwrap());
+        for wrong in [
+            Caller {
+                package: "org.example.thief",
+                certs: &[CERT],
+            },
+            Caller {
+                package: PACKAGE,
+                certs: &[[1; 32]],
+            },
+            Caller {
+                package: PACKAGE,
+                certs: &[],
+            },
+        ] {
+            assert!(!caller_allowed(&st, &wrong).unwrap());
+            // One answer whatever the person's standing: a wrong app learns
+            // nothing about them.
+            assert_eq!(
+                signup(&me, &st, &ME, &wrong, &signal, rng),
+                Err(SignupRefused::WrongApp)
+            );
+            assert_eq!(
+                signup(&nobody, &st, &ME, &wrong, &signal, rng),
+                Err(SignupRefused::WrongApp)
+            );
+        }
+        assert!(signup(&me, &st, &ME, &rotated, &signal, rng).is_ok());
+    }
+
+    #[test]
+    fn a_proof_for_a_copied_registry_fails_at_the_original() {
+        // Someone deploys a copy (same enrolments, so the same root) bound to
+        // their own app, at another address, and gets a sign-up there. The
+        // proof names the copy's scope, so the original refuses it.
+        let me = membership::secret_from_seed(&[1; 32]);
+        let st = registry(&[membership::commitment(&me)]);
+        let copy: Address = [0x22; 64];
+        let body = signup(&me, &st, &copy, &APP, &[0x5A; 32], &mut rand::rngs::OsRng).unwrap();
+        assert_eq!(
+            hus_registry_core::signup(&st, &ME, &body, &Host).err(),
+            Some(hus_registry_core::Error::WrongScope)
+        );
+        assert!(hus_registry_core::signup(&st, &copy, &body, &Host).is_ok());
+    }
+
+    /// The Dart tests' registry (`app/test/fixtures/registry_v3.state`): at
+    /// `ME`, bound to `APP`, with `njd-node`'s demo identities "stored"
+    /// (signed up with signal 0x5A…) and "newcomer" (not signed up)
+    /// enrolled. Regenerate with `HUS_UPDATE_FIXTURES=1`.
+    #[test]
+    fn the_app_fixture_is_current() {
+        use sha2::{Digest as _, Sha256};
+        let demo = |name: &str| {
+            let seed: [u8; 32] = Sha256::digest(alloc::format!("demo identity {name}")).into();
+            membership::secret_from_seed(&seed)
+        };
+        let (stored, newcomer) = (demo("stored"), demo("newcomer"));
+        let st = registry(&[
+            membership::commitment(&stored),
+            membership::commitment(&newcomer),
+        ]);
+        let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);
+        let body = signup(&stored, &st, &ME, &APP, &[0x5A; 32], &mut rng).unwrap();
+        let st = hus_registry_core::signup(&st, &ME, &body, &Host)
+            .unwrap()
+            .apply(&st);
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../app/test/fixtures/registry_v3.state"
+        );
+        if std::env::var_os("HUS_UPDATE_FIXTURES").is_some() {
+            std::fs::write(path, &st).unwrap();
+        }
+        assert!(
+            std::fs::read(path).ok().as_deref() == Some(&st[..]),
+            "{path} is stale: rerun with HUS_UPDATE_FIXTURES=1"
         );
     }
 

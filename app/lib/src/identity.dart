@@ -46,7 +46,9 @@ class Identity {
       if (s.length == 32) return s;
       throw StateError('the stored identity is damaged');
     }
-    final s = Uint8List.fromList(List.generate(32, (_) => _random.nextInt(256)));
+    final s = Uint8List.fromList(
+      List.generate(32, (_) => _random.nextInt(256)),
+    );
     await _store.write(_key, hexEncode(s));
     return s;
   }

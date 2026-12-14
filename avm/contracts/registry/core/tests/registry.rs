@@ -105,11 +105,22 @@ fn committee(n: u8) -> Vec<SigningKey> {
 }
 
 fn scope() -> [u8; 32] {
-    [77; 32]
+    scope_of(&ME)
+}
+
+const APP_NAME: &[u8] = b"org.example.app";
+const APP_CERT: [u8; 32] = [0xC5; 32];
+
+/// The app binding in init data: Android, package name, certificate digest.
+fn app_binding() -> Vec<u8> {
+    let mut d = vec![PLATFORM_ANDROID, APP_NAME.len() as u8];
+    d.extend_from_slice(APP_NAME);
+    d.extend_from_slice(&APP_CERT);
+    d
 }
 
 fn init_data(t: u8, keys: &[SigningKey]) -> Vec<u8> {
-    let mut d = scope().to_vec();
+    let mut d = app_binding();
     d.push(t);
     d.push(keys.len() as u8);
     for k in keys {
@@ -178,21 +189,21 @@ fn a_real_membership_proof_signs_up_once() {
     assert_eq!(p.root, root(&s).unwrap());
     let mut body = [p.root, p.scope, p.nullifier, p.signal].concat();
     body.extend_from_slice(&proof);
-    let s2 = signup(&s, &body, &RealEnv).unwrap().apply(&s);
+    let s2 = signup(&s, &ME, &body, &RealEnv).unwrap().apply(&s);
     assert_eq!(signups(&s2).unwrap(), vec![(p.nullifier, [42; 32])]);
     // The same person again, with another signal: the same nullifier.
     let (p2, proof2) = membership::prove(&secret(1003), 3, &sib, &scope(), &[43; 32], [10; 32]);
     let mut body2 = [p2.root, p2.scope, p2.nullifier, p2.signal].concat();
     body2.extend_from_slice(&proof2);
     assert_eq!(
-        signup(&s2, &body2, &RealEnv).err(),
+        signup(&s2, &ME, &body2, &RealEnv).err(),
         Some(Error::NullifierUsed)
     );
     // Another signal on the first proof is refused.
     let mut moved = body.clone();
     moved[96] ^= 1;
     assert_eq!(
-        signup(&s, &moved, &RealEnv).err(),
+        signup(&s, &ME, &moved, &RealEnv).err(),
         Some(Error::InvalidProof)
     );
     // Someone not enrolled reaches another root, which the registry never had.
@@ -302,25 +313,26 @@ fn signup_checks_scope_root_nullifier_and_proof() {
     let keys = committee(3);
     let s = registry(&keys, [1, 2, 3]);
     let r = root(&s).unwrap();
-    let s2 = signup(&s, &signup_body(r, scope(), 11, 1), &env())
+    let s2 = signup(&s, &ME, &signup_body(r, scope(), 11, 1), &env())
         .unwrap()
         .apply(&s);
     assert_eq!(signups(&s2).unwrap(), vec![(b32(11), b32(1))]);
     assert_eq!(
-        signup(&s2, &signup_body(r, scope(), 11, 2), &env()).err(),
+        signup(&s2, &ME, &signup_body(r, scope(), 11, 2), &env()).err(),
         Some(Error::NullifierUsed)
     );
     assert_eq!(
-        signup(&s, &signup_body(r, [78; 32], 11, 1), &env()).err(),
+        signup(&s, &ME, &signup_body(r, [78; 32], 11, 1), &env()).err(),
         Some(Error::WrongScope)
     );
     assert_eq!(
-        signup(&s, &signup_body([5; 32], scope(), 11, 1), &env()).err(),
+        signup(&s, &ME, &signup_body([5; 32], scope(), 11, 1), &env()).err(),
         Some(Error::UnknownRoot)
     );
     assert_eq!(
         signup(
             &s,
+            &ME,
             &signup_body(r, scope(), 11, 1),
             &TestEnv { proof_ok: false }
         )
@@ -330,7 +342,7 @@ fn signup_checks_scope_root_nullifier_and_proof() {
     // A recent root is still accepted after more enrolments.
     let b = enroll_body(&keys, &[0, 1], &ME, 3, id(4), [0; 32]);
     let s3 = enroll(&s2, &ME, &b, &env()).unwrap().apply(&s2);
-    assert!(signup(&s3, &signup_body(r, scope(), 12, 1), &env()).is_ok());
+    assert!(signup(&s3, &ME, &signup_body(r, scope(), 12, 1), &env()).is_ok());
 }
 
 #[test]
@@ -384,11 +396,12 @@ fn revocation_needs_the_right_path_and_forgets_older_roots() {
     );
     // A proof against the root that still held the revoked person is refused.
     assert_eq!(
-        signup(&s2, &signup_body(before, scope(), 11, 1), &env()).err(),
+        signup(&s2, &ME, &signup_body(before, scope(), 11, 1), &env()).err(),
         Some(Error::UnknownRoot)
     );
     assert!(signup(
         &s2,
+        &ME,
         &signup_body(root(&s2).unwrap(), scope(), 11, 1),
         &env()
     )
@@ -443,6 +456,8 @@ fn rotation_replaces_the_committee() {
     let new_keys: Vec<[u8; KEY]> = new.iter().map(|k| k.public()).collect();
     b.extend(sign(&keys, &[0, 1], &rotate_message(&ME, 0, 3, &new_keys)));
     let s2 = rotate(&s, &ME, &b, &env()).unwrap().apply(&s);
+    // A new committee never changes which app the registry is bound to.
+    assert_eq!(app(&s2).unwrap(), app(&s).unwrap());
     // Old members can no longer enrol; the new ones (all 3 of 3) can.
     assert_eq!(
         enroll(
@@ -501,7 +516,8 @@ fn members_may_share_neither_half_of_a_key() {
     // the other way round: either would let one private key count twice.
     for half in [0usize, 1] {
         let mut d = init_data(2, &keys);
-        let (k0, k1) = (34, 34 + KEY);
+        let k0 = app_binding().len() + 2;
+        let k1 = k0 + KEY;
         let src: Vec<u8> = d[k0 + 32 * half..k0 + 32 * half + 32].to_vec();
         d[k1 + 32 * half..k1 + 32 * half + 32].copy_from_slice(&src);
         assert_eq!(
@@ -512,7 +528,8 @@ fn members_may_share_neither_half_of_a_key() {
     }
     // An all-zero SLH-DSA half is refused too.
     let mut d = init_data(2, &keys);
-    d[34 + 32..34 + KEY].fill(0);
+    let k0 = app_binding().len() + 2;
+    d[k0 + 32..k0 + KEY].fill(0);
     assert_eq!(init(&OWNER, &d).err(), Some(Error::InvalidInput));
 }
 
@@ -571,7 +588,7 @@ fn real_hybrid_signatures() {
     let members: Vec<hus_hybrid_sig::Signer> = (0..3u8)
         .map(|i| hus_hybrid_sig::Signer::from_secret(&[i + 40; 32]))
         .collect();
-    let mut d = scope().to_vec();
+    let mut d = app_binding();
     d.extend([2u8, 3]);
     members
         .iter()
@@ -603,5 +620,74 @@ fn real_hybrid_signatures() {
     assert_eq!(
         enroll(&s, &ME, &forged, &RealSigs).err(),
         Some(Error::BadSignatures)
+    );
+}
+
+#[test]
+fn a_copy_of_a_registry_cannot_take_its_sign_ups() {
+    // Same enrolments, same root, at another address: a proof made for the
+    // copy names the copy's scope, which the original refuses (and the
+    // other way round).
+    let keys = committee(3);
+    let s = registry(&keys, [1, 2, 3]);
+    let r = root(&s).unwrap();
+    assert_ne!(scope_of(&ME), scope_of(&OTHER));
+    assert_eq!(
+        signup(&s, &ME, &signup_body(r, scope_of(&OTHER), 11, 1), &env()).err(),
+        Some(Error::WrongScope)
+    );
+    assert_eq!(
+        signup(&s, &OTHER, &signup_body(r, scope_of(&ME), 11, 1), &env()).err(),
+        Some(Error::WrongScope)
+    );
+}
+
+#[test]
+fn the_app_binding_is_stored_and_checked_at_init() {
+    let keys = committee(3);
+    let s = init(&OWNER, &init_data(2, &keys)).unwrap();
+    assert_eq!(
+        app(&s).unwrap(),
+        app_id(PLATFORM_ANDROID, APP_NAME, &APP_CERT)
+    );
+    assert_ne!(
+        app(&s).unwrap(),
+        app_id(PLATFORM_ANDROID, b"org.example.other", &APP_CERT)
+    );
+    assert_ne!(
+        app(&s).unwrap(),
+        app_id(PLATFORM_ANDROID, APP_NAME, &[0xC6; 32])
+    );
+
+    let committee_part = init_data(2, &keys)[app_binding().len()..].to_vec();
+    let with = |platform: u8, name: &[u8], cert: [u8; 32]| {
+        let mut d = vec![platform, name.len() as u8];
+        d.extend_from_slice(name);
+        d.extend_from_slice(&cert);
+        d.extend_from_slice(&committee_part);
+        init(&OWNER, &d).err()
+    };
+    assert_eq!(with(PLATFORM_ANDROID, b"com.notjustdex.app", [1; 32]), None);
+    assert_eq!(with(PLATFORM_ANDROID, b"a.b_1.C2", [1; 32]), None);
+    for (platform, name, cert) in [
+        (2u8, &b"org.example.app"[..], [1u8; 32]), // not Android
+        (PLATFORM_ANDROID, b"example", [1; 32]),   // one segment
+        (PLATFORM_ANDROID, b"org.1example", [1; 32]),
+        (PLATFORM_ANDROID, b"org..example", [1; 32]),
+        (PLATFORM_ANDROID, b"org.example.", [1; 32]),
+        (PLATFORM_ANDROID, b"org.exa-mple", [1; 32]),
+        (PLATFORM_ANDROID, b"", [1; 32]),
+        (PLATFORM_ANDROID, b"org.example.app", [0; 32]), // no certificate
+    ] {
+        assert_eq!(
+            with(platform, name, cert),
+            Some(Error::InvalidInput),
+            "{name:?}"
+        );
+    }
+    // Truncated: the name's length runs past the data.
+    assert_eq!(
+        init(&OWNER, &[PLATFORM_ANDROID, 200, b'a']).err(),
+        Some(Error::InvalidInput)
     );
 }

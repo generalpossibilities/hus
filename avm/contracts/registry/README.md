@@ -16,8 +16,32 @@ hasn't signed up here before?" without ever holding biometric data.
 
 The tree is Poseidon2 over KoalaBear, the same hash the proof uses (see
 `../membership/README.md`). A digest is 32 bytes: 8 × u32 LE, each below
-the KoalaBear modulus. State version 2. Version 1 was Poseidon over BN254
-with Halo2 proofs from a test setup and Ed25519-only committee keys.
+the KoalaBear modulus. State version 3. Version 2 stored a scope chosen
+at init and had no app binding. Version 1 was Poseidon over BN254 with
+Halo2 proofs from a test setup and Ed25519-only committee keys.
+
+## Bound to one app, scoped by its own address
+
+Each registry is bound to the one app that may ask the HUS app for
+sign-ups to it. The binding is set at init and never changes (nobody holds
+a key over a registry). The contract only stores it. The HUS app checks the
+asking app against it before it reads or reveals anything about the
+person, and gives every other app one generic refusal.
+
+- **The binding** is `app_id` = SHA-256(`HUS-APP-v1` ‖ platform ‖ name
+  length ‖ name ‖ certificate SHA-256). Platform 1 is Android: the package
+  name, and the SHA-256 of a signing certificate. Any certificate in the
+  app's signing lineage matches, so key rotation keeps working.
+- **The nullifier scope** is not stored: it is `scope_of(address)` =
+  SHA-256(`HUS-SCOPE-v1` ‖ dapp id ‖ account id), and `signup` refuses any
+  other.
+  - Without that, anyone could deploy a copy of a registry with the same
+    scope, bind it to their own app, and enrol the same public identity
+    commitments in the same order. The copy would reach the same root,
+    and a proof made for it would pass at the original.
+  - With it, the copy's proofs name the copy's address.
+  - AVM derives an address from the init data, so the scope can't be
+    written at init; `signup` derives it from the address it runs at.
 
 ## Committee signatures
 
@@ -74,7 +98,7 @@ what may enter. On chain the registry keeps:
 | `registry.enroll` | identity ‖ record ‖ sigs | t-of-n over (registry address, **next index**, identity, record) | refuses duplicates; appends to the tree (frontier: no path needed) |
 | `registry.revoke` | index ‖ 20 siblings ‖ sigs | t-of-n over (address, operation counter, index) | checks the path against the root, zeroes the leaf, **forgets older roots** |
 | `registry.rotate` | t ‖ n ‖ keys ‖ sigs | t-of-n of the current committee, over the counter | replaces the committee |
-| `registry.signup` | root ‖ scope ‖ nullifier ‖ signal ‖ proof | a zero-knowledge STARK membership proof (about 59 KB), verified on chain | root must be current or recent, scope this registry's, nullifier unused; records it |
+| `registry.signup` | root ‖ scope ‖ nullifier ‖ signal ‖ proof | a zero-knowledge STARK membership proof (about 59 KB), verified on chain | root must be current or recent, scope this registry's (`scope_of` its address), nullifier unused; records it |
 | `wallet.receive` | none | anyone (value only) | nothing: funds the registry's rent |
 
 Every method is called by internal message (`caller = "internal"`).
@@ -84,7 +108,9 @@ Signatures name the registry's address and a value that moves after every use
 another registry. Every listed signature must be valid and from a distinct
 member.
 
-`init` data: scope (32 bytes, any value: the app's nullifier scope) ‖ t ‖ n ‖ n × hybrid key (64).
+`init` data: app binding (platform (1, Android = 1) ‖ package name length
+(1) ‖ package name ‖ signing certificate SHA-256 (32)) ‖ t ‖ n ‖ n ×
+hybrid key (64).
 
 Signatures in a body: count (u8) ‖ count × (key index (u8) ‖ hybrid signature (7,920)).
 

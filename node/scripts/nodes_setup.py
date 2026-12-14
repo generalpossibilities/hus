@@ -123,8 +123,10 @@ elif a.cmd == 'hus':
     c = json.loads(a.chain.read_text())
     members = json.loads(a.committee.read_text())['members']
     committee = '02' + le(len(members), 1) + ''.join(m['key'] for m in members)
-    scope = (77).to_bytes(32, 'little').hex()
-    c['registry'] = deploy(c, a.registry, '687573', scope + committee, c['package_owner'])
+    # Bound to a test app (registry v3).
+    app = b'org.example.app'
+    binding = '01' + bytes([len(app)]).hex() + app.hex() + 'c5' * 32
+    c['registry'] = deploy(c, a.registry, '687573', binding + committee, c['package_owner'])
     # The operators submit through a wallet (no one owns the registry).
     c['wallet'] = {'address': c['wallets'][0]}
     a.chain.write_text(json.dumps(c, indent=1))

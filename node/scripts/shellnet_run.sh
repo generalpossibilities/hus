@@ -26,8 +26,9 @@ for t in $(seq 1 30); do  # the Block Manager shows the draw once its block is f
 done
 echo "   committee: $(cut -c1-200 committee.log)"
 
-echo "== the HUS registry (scope 77), with the node registry's committee, 2 of 3"
-python3 shellnet.py registry --sdk $SDK --dir chain --artifacts $C/registry/contract/target/avm --committee committee.json --scope 77
+echo "== the HUS registry (bound to a test app), with the node registry's committee, 2 of 3"
+python3 shellnet.py registry --sdk $SDK --dir chain --artifacts $C/registry/contract/target/avm --committee committee.json \
+  --app org.example.app --app-cert $(printf 'c5%.0s' $(seq 32))
 
 echo "== key generation (the record key is never assembled)"
 if [ ! -f out/pk.bin ]; then

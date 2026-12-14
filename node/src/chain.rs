@@ -728,8 +728,10 @@ mod tests {
         }
 
         // Registry: two enrolments signed as the node signs them.
-        let mut init = [0u8; 32].to_vec();
-        init[0] = 77;
+        let app = b"org.example.app";
+        let mut init = vec![reg::PLATFORM_ANDROID, app.len() as u8];
+        init.extend_from_slice(app);
+        init.extend_from_slice(&[0xC5; 32]);
         init.extend_from_slice(&committee);
         let mut rs = reg::init(&owner, &init).unwrap();
         for k in 0..3u32 {
@@ -883,7 +885,7 @@ mod tests {
         }
         let signup = |nullifier: u8, signal: u8| {
             let mut body = reg::root(&rotated).unwrap().to_vec();
-            body.extend_from_slice(&reg::scope(&rotated).unwrap());
+            body.extend_from_slice(&reg::scope_of(&registry));
             let mut n = [0u8; 32];
             n[0] = nullifier;
             body.extend_from_slice(&n);
@@ -894,21 +896,21 @@ mod tests {
         let mine = signup(7, 9);
         let su = Intent::of("registry.signup", &mine, &rotated).unwrap();
         assert!(!su.landed(&rotated));
-        let other = reg::signup(&rotated, &signup(8, 9), &AnyProof)
+        let other = reg::signup(&rotated, &registry, &signup(8, 9), &AnyProof)
             .unwrap()
             .apply(&rotated);
         assert!(
             !su.landed(&other),
             "another person's sign-up is not this one"
         );
-        let done = reg::signup(&rotated, &mine, &AnyProof)
+        let done = reg::signup(&rotated, &registry, &mine, &AnyProof)
             .unwrap()
             .apply(&rotated);
         assert!(su.landed(&done));
         // The same sign-up again: the registry refuses it, and the earlier
         // entry must not count as this one landing.
         let again = Intent::of("registry.signup", &mine, &done).unwrap();
-        assert!(reg::signup(&done, &mine, &AnyProof).is_err());
+        assert!(reg::signup(&done, &registry, &mine, &AnyProof).is_err());
         assert!(!again.landed(&done), "an earlier sign-up is not this one");
     }
 }

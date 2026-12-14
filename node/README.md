@@ -213,7 +213,7 @@ runs the whole flow on node1 (`~/njd-shellnet-v2`):
    epochs, stakes in SHELL, ECC id 2, minimum 1,000); a wallet per
    operator, with its own key, joins with the operator's 64-byte hybrid key
    and a 1,000 SHELL stake; then wallet 0 sends `node.advance` (anyone may).
-2. `committee-from`, then `registry`: the HUS registry (scope 77) with
+2. `committee-from`, then `registry`: the HUS registry (bound to a test app) with
    that committee at 2 of 3, and one `op-<k>.json` per operator naming its
    wallet.
 3. The DKG, records sealed and vouched, enrolments, and a user's wallet

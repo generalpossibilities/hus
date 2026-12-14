@@ -22,7 +22,8 @@ class Caller {
       });
 
   /// Tells the asking app why there's no sign-up and closes. [reason] is one
-  /// of: cancelled, bad_request, not_enrolled, already_signed_up, failed.
+  /// of: cancelled, bad_request, not_allowed, not_enrolled,
+  /// already_signed_up, failed.
   static Future<void> fail(String reason) =>
       _ch.invokeMethod('finish', {'ok': false, 'error': reason});
 }

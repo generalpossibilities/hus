@@ -12,11 +12,16 @@ wallet.
   them (`allowBackup=false`, `res/xml/data_extraction_rules.xml`).
 - Shows the identity commitment, which the operators enrol.
 - Answers sign-up requests from other apps:
-  1. it reads the asking app's registry from a Block Manager (it only reads;
-     it never sends to the chain);
-  2. it checks that the person is enrolled and hasn't signed up yet;
-  3. it makes the membership proof (STARK) bound to the app's signal;
-  4. it hands the `registry.signup` body back to the asking app.
+  1. it reads the asking app's registry from a Block Manager built into the
+     app, never one named in the request (it only reads; it never sends to
+     the chain);
+  2. it checks that the registry is bound to the asking app (package name
+     and signing certificate, as Android reports them). Any other app gets
+     one generic refusal and learns nothing about the person;
+  3. it checks that the person is enrolled and hasn't signed up yet;
+  4. it makes the membership proof (STARK), bound to the app's signal and
+     to the registry's address;
+  5. it hands the `registry.signup` body back to the asking app.
 
 The proof, the registry decoding and the commitment all run in Rust
 (`libhus_sdk`, `sdk/src/app.rs` and `sdk/src/ffi.rs`). The operators' node
@@ -33,8 +38,7 @@ Not built yet:
 val i = Intent("org.hus.action.SIGNUP")
     .putExtra("registry", "$dappId:$accountId")  // 64 hex digits each
     .putExtra("signal", signalHex)               // 64 hex digits
-    // .putExtra("reader", "https://…")          // optional; default Shellnet
-startActivityForResult(i, REQUEST_HUS)
+startActivityForResult(i, REQUEST_HUS)           // not startActivity
 ```
 
 **`RESULT_OK`** returns two extras:
@@ -45,6 +49,7 @@ startActivityForResult(i, REQUEST_HUS)
 **`RESULT_CANCELED`** returns the extra `error`, one of:
 - `cancelled`
 - `bad_request`
+- `not_allowed`: the registry isn't bound to the asking app
 - `not_enrolled`
 - `already_signed_up`
 - `failed`
@@ -52,29 +57,39 @@ startActivityForResult(i, REQUEST_HUS)
 The signal should commit to the account that is signing up, for example
 SHA-256 of the account's public key and a fresh challenge. The proof is
 bound to the signal, so a proof seen in transit can't be reused for another
-account. The asking app chooses the signal, though; see the first
-placeholder below.
+account.
+
+## Which app may ask
+
+Each registry (version 3) is bound at deployment to one Android app: its
+package name and the SHA-256 of its signing certificate (as `apksigner
+verify --print-certs` shows it). The binding never changes. HUS checks the
+asking app against it before anything else. This stops two attacks:
+- **Theft:** another app taking a person's one sign-up to NotJustDex for an
+  account it controls.
+- **Linking:** another app collecting a person's nullifiers from several
+  registries to link them.
+
+The nullifier scope is derived from the registry's address. A copy of a
+registry bound to another app therefore can't produce sign-ups that the
+original accepts.
+
+Still open: HUS doesn't yet check who runs a registry. An app can bind a
+registry it deployed itself and enrol commitments of its choosing. It then
+learns, one request at a time, whether this phone's commitment is among
+them. The fix is to accept only the published registry code, with the
+operators' current committee (docs/security.md).
 
 ## Placeholders to settle before real users
 
-- **Which app may ask for which registry.** Right now any installed app
-  can ask for any registry, with a signal it chooses. That allows two
-  attacks:
-  - **Theft:** an app can take a person's one sign-up to NotJustDex for an
-    account it controls.
-  - **Linking:** an app can collect a person's nullifiers from several
-    registries and link them.
-
-  The fix is to bind each registry to the app allowed to ask for it, by its
-  package name and signing-certificate digest, published where the HUS app
-  can read it (for example the registry's init data). HUS then refuses
-  every other caller. That is a contract-format decision. Requests must
-  already come through `startActivityForResult`, so the caller is known.
 - `applicationId` `org.hus.placeholder.hus_app` and the action name
   `org.hus.action.SIGNUP`: the real id, and the release key that signs it,
   are not chosen yet. CI builds debug APKs only.
-- Android App Links, so that only the real HUS app can answer requests
-  (this stops apps posing as HUS, not the attacks above).
+- Android App Links, or an equivalent, so that only the real HUS app is
+  offered requests.
+- Registries on Shellnet are still version 2, with no binding, and HUS
+  refuses them. They need redeploying as version 3, bound to the real
+  NotJustDex app id and release certificate.
 - The Block Manager sees the phone's IP address when the app reads a
   registry. Mainnet needs a way around that.
 
@@ -86,8 +101,8 @@ cd app && flutter pub get && flutter analyze
 HUS_SDK_LIB=$PWD/../target/debug/libhus_sdk.so flutter test
 ```
 
-The native tests run against `test/fixtures/shellnet_registry.boc`, a
-snapshot of the live Shellnet registry.
+The native tests run against `test/fixtures/registry_v3.state`, which the
+SDK's tests write and check.
 
 For a device build, run `scripts/android-build.sh`, copy
 `target/android-libs/*` into `android/app/src/main/jniLibs/`, then

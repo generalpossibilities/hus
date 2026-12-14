@@ -1357,7 +1357,7 @@ fn run(args: &[String]) -> Res<Value> {
             let signal: [u8; 32] = hex::decode(args.get(3).ok_or(usage)?).ok().and_then(|b| b.try_into().ok()).ok_or(usage)?;
             let raw = ch.raw_state(&ch.registry)?;
             let leaves = hus_registry_core::leaves(&raw).map_err(|e| format!("registry leaves: {e:?}"))?;
-            let scope = hus_registry_core::scope(&raw).map_err(|e| format!("registry scope: {e:?}"))?;
+            let scope = hus_registry_core::scope_of(&chain::address_bytes(&ch.registry)?);
             let t = Instant::now();
             let body = hus_sdk::membership::signup_body(&secret, &leaves, &scope, &signal, &mut rand::rngs::OsRng)
                 .map_err(|e| format!("sign-up: {e:?}"))?;

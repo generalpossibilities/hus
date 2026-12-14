@@ -112,7 +112,7 @@ impl Contract for Registry {
         } else if m == generated::methods::REGISTRY_ROTATE {
             core::rotate(input.state, &me, body, &Host)
         } else if m == generated::methods::REGISTRY_SIGNUP {
-            core::signup(input.state, body, &Host)
+            core::signup(input.state, &me, body, &Host)
         } else {
             return MessageOutput::failure(generated::errors::UNKNOWN_METHOD);
         };
