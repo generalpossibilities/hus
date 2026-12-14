@@ -25,6 +25,11 @@ android {
         applicationId = "org.hus.placeholder.hus_app"
         // libhus_sdk.so is built for API 24 (cargo ndk --platform 24).
         minSdk = 24
+        // Only the ABIs libhus_sdk.so is built for (scripts/android-build.sh);
+        // a 32-bit x86 device would otherwise install an app without it.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
