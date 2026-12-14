@@ -234,7 +234,7 @@ pub fn parse_registry_view(s: &[u8]) -> Res<RegistryView> {
         return Err("registry state too short".into());
     }
     let mut all: Vec<([u8; 32], [u8; 32], bool)> = Vec::new();
-    for e in s[REG_HEADER..].chunks_exact(REG_ENTRY) {
+    for e in s[REG_HEADER..].as_chunks::<REG_ENTRY>().0 {
         match e[0] {
             TAG_ENROLL => all.push((
                 e[1..33].try_into().unwrap(),

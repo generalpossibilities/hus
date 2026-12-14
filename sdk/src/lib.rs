@@ -4,6 +4,9 @@
 // variable (shares i and i+1, rows and columns); index loops read clearer
 // there than zipped iterators.
 #![allow(clippy::needless_range_loop)]
+// `chunks_exact(N)` over byte strings reads as the wire layout; the
+// suggested `as_chunks::<N>()` only changes the element type.
+#![allow(clippy::chunks_exact_to_as_chunks)]
 
 extern crate alloc;
 

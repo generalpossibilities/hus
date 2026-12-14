@@ -44,7 +44,6 @@ ureq = { version = "2.9", optional = true, default-features = false, features = 
 serde = { version = "1.0", default-features = false, features = ["derive", "alloc"], optional = true }
 serde_json = { version = "1.0", default-features = false, features = ["alloc"], optional = true }
 hex = { version = "0.4", optional = true }
-base64 = { version = "0.22", optional = true, default-features = false, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # OS-native entropy
@@ -63,10 +62,10 @@ harness = false
 
 [features]
 default = ["std"]
-std = ["sha2/std", "serde", "serde_json", "ureq", "hex", "base64", "ark-std/std"]
+std = ["sha2/std", "serde", "serde_json", "hex", "ark-std/std"]
 # Synthetic irises and fingerprints, for tests and demos only.
 synth = []
-ml = ["tract-onnx"]
+ml = ["tract-onnx", "ureq"]
 
 [dependencies.tract-onnx]
 version = "0.23.1"  # RUSTSEC-2026-0217 (tract-nnef) fixed; 0.21.x caps time below its fix

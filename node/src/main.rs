@@ -982,7 +982,7 @@ fn run(args: &[String]) -> Res<Value> {
             label.update(job.as_bytes());
             label.update(view.nonce.to_le_bytes());
             let label: [u8; 32] = label.finalize().into();
-            let u16s = |b: &[u8]| -> Vec<u16> { b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect() };
+            let u16s = |b: &[u8]| -> Vec<u16> { b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect() };
             let bytes = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
             let mut sent = 0usize;
 
