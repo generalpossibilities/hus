@@ -96,6 +96,9 @@ class HomeScreen extends StatelessWidget {
 enum _Stage {
   reading,
   ready,
+
+  /// A contract-bound registry: the person decides about the account.
+  approve,
   proving,
   notAllowed,
   notEnrolled,
@@ -116,6 +119,8 @@ class _SignupScreenState extends State<SignupScreen> {
   _Stage _stage = _Stage.reading;
   String? _error;
   Uint8List? _state;
+  RegistryInfo? _info;
+  LinkState _link = LinkState.none;
 
   @override
   void initState() {
@@ -131,6 +136,27 @@ class _SignupScreenState extends State<SignupScreen> {
       ).accountPayload(r.dappId, r.accountId);
       final native = HusNative.open();
       final state = native.accountData(payload);
+      final info = native.info(state);
+      _info = info;
+      if ((info.consumer != null) != (r.account != null)) {
+        // Asked with a signal where an account is needed, or the reverse.
+        setState(() => _stage = _Stage.notAllowed);
+        return;
+      }
+      if (info.consumer != null) {
+        final st = native.linkStatus(
+          widget.seed,
+          state,
+          r.address,
+          r.accountAddress!,
+        );
+        setState(() {
+          _state = state;
+          _link = st.link;
+          _stage = st.enrolled ? _Stage.approve : _Stage.notEnrolled;
+        });
+        return;
+      }
       // The caller first: an app the registry isn't bound to learns nothing
       // about this person, not even whether they are enrolled.
       if (!native.callerAllowed(state, r.caller, r.callerCerts)) {
@@ -159,6 +185,7 @@ class _SignupScreenState extends State<SignupScreen> {
     setState(() => _stage = _Stage.proving);
     final r = widget.request;
     final seed = widget.seed, state = _state!, signal = r.signal;
+    final account = r.accountAddress;
     final address = r.address, caller = r.caller, certs = r.callerCerts;
     final rnd = Random.secure();
     final entropy = Uint8List.fromList(
@@ -170,7 +197,17 @@ class _SignupScreenState extends State<SignupScreen> {
       final (result, nullifier) = await Isolate.run(() {
         final native = HusNative.open();
         return (
-          native.signup(seed, state, address, caller, certs, signal, entropy),
+          account != null
+              ? native.link(seed, state, address, account, entropy)
+              : native.signup(
+                seed,
+                state,
+                address,
+                caller,
+                certs,
+                signal!,
+                entropy,
+              ),
           native.status(seed, state, address).nullifier,
         );
       });
@@ -238,36 +275,34 @@ class _SignupScreenState extends State<SignupScreen> {
                   '${Uri.parse(readerUrl).host}',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
+                if (_info?.upgradeAt != null) _UpgradeNote(_info!.upgradeAt!),
                 const Spacer(),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => Caller.fail('cancelled'),
-                        child: const Text('Cancel'),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: _prove,
-                        child: const Text('Prove'),
-                      ),
-                    ),
-                  ],
-                ),
+                _Choice(yes: 'Prove', onYes: _prove),
               ],
             ),
           ),
         );
+      case _Stage.approve:
+        return ApproveAccountScreen(
+          caller: r.caller,
+          account: r.account!,
+          contract: hexEncode(_info!.consumer!.sublist(32)),
+          link: _link,
+          upgradeAt: _info!.upgradeAt,
+          onApprove: _prove,
+        );
       case _Stage.notAllowed:
         return _Message(
           title: 'This app can\'t ask HUS for a sign-up here',
-          body: '${r.caller} is not the app this registry belongs to.',
+          body:
+              r.account != null
+                  ? 'This registry does not take accounts from other apps.'
+                  : '${r.caller} is not the app this registry belongs to.',
           onClose: () => Caller.fail('not_allowed'),
         );
       case _Stage.notEnrolled:
-        // Shown to the person only: the asking app gets `not_enrolled`.
+        // Shown to the person only: the asking app gets `not_enrolled`, and
+        // from a contract's registry, which any app may name, not even that.
         return _Message(
           title: 'You are not enrolled for this app yet',
           body:
@@ -276,7 +311,9 @@ class _SignupScreenState extends State<SignupScreen> {
           code: hexEncode(
             HusNative.open().identityCommitment(widget.seed, r.address),
           ),
-          onClose: () => Caller.fail('not_enrolled'),
+          onClose:
+              () =>
+                  Caller.fail(r.account != null ? 'cancelled' : 'not_enrolled'),
         );
       case _Stage.alreadySignedUp:
         return _Message(
@@ -292,6 +329,136 @@ class _SignupScreenState extends State<SignupScreen> {
         );
     }
   }
+}
+
+/// The person decides which account holds their one place with a contract.
+/// Any app may ask for this, so the screen says what is being given away and
+/// to whom; nothing goes back to the app until they approve.
+class ApproveAccountScreen extends StatelessWidget {
+  final String caller;
+
+  /// "dapp_id:account_id".
+  final String account;
+
+  /// The contract's account id.
+  final String contract;
+  final LinkState link;
+  final DateTime? upgradeAt;
+  final VoidCallback onApprove;
+  const ApproveAccountScreen({
+    super.key,
+    required this.caller,
+    required this.account,
+    required this.contract,
+    required this.link,
+    required this.onApprove,
+    this.upgradeAt,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final (title, effect, button) = switch (link) {
+      LinkState.none => (
+        'Use this account?',
+        'You have one place here as a person. It will be on this account.',
+        'Use this account',
+      ),
+      LinkState.thisAccount => (
+        'Renew this account?',
+        'Your place is already on this account. This confirms you again.',
+        'Renew',
+      ),
+      LinkState.anotherAccount => (
+        'Move to this account?',
+        'Your place is on another account now. It moves to this one, and the '
+            'other account stops counting as yours.',
+        'Move here',
+      ),
+    };
+    return Scaffold(
+      appBar: AppBar(title: Text(title)),
+      body: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: ListView(
+                children: [
+                  Text(
+                    '$caller asks for your place with a contract.',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(effect),
+                  const SizedBox(height: 12),
+                  const Text('Account'),
+                  SelectableText(
+                    account.split(':').last,
+                    style: const TextStyle(fontFamily: 'monospace'),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Approve only if this is your own account. Whoever holds '
+                    'it gets what the contract gives you.',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Contract ${contract.substring(0, 12)}… on '
+                    '${Uri.parse(readerUrl).host}. It learns that one unique '
+                    'person uses this account, not who you are.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (upgradeAt != null) _UpgradeNote(upgradeAt!),
+                ],
+              ),
+            ),
+            _Choice(yes: button, onYes: onApprove),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Cancel, or go ahead.
+class _Choice extends StatelessWidget {
+  final String yes;
+  final VoidCallback onYes;
+  const _Choice({required this.yes, required this.onYes});
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Expanded(
+        child: OutlinedButton(
+          onPressed: () => Caller.fail('cancelled'),
+          child: const Text('Cancel'),
+        ),
+      ),
+      const SizedBox(width: 12),
+      Expanded(child: FilledButton(onPressed: onYes, child: Text(yes))),
+    ],
+  );
+}
+
+/// The operators approved new code for this registry; anyone can check it
+/// until the date.
+class _UpgradeNote extends StatelessWidget {
+  final DateTime at;
+  const _UpgradeNote(this.at);
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: Text(
+      'The operators plan to change this registry\'s rules on or after '
+      '${at.year}-${'${at.month}'.padLeft(2, '0')}-'
+      '${'${at.day}'.padLeft(2, '0')}.',
+      style: Theme.of(context).textTheme.bodySmall,
+    ),
+  );
 }
 
 class _Message extends StatelessWidget {

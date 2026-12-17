@@ -22,6 +22,10 @@
 //! njd-node reshuffle <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <epoch dir> [fingers]
 //! njd-node enroll    <committee.json> <me> <key.json> <share.bin> <chain.json> <store dir> <share dir> <commitment> [fingers]
 //!                    --admission=<policy.json> [--epoch=<epoch dir>] [--full] [--groups=N] [--audit=N]
+//! njd-node approve   <key.json> <chain.json> <action> [what]        → one operator's approval (JSON); see `approve`
+//! njd-node submit    <chain.json> <action> [what] --by=<approval.json>...  → sends the approved call
+//!                    actions: bind-consumer <address>, propose-upgrade <code id ‖ hash>, cancel-upgrade, lock,
+//!                    and upgrade <code id ‖ hash>, which needs no approval once the wait is over
 //! njd-node signup    <chain.json> <demo person> <signal hex>        → a demo person's sign-up (STARK proof) from chain.json's wallet
 //! ```
 //!
@@ -58,6 +62,7 @@
 #![allow(clippy::type_complexity)]
 
 mod admission;
+mod approve;
 mod chain;
 mod net;
 mod secret;
@@ -1349,6 +1354,23 @@ fn run(args: &[String]) -> Res<Value> {
                 st.put_evidence(&c, &read_json(&ev)?)?;
             }
             Ok(json!({"commitment": hex::encode(c)}))
+        }
+        Some("approve") => {
+            let usage = "approve <key.json> <chain.json> <action> [what]";
+            let key = signing_key(args.get(1).ok_or(usage)?)?;
+            let ch = chain::Chain::open(args.get(2).ok_or(usage)?)?;
+            let raw = ch.raw_state(&ch.registry)?;
+            approve::approve(&hybrid(&key), &ch.registry, &raw, args.get(3).ok_or(usage)?, args.get(4).map(String::as_str))
+        }
+        Some("submit") => {
+            let usage = "submit <chain.json> <action> [what] --by=<approval.json>...";
+            let (by, plain): (Vec<_>, Vec<_>) = args[1..].iter().partition(|a| a.starts_with("--by="));
+            let ch = chain::Chain::open(plain.first().ok_or(usage)?)?;
+            let action = plain.get(1).ok_or(usage)?;
+            let approvals = by.iter().map(|p| read_json(&p["--by=".len()..])).collect::<Res<Vec<_>>>()?;
+            let raw = ch.raw_state(&ch.registry)?;
+            let (method, body) = approve::call(&ch.registry, &raw, action, plain.get(2).map(|s| s.as_str()), &approvals)?;
+            ch.call(&ch.registry, &method, &body, now_secs() as u64)
         }
         Some("signup") => {
             // A demo person signs up to the app: the phone's STARK proof of

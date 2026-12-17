@@ -64,6 +64,13 @@ fn method_id(method: &str) -> Res<u64> {
         "registry.revoke" => 0x1d03c17636abaac4,
         "registry.rotate" => 0x9bfbad8c5d162604,
         "registry.signup" => 0xdb5c5cf4420b7e5a,
+        "registry.bind_consumer" => 0xd2b0031e9ee3e84a,
+        "registry.propose_upgrade" => 0xaa004fdd4caf646a,
+        "registry.cancel_upgrade" => 0xef6823dbdbe1ec54,
+        "registry.lock" => 0x59e0194514a0c7d8,
+        // The network's own id for a code upgrade (the SDK's
+        // CODE_UPGRADE_METHOD_ID), not a name's hash.
+        "registry.upgrade" => 0xc2c6c51bc610249d,
         _ => return Err(format!("no method id for {method}")),
     })
 }
@@ -92,7 +99,7 @@ pub struct Chain {
 }
 // Registry layout (avm/contracts/registry/core).
 const REG_COUNT: usize = 80;
-const REG_HEADER: usize = 2808;
+const REG_HEADER: usize = 2942;
 const REG_ENTRY: usize = 65;
 const TAG_ENROLL: u8 = 1;
 const TAG_REVOKE: u8 = 2;
@@ -252,6 +259,13 @@ pub enum Intent {
         signal: [u8; 32],
         used_before: bool,
     },
+    /// An approved change to the registry itself (`crate::approve`): the
+    /// consumer, or a step of a code upgrade. `what` is what it names.
+    Admin {
+        method: String,
+        nonce: u64,
+        what: Vec<u8>,
+    },
 }
 
 impl Intent {
@@ -307,6 +321,18 @@ impl Intent {
                     used_before: used.iter().any(|s| s.0 == nullifier),
                 })
             }
+            "registry.bind_consumer" | "registry.propose_upgrade" | "registry.upgrade" => {
+                Ok(Intent::Admin {
+                    method: method.into(),
+                    nonce: view.nonce,
+                    what: body.get(..64).ok_or("short body")?.to_vec(),
+                })
+            }
+            "registry.cancel_upgrade" | "registry.lock" => Ok(Intent::Admin {
+                method: method.into(),
+                nonce: view.nonce,
+                what: Vec::new(),
+            }),
             m => Err(format!("no intent for {m}")),
         }
     }
@@ -330,6 +356,31 @@ impl Intent {
                 view.nonce > *nonce
                     && hus_registry_core::committee_of(raw).ok()
                         == Some((*t as usize, keys.clone()))
+            }
+            Intent::Admin {
+                method,
+                nonce,
+                what,
+            } => {
+                use hus_registry_core as reg;
+                let pending = reg::pending_upgrade(raw)
+                    .ok()
+                    .flatten()
+                    .map(|p| [p.code_id, p.code_hash].concat());
+                let approved = view.nonce > *nonce;
+                match method.as_str() {
+                    "registry.bind_consumer" => {
+                        approved
+                            && reg::consumer(raw).ok().flatten().map(|c| c.to_vec())
+                                == Some(what.clone())
+                    }
+                    "registry.propose_upgrade" => approved && pending == Some(what.clone()),
+                    "registry.cancel_upgrade" => approved && pending.is_none(),
+                    "registry.lock" => approved && reg::locked(raw) == Ok(true),
+                    // The proposal it ran is gone, without a cancellation.
+                    "registry.upgrade" => view.nonce == *nonce && pending.is_none(),
+                    _ => false,
+                }
             }
             Intent::Signup {
                 nullifier,
@@ -896,21 +947,21 @@ mod tests {
         let mine = signup(7, 9);
         let su = Intent::of("registry.signup", &mine, &rotated).unwrap();
         assert!(!su.landed(&rotated));
-        let other = reg::signup(&rotated, &registry, &signup(8, 9), &AnyProof)
+        let other = reg::signup(&rotated, &registry, &signup(8, 9), 1, &AnyProof)
             .unwrap()
             .apply(&rotated);
         assert!(
             !su.landed(&other),
             "another person's sign-up is not this one"
         );
-        let done = reg::signup(&rotated, &registry, &mine, &AnyProof)
+        let done = reg::signup(&rotated, &registry, &mine, 1, &AnyProof)
             .unwrap()
             .apply(&rotated);
         assert!(su.landed(&done));
         // The same sign-up again: the registry refuses it, and the earlier
         // entry must not count as this one landing.
         let again = Intent::of("registry.signup", &mine, &done).unwrap();
-        assert!(reg::signup(&done, &registry, &mine, &AnyProof).is_err());
+        assert!(reg::signup(&done, &registry, &mine, 1, &AnyProof).is_err());
         assert!(!again.landed(&done), "an earlier sign-up is not this one");
     }
 }

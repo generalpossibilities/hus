@@ -138,10 +138,56 @@ operators' public keys.
 Every app still learns, for its own registry, whether the person is enrolled
 there and has signed up. That is what it asks HUS for.
 
+**A contract's registry** (a coin used through many apps,
+[contracts.md](contracts.md)) takes requests from any app, so the check is the
+person's own approval:
+- HUS shows the account the app named and what approving it does. Until the
+  person approves, the app gets `cancelled` whatever the reason, so it can't
+  learn who is enrolled.
+- The proof is bound to that account and to the link's number, so it can't be
+  used for another account or replayed after a later one.
+- After approval the app, like everyone reading the chain, knows the person's
+  id **in that registry**. It is unrelated to their ids elsewhere.
+- What remains: a person can be talked into approving someone else's account.
+  They can move their place back; they can't undo what that account received
+  meanwhile.
+
 **Open:** an app that chooses its own registry's committee holds that
 registry's record key, so that committee could open the records enrolled
 there. Before real enrolments, the phone or station must seal records only
 for a registry whose key the node registry's committee generated.
+
+### 3.5 Who can change a registry's code
+
+The committee, with its usual threshold of signatures, can propose new code
+for a registry. The proposal is written on chain with the code's exact hash
+and can run only 30 days later. Anyone can then send the call that runs it.
+The address stays, so apps, enrolments and ids stay.
+
+- **What this adds to the committee's power.** It could already enrol people
+  who don't exist. New code could also change the rules: accept false proofs,
+  or undo sign-ups. The 30 days are there so that people can compare the hash
+  with the published source and leave if it doesn't match. The delay is in
+  the code, not in the state, so one registry can't have a shorter one.
+- **Locking** gives the power up for good. It is meant for after an audit.
+- **The package key.** The network accepts an upgrade only to a version
+  published in the same code package, and only the key that first published
+  the package can add versions. That key can't change a registry: the
+  committee names the exact hash. But whoever holds it can refuse to publish,
+  and if it is lost no registry of that package can ever be upgraded. One
+  person must not hold it. **Open**, to settle before any deployment:
+  - best, a package with no owner that still takes new versions, if the
+    network allows one. The record format has room for "no owner", but the
+    AVM SDK's docs and published sources (0.7.4) don't say who may then
+    publish. A question for the AVM team;
+  - otherwise a threshold Ed25519 key the operators generate together, so
+    that no one ever holds it whole. Not built.
+- **Networks.** On the local stand the whole upgrade works. The SDK's network
+  commands (0.7.4) can publish a new package but not a new version of an
+  existing one, so an upgrade on Shellnet can't be tried with them yet.
+- **Publish first.** The first to publish a given build on a network owns its
+  package, and this source is public. Before deploying a registry, operators
+  must check that the package owner is their key.
 
 ---
 
@@ -183,7 +229,8 @@ for a registry whose key the node registry's committee generated.
 |------|----------|--------|
 | Groth16 off-chain verify + verifier-signed submitVerified E2E | Critical | Not re-run after the change |
 | Chunked proving key upload (17MB) | High | ✅ Done |
-| Timelocked upgrade mechanism | High | ✅ Implemented |
+| Timelocked upgrade mechanism | High | ✅ Registry version 4: committee approval, 30 days public; tested on the local stand, not deployed |
+| Threshold key for publishing registry code (3.5) | High | 📅 Before any deployment |
 | Third-party security audit | Critical | 📅 |
 | Bug bounty program | Medium | 📅 |
 | Formal verification of scoring logic | Medium | 📅 |

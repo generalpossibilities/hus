@@ -17,6 +17,14 @@
 //!   to another account or another registry;
 //! - [`landed`]: whether a sign-up's (nullifier, signal) is in the log.
 //!
+//! A registry may be bound to a **contract** instead of an app ([`info`]): a
+//! coin used through many apps, say. Any app may then ask, so HUS tells the
+//! asking app nothing until the person has approved the account it named:
+//!
+//! - [`link_status`]: where the person stands, and which account they are on;
+//! - [`link`]: the `registry.signup` body that puts the person on an account,
+//!   renews it, or moves them to another one.
+//!
 //! A person's secret is derived from their seed **and the registry's
 //! address** (`membership::secret_for`), here and not by the caller, so it
 //! can't be used with another registry by mistake. Whoever deployed the
@@ -36,8 +44,43 @@ pub struct Caller<'a> {
     pub certs: &'a [[u8; 32]],
 }
 
-/// Whether `caller` is the app the registry with `state` is bound to.
+/// Whom a registry serves, and what is due to change about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Info {
+    /// None: bound to one app. Some: to this contract, for any app.
+    pub consumer: Option<Address>,
+    /// An approved change of the registry's code: the earliest block time it
+    /// can happen.
+    pub upgrade_at: Option<u32>,
+}
+
+/// Whom the registry with `state` serves. A contract-bound registry that has
+/// no contract yet is an error: nobody can sign up to it.
+pub fn info(state: &[u8]) -> Result<Info, String> {
+    use hus_registry_core as reg;
+    let consumer = match reg::kind(state).map_err(registry_error)? {
+        reg::KIND_CONTRACT => Some(
+            reg::consumer(state)
+                .map_err(registry_error)?
+                .ok_or("the registry has no contract yet")?,
+        ),
+        _ => None,
+    };
+    let upgrade_at = reg::pending_upgrade(state)
+        .map_err(registry_error)?
+        .map(|p| p.ready_at);
+    Ok(Info {
+        consumer,
+        upgrade_at,
+    })
+}
+
+/// Whether `caller` is the app the registry with `state` is bound to. Never
+/// for a contract-bound registry: see [`info`].
 pub fn caller_allowed(state: &[u8], caller: &Caller) -> Result<bool, String> {
+    if hus_registry_core::kind(state).map_err(registry_error)? != hus_registry_core::KIND_ANDROID {
+        return Ok(false);
+    }
     let bound = hus_registry_core::app(state).map_err(registry_error)?;
     let name = caller.package.as_bytes();
     Ok(name.len() <= 255
@@ -174,6 +217,77 @@ pub fn signup(
     })
 }
 
+/// A person's standing in a contract-bound registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkStatus {
+    pub enrolled: bool,
+    /// The person's anonymous id for the registry's contract.
+    pub nullifier: [u8; 32],
+    /// Their link, if they have one.
+    pub link: Option<hus_registry_core::Link>,
+}
+
+/// Where the person with `seed` stands in the contract-bound registry at
+/// `me` with `state`. For the person's eyes: the asking app gets none of it.
+pub fn link_status(seed: &[u8; 32], state: &[u8], me: &Address) -> Result<LinkStatus, String> {
+    let st = status(seed, state, me)?;
+    Ok(LinkStatus {
+        enrolled: st.enrolled,
+        nullifier: st.nullifier,
+        link: hus_registry_core::link(state, &st.nullifier).map_err(registry_error)?,
+    })
+}
+
+/// The `registry.signup` body that puts the person on `account` in the
+/// contract-bound registry at `me` with `state`: their first link, a renewal
+/// of it, or a move from another account. The proof names the account and
+/// the link's number, so it works once and for that account only. Make it
+/// only after the person approved the account. Never `AlreadySignedUp`.
+pub fn link(
+    seed: &[u8; 32],
+    state: &[u8],
+    me: &Address,
+    account: &Address,
+    rng: &mut impl rand::RngCore,
+) -> Result<Vec<u8>, SignupRefused> {
+    if info(state)
+        .map_err(SignupRefused::Error)?
+        .consumer
+        .is_none()
+    {
+        return Err(SignupRefused::WrongApp);
+    }
+    if *account == [0; 64] {
+        return Err(SignupRefused::Error("no account to link".into()));
+    }
+    let st = link_status(seed, state, me).map_err(SignupRefused::Error)?;
+    if !st.enrolled {
+        return Err(SignupRefused::NotEnrolled);
+    }
+    let seq = st
+        .link
+        .map_or(0, |l| l.seq)
+        .checked_add(1)
+        .ok_or_else(|| SignupRefused::Error("no link numbers left".into()))?;
+    let leaves =
+        hus_registry_core::leaves(state).map_err(|e| SignupRefused::Error(registry_error(e)))?;
+    let secret = membership::secret_for(seed, me);
+    let signal = hus_registry_core::link_signal(account, seq);
+    let scope = hus_registry_core::scope_of(me);
+    let body =
+        membership::signup_body(&secret, &leaves, &scope, &signal, rng).map_err(|e| match e {
+            membership::SignupError::NotEnrolled => SignupRefused::NotEnrolled,
+            other => SignupRefused::Error(alloc::format!("{other:?}")),
+        })?;
+    // root ‖ scope ‖ nullifier ‖ signal ‖ account ‖ number ‖ proof
+    let mut out = Vec::with_capacity(body.len() + 68);
+    out.extend_from_slice(&body[..128]);
+    out.extend_from_slice(account);
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(&body[128..]);
+    Ok(out)
+}
+
 /// Whether the log of the registry with `state` holds this sign-up.
 pub fn landed(state: &[u8], nullifier: &[u8; 32], signal: &[u8; 32]) -> Result<bool, String> {
     Ok(hus_registry_core::signups(state)
@@ -220,7 +334,10 @@ mod tests {
         }
     }
 
+    /// Block time.
+    const NOW: u32 = 1_800_000_000;
     const ME: Address = [0x21; 64];
+    const COIN: Address = [0xC0; 64];
     const PACKAGE: &str = "org.example.app";
     const CERT: [u8; 32] = [0xC5; 32];
     const APP: Caller = Caller {
@@ -236,10 +353,34 @@ mod tests {
     /// A registry at `ME` bound to `APP` (2 of 3), with these identities
     /// enrolled.
     fn registry(identities: &[[u8; 32]]) -> Vec<u8> {
+        let mut binding = vec![hus_registry_core::PLATFORM_ANDROID, PACKAGE.len() as u8];
+        binding.extend_from_slice(PACKAGE.as_bytes());
+        binding.extend_from_slice(&CERT);
+        registry_with(&binding, identities)
+    }
+
+    fn signatures(who: u8) -> Vec<u8> {
+        let mut b = vec![who];
+        for i in 0..who {
+            b.push(i);
+            b.extend(core::iter::repeat_n(0u8, hus_hybrid_sig::SIG));
+        }
+        b
+    }
+
+    /// A registry at `ME` bound to the contract `COIN`.
+    fn coin_registry(identities: &[[u8; 32]]) -> Vec<u8> {
+        let st = registry_with(&[hus_registry_core::KIND_CONTRACT], identities);
+        let mut b = COIN.to_vec();
+        b.extend(signatures(2));
+        hus_registry_core::bind_consumer(&st, &ME, &b, &Host)
+            .unwrap()
+            .apply(&st)
+    }
+
+    fn registry_with(binding: &[u8], identities: &[[u8; 32]]) -> Vec<u8> {
         let me = ME;
-        let mut init = vec![hus_registry_core::PLATFORM_ANDROID, PACKAGE.len() as u8];
-        init.extend_from_slice(PACKAGE.as_bytes());
-        init.extend_from_slice(&CERT);
+        let mut init = binding.to_vec();
         init.extend([2u8, 3]);
         for i in 1..=3u8 {
             init.extend([i; 64]);
@@ -248,11 +389,7 @@ mod tests {
         for id in identities {
             let mut body = id.to_vec();
             body.extend([0xAB; 32]); // record commitment
-            body.push(2);
-            for i in 0..2u8 {
-                body.push(i);
-                body.extend(core::iter::repeat_n(0u8, hus_hybrid_sig::SIG));
-            }
+            body.extend(signatures(2));
             st = hus_registry_core::enroll(&st, &me, &body, &Host)
                 .unwrap()
                 .apply(&st);
@@ -284,7 +421,7 @@ mod tests {
 
         // The body the app hands back is what the registry accepts.
         let body = signup(&me, &st, &ME, &APP, &signal, &mut rand::rngs::OsRng).unwrap();
-        let st = hus_registry_core::signup(&st, &ME, &body, &Host)
+        let st = hus_registry_core::signup(&st, &ME, &body, NOW, &Host)
             .unwrap()
             .apply(&st);
         assert!(landed(&st, &s.nullifier, &signal).unwrap());
@@ -395,13 +532,92 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            hus_registry_core::signup(&st, &ME, &body, &Host).err(),
+            hus_registry_core::signup(&st, &ME, &body, NOW, &Host).err(),
             Some(hus_registry_core::Error::WrongScope)
         );
-        assert!(hus_registry_core::signup(&st, &copy, &body, &Host).is_ok());
+        assert!(hus_registry_core::signup(&st, &copy, &body, NOW, &Host).is_ok());
     }
 
-    /// The Dart tests' registry (`app/test/fixtures/registry_v3.state`): at
+    #[test]
+    fn a_person_links_one_account_to_a_contract_and_can_move_it() {
+        let me = [1; 32];
+        let st = coin_registry(&[enrols(&[2; 32], &ME), enrols(&me, &ME)]);
+        let rng = &mut rand::rngs::OsRng;
+        let (a, b): (Address, Address) = ([0xA1; 64], [0xA2; 64]);
+        assert_eq!(info(&st).unwrap().consumer, Some(COIN));
+        let s = link_status(&me, &st, &ME).unwrap();
+        assert!(s.enrolled && s.link.is_none());
+        let put = |st: &[u8], to: &Address, rng: &mut rand::rngs::OsRng| {
+            let body = link(&me, st, &ME, to, rng).unwrap();
+            hus_registry_core::signup(st, &ME, &body, NOW, &Host).unwrap()
+        };
+        let u = put(&st, &a, rng);
+        let (to, notice) = u.notify.unwrap();
+        assert_eq!((to, notice.account, notice.seq), (COIN, a, 1));
+        assert_eq!(notice.nullifier, s.nullifier);
+        let st = u.apply(&st);
+        assert!(link_status(&me, &st, &ME).unwrap().link.unwrap().is_to(&a));
+        let u = put(&st, &b, rng);
+        let (_, moved) = u.notify.unwrap();
+        // The contract sees the same person, on the new account.
+        assert_eq!(
+            (moved.nullifier, moved.account, moved.seq),
+            (s.nullifier, b, 2)
+        );
+        let st = u.apply(&st);
+        assert!(link_status(&me, &st, &ME).unwrap().link.unwrap().is_to(&b));
+        assert_eq!(
+            link(&[3; 32], &st, &ME, &a, rng),
+            Err(SignupRefused::NotEnrolled)
+        );
+    }
+
+    #[test]
+    fn the_two_kinds_of_registry_do_not_mix() {
+        let me = [1; 32];
+        let rng = &mut rand::rngs::OsRng;
+        let app = registry(&[enrols(&me, &ME)]);
+        let coin = coin_registry(&[enrols(&me, &ME)]);
+        assert_eq!(
+            info(&app).unwrap(),
+            Info {
+                consumer: None,
+                upgrade_at: None
+            }
+        );
+        // An app-bound registry never gives a link, whoever asks.
+        assert_eq!(
+            link(&me, &app, &ME, &[0xA1; 64], rng),
+            Err(SignupRefused::WrongApp)
+        );
+        // A contract-bound one never gives an app a plain sign-up, which
+        // would skip naming the account to the person.
+        assert!(!caller_allowed(&coin, &APP).unwrap());
+        assert_eq!(
+            signup(&me, &coin, &ME, &APP, &[0x5A; 32], rng),
+            Err(SignupRefused::WrongApp)
+        );
+        // Not bound yet: nobody can use it.
+        let unbound = registry_with(&[hus_registry_core::KIND_CONTRACT], &[enrols(&me, &ME)]);
+        assert!(info(&unbound).is_err());
+        assert!(link(&me, &unbound, &ME, &[0xA1; 64], rng).is_err());
+    }
+
+    #[test]
+    fn an_approved_upgrade_shows_its_date() {
+        let st = registry(&[]);
+        let mut b = vec![0x3C; 64];
+        b.extend(signatures(2));
+        let st = hus_registry_core::propose_upgrade(&st, &ME, &b, NOW, &Host)
+            .unwrap()
+            .apply(&st);
+        assert_eq!(
+            info(&st).unwrap().upgrade_at,
+            Some(NOW + hus_registry_core::UPGRADE_DELAY)
+        );
+    }
+
+    /// The Dart tests' registry (`app/test/fixtures/registry_v4.state`): at
     /// `ME`, bound to `APP`, with `njd-node`'s demo identities "stored"
     /// (signed up with signal 0x5A…) and "newcomer" (not signed up)
     /// enrolled. Regenerate with `HUS_UPDATE_FIXTURES=1`.
@@ -414,20 +630,29 @@ mod tests {
         let st = registry(&[enrols(&stored, &ME), enrols(&newcomer, &ME)]);
         let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);
         let body = signup(&stored, &st, &ME, &APP, &[0x5A; 32], &mut rng).unwrap();
-        let st = hus_registry_core::signup(&st, &ME, &body, &Host)
+        let st = hus_registry_core::signup(&st, &ME, &body, NOW, &Host)
             .unwrap()
             .apply(&st);
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../app/test/fixtures/registry_v3.state"
-        );
-        if std::env::var_os("HUS_UPDATE_FIXTURES").is_some() {
-            std::fs::write(path, &st).unwrap();
+        // The same people in a registry bound to `COIN`; "stored" is linked
+        // to the account 0xA1….
+        let coin = coin_registry(&[enrols(&stored, &ME), enrols(&newcomer, &ME)]);
+        let body = link(&stored, &coin, &ME, &[0xA1; 64], &mut rng).unwrap();
+        let coin = hus_registry_core::signup(&coin, &ME, &body, NOW, &Host)
+            .unwrap()
+            .apply(&coin);
+        for (name, st) in [("registry_v4", &st), ("registry_v4_contract", &coin)] {
+            let path = alloc::format!(
+                "{}/../app/test/fixtures/{name}.state",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            if std::env::var_os("HUS_UPDATE_FIXTURES").is_some() {
+                std::fs::write(&path, st).unwrap();
+            }
+            assert!(
+                std::fs::read(&path).ok().as_deref() == Some(&st[..]),
+                "{path} is stale: rerun with HUS_UPDATE_FIXTURES=1"
+            );
         }
-        assert!(
-            std::fs::read(path).ok().as_deref() == Some(&st[..]),
-            "{path} is stale: rerun with HUS_UPDATE_FIXTURES=1"
-        );
     }
 
     #[test]

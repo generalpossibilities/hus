@@ -11,9 +11,10 @@ import io.flutter.plugin.common.MethodChannel
 
 /**
  * Another app starts HUS with `startActivityForResult` and the action
- * [ACTION_SIGNUP] (extras: registry, signal). Dart reads the request over
- * the "org.hus/caller" channel, with the caller as Android reports it (its
- * package and signing certificates: the registry must be bound to it), and
+ * [ACTION_SIGNUP] (extras: registry, and signal or account). Dart reads the
+ * request over the "org.hus/caller" channel, with the caller as Android
+ * reports it (its package and signing certificates: a registry bound to an
+ * app serves only that one), and
  * finishes with the sign-up body (RESULT_OK) or an error reason
  * (RESULT_CANCELED).
  */
@@ -41,6 +42,7 @@ class MainActivity : FlutterActivity() {
                                 mapOf(
                                     "registry" to i.getStringExtra("registry"),
                                     "signal" to i.getStringExtra("signal"),
+                                    "account" to i.getStringExtra("account"),
                                     "caller" to caller,
                                     "caller_certs" to (caller?.let { certDigests(it) } ?: emptyList()),
                                 )

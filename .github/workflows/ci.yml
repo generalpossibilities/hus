@@ -55,6 +55,7 @@ jobs:
           cargo test --release --features sign --manifest-path avm/contracts/hybrid-sig/Cargo.toml
           cargo test --release --manifest-path avm/contracts/node-registry/core/Cargo.toml
           cargo test --release --manifest-path avm/contracts/record-store/core/Cargo.toml
+          cargo test --release --manifest-path avm/contracts/examples/hus-consumer/core/Cargo.toml
 
       # The AVM stand runs (avm/contracts/*/scripts/stand.py, a wallet
       # delivering every call) need the AVM SDK, which isn't on GitHub's

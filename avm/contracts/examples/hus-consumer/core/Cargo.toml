@@ -1,0 +1,13 @@
+[package]
+name = "hus-consumer-core"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../LICENSE.md"
+description = "Example of a contract that uses HUS: a coin each verified person can claim once a day, whatever app, phone or wallet they use"
+
+[dependencies]
+
+[dev-dependencies]
+hus-registry-core = { path = "../../../registry/core" }
+
+[workspace]

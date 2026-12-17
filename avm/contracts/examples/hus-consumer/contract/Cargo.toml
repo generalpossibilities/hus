@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "hus-consumer"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../LICENSE.md"
+description = "Example AVM contract that only verified people can claim from, told by a HUS registry"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+avm-contract-sdk = { path = "../../../crates/avm-contract-sdk" }
+hus-consumer-core = { path = "../core" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -4,7 +4,10 @@
 //! (`hus-membership`: Plonky3, hashes only, no trusted setup), and state
 //! written as patches (header + appended log) when the runtime requires them.
 
-use avm_contract_sdk::{crypto, Contract, MessageInput, MessageOutput, StateOutputMode, StatePatch, StateUpdate};
+use avm_contract_sdk::{
+    crypto, AccountAddress, CodeUpgradeIntent, Contract, MessageInput, MessageOutput, OutboundIntent, StateOutputMode,
+    StatePatch, StateUpdate, CODE_UPGRADE_METHOD_ID,
+};
 use hus_registry_core as core;
 
 mod generated {
@@ -44,20 +47,63 @@ fn status(e: core::Error) -> u32 {
         UnknownRoot => g::UNKNOWN_ROOT,
         NullifierUsed => g::NULLIFIER_USED,
         InvalidProof => g::INVALID_PROOF,
+        WrongKind => g::WRONG_KIND,
+        NotBound => g::NOT_BOUND,
+        AlreadyBound => g::ALREADY_BOUND,
+        BadSequence => g::BAD_SEQUENCE,
+        NoSuchLink => g::NO_SUCH_LINK,
+        Locked => g::LOCKED,
+        NoSuchUpgrade => g::NO_SUCH_UPGRADE,
+        TooEarly => g::TOO_EARLY,
     }
 }
 
+/// SHELL, the currency the network charges fees in.
+const SHELL: u32 = 2;
+/// What the registry keeps of the SHELL that comes with a call that tells the
+/// consumer, for the message's fixed fees; the rest is the consumer's FUEL.
+const NOTIFY_FEES: u128 = 5;
+/// The least SHELL such a call must bring.
+const NOTIFY_MIN: u128 = NOTIFY_FEES + 5;
+
+/// The new state, and the message to the consumer if there is one. The
+/// caller pays for that message: the registry's own balance is its rent, and
+/// anyone can cause a message.
 fn write(input: &MessageInput<'_>, u: core::Update) -> MessageOutput {
-    match input.required_state_output_mode {
+    let brought: u128 = input.message.extra().iter().filter(|c| c.currency_id == SHELL).map(|c| c.amount).sum();
+    if u.notify.is_some() && brought < NOTIFY_MIN {
+        return MessageOutput::failure(generated::errors::NOTICE_UNPAID);
+    }
+    let mut out = match input.required_state_output_mode {
         StateOutputMode::FullReplace => MessageOutput::success(StateUpdate::FullReplace(u.apply(input.state))),
         StateOutputMode::DataPatchList => {
             let mut patches = vec![StatePatch { offset: 0, old_len: core::HEADER_LEN as u32, new_bytes: u.header }];
+            for (offset, bytes) in u.writes {
+                patches.push(StatePatch { offset: offset as u32, old_len: bytes.len() as u32, new_bytes: bytes });
+            }
             if !u.append.is_empty() {
                 patches.push(StatePatch { offset: input.state.len() as u32, old_len: 0, new_bytes: u.append });
             }
             MessageOutput::success(StateUpdate::DataPatchList(patches))
         }
+    };
+    if let Some((to, notice)) = u.notify {
+        let notice = notice.to_bytes();
+        let mut body = (notice.len() as u32).to_le_bytes().to_vec();
+        body.extend_from_slice(&notice);
+        out.outbound_intents.push(OutboundIntent {
+            input_index: 0,
+            destination: AccountAddress {
+                dapp_id: to[..32].try_into().unwrap(),
+                account_id: to[32..].try_into().unwrap(),
+            },
+            fuel_fee_shells: brought - NOTIFY_FEES,
+            extra: Vec::new(),
+            method_id: core::VERIFIED_METHOD,
+            body,
+        });
     }
+    out
 }
 
 /// The owner key slot's value: all zero, no owner.
@@ -69,6 +115,14 @@ fn unchanged(input: &MessageInput<'_>) -> MessageOutput {
         StateOutputMode::DataPatchList => MessageOutput::success(StateUpdate::DataPatchList(Vec::new())),
     }
 }
+
+/// The stand test builds this contract a second time with
+/// `HUS_TEST_NEXT_VERSION` set, as the version to upgrade to: the same code
+/// but for this status, which shows which of the two is running.
+const UNKNOWN: u32 = match option_env!("HUS_TEST_NEXT_VERSION") {
+    Some(_) => 3199,
+    None => generated::errors::UNKNOWN_METHOD,
+};
 
 struct Registry;
 
@@ -84,8 +138,8 @@ impl Contract for Registry {
         // external call (`AccountKeyNotAllowed`) and the registry is reached
         // only by internal messages, from operators' and users' own
         // wallets. Every change is authorised inside: committee signatures
-        // (enroll, revoke, rotate) or a membership proof (signup). Nothing
-        // writes the slot afterwards, and no method upgrades the code.
+        // (enroll, revoke, rotate, upgrades) or a membership proof (signup).
+        // Nothing writes the slot afterwards.
         match core::init(&NO_OWNER, data) {
             Ok(state) => MessageOutput::success(StateUpdate::FullReplace(state)),
             Err(e) => MessageOutput::failure(status(e)),
@@ -105,6 +159,22 @@ impl Contract for Registry {
         me[..32].copy_from_slice(&input.destination.dapp_id);
         me[32..].copy_from_slice(&input.destination.account_id);
         let m = input.message.method_id();
+        let now = input.context.block_time;
+        if m == CODE_UPGRADE_METHOD_ID {
+            return match core::upgrade(input.state, body, now) {
+                Ok((u, p)) => {
+                    let mut out = write(&input, u);
+                    // The network refuses code whose hash isn't this one, or
+                    // that isn't a version of this contract's package.
+                    out.code_upgrade_intent = Some(CodeUpgradeIntent {
+                        target_selected_code_id: p.code_id,
+                        expected_code_hash: p.code_hash,
+                    });
+                    out
+                }
+                Err(e) => MessageOutput::failure(status(e)),
+            };
+        }
         let result = if m == generated::methods::REGISTRY_ENROLL {
             core::enroll(input.state, &me, body, &Host)
         } else if m == generated::methods::REGISTRY_REVOKE {
@@ -112,9 +182,19 @@ impl Contract for Registry {
         } else if m == generated::methods::REGISTRY_ROTATE {
             core::rotate(input.state, &me, body, &Host)
         } else if m == generated::methods::REGISTRY_SIGNUP {
-            core::signup(input.state, &me, body, &Host)
+            core::signup(input.state, &me, body, now, &Host)
+        } else if m == generated::methods::REGISTRY_ANNOUNCE {
+            core::announce(input.state, body)
+        } else if m == generated::methods::REGISTRY_BIND_CONSUMER {
+            core::bind_consumer(input.state, &me, body, &Host)
+        } else if m == generated::methods::REGISTRY_PROPOSE_UPGRADE {
+            core::propose_upgrade(input.state, &me, body, now, &Host)
+        } else if m == generated::methods::REGISTRY_CANCEL_UPGRADE {
+            core::cancel_upgrade(input.state, &me, body, &Host)
+        } else if m == generated::methods::REGISTRY_LOCK {
+            core::lock(input.state, &me, body, &Host)
         } else {
-            return MessageOutput::failure(generated::errors::UNKNOWN_METHOD);
+            return MessageOutput::failure(UNKNOWN);
         };
         match result {
             Ok(u) => write(&input, u),

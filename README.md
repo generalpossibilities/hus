@@ -36,7 +36,9 @@ Every verification goes through the **HUS app** (Android, later iOS). There is n
 2. **The user scans and signs up inside the HUS app.** Scanning, the user's secret and the zero-knowledge proof never leave the HUS app. The proof is tied to the signal, so nobody can move the sign-up to another account.
 3. **The app reads its own registry on chain.** The sign-up log lists each nullifier with its signal: the account is verified, and the same person can't verify a second account in that app. Reading needs no HUS server and changes nothing.
 
-Each app has its own registry. Registries have no owner: their owner key is zero and the network refuses outside calls. Enrolments need the operators' committee signatures and sign-ups need a valid proof, both checked by the contract itself. Nobody, including the HUS developers, holds a key that could change a registry.
+Each app has its own registry. Registries have no owner: their owner key is zero and the network refuses outside calls. Enrolments need the operators' committee signatures and sign-ups need a valid proof, both checked by the contract itself. No single person, including the HUS developers, can change a registry. The committee can replace a registry's code, but only after the exact code has been public on chain for 30 days, and it can give that up for good ([how upgrades work](avm/contracts/registry/README.md#upgrades)).
+
+A coin or any other contract can use HUS too, through any number of apps: its registry tells the contract directly who was verified, so no app can skip it ([docs/contracts.md](docs/contracts.md)).
 
 The link format and the HUS app itself are being built; see the roadmap.
 

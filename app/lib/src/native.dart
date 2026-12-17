@@ -37,6 +37,28 @@ class RegistryStatus {
   bool get signedUp => signedUpWith != null;
 }
 
+/// Whom a registry serves (`hus_sdk::app::Info`).
+class RegistryInfo {
+  /// The contract the registry is bound to (64 bytes), or null when it is
+  /// bound to an app.
+  final Uint8List? consumer;
+
+  /// When an approved change of the registry's code can happen, or null.
+  final DateTime? upgradeAt;
+  RegistryInfo(this.consumer, this.upgradeAt);
+}
+
+/// Where a person's one place in a contract-bound registry is.
+enum LinkState { none, thisAccount, anotherAccount }
+
+/// A person's standing in a contract-bound registry, for their eyes only.
+class LinkStatus {
+  final bool enrolled;
+  final LinkState link;
+  final Uint8List nullifier;
+  LinkStatus(this.enrolled, this.link, this.nullifier);
+}
+
 enum SignupOutcome { ok, notEnrolled, alreadySignedUp, wrongApp }
 
 class SignupResult {
@@ -118,6 +140,48 @@ typedef _SignupD =
       Pointer<Pointer<Uint8>>,
       Pointer<Size>,
     );
+typedef _InfoC = Int32 Function(Pointer<Uint8>, Size, Pointer<Uint8>);
+typedef _InfoD = int Function(Pointer<Uint8>, int, Pointer<Uint8>);
+typedef _LinkStatusC =
+    Int32 Function(
+      Pointer<Uint8>, // seed
+      Pointer<Uint8>,
+      Size, // state
+      Pointer<Uint8>, // registry address
+      Pointer<Uint8>, // account
+      Pointer<Uint8>,
+    );
+typedef _LinkStatusD =
+    int Function(
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+    );
+typedef _LinkC =
+    Int32 Function(
+      Pointer<Uint8>, // seed
+      Pointer<Uint8>,
+      Size, // state
+      Pointer<Uint8>, // registry address
+      Pointer<Uint8>, // account
+      Pointer<Uint8>, // entropy
+      Pointer<Pointer<Uint8>>,
+      Pointer<Size>,
+    );
+typedef _LinkD =
+    int Function(
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Pointer<Uint8>>,
+      Pointer<Size>,
+    );
 typedef _LandedC =
     Int32 Function(Pointer<Uint8>, Size, Pointer<Uint8>, Pointer<Uint8>);
 typedef _LandedD =
@@ -127,6 +191,8 @@ typedef _FreeD = void Function(Pointer<Void>);
 typedef _LastErrorC = Pointer<Utf8> Function();
 
 const int _statusLen = 98;
+const int _infoLen = 69;
+const int _linkStatusLen = 34;
 
 class HusNative {
   final _CommitmentD _commitment;
@@ -134,6 +200,9 @@ class HusNative {
   final _CallerD _caller;
   final _StatusD _status;
   final _SignupD _signup;
+  final _InfoD _info;
+  final _LinkStatusD _linkStatus;
+  final _LinkD _link;
   final _LandedD _landed;
   final _FreeD _free;
   final Pointer<Utf8> Function() _lastError;
@@ -150,6 +219,11 @@ class HusNative {
       ),
       _status = lib.lookupFunction<_StatusC, _StatusD>('hus_app_status'),
       _signup = lib.lookupFunction<_SignupC, _SignupD>('hus_app_signup'),
+      _info = lib.lookupFunction<_InfoC, _InfoD>('hus_registry_info'),
+      _linkStatus = lib.lookupFunction<_LinkStatusC, _LinkStatusD>(
+        'hus_app_link_status',
+      ),
+      _link = lib.lookupFunction<_LinkC, _LinkD>('hus_app_link'),
       _landed = lib.lookupFunction<_LandedC, _LandedD>('hus_signup_landed'),
       _free = lib.lookupFunction<_FreeC, _FreeD>('hus_free_buffer'),
       _lastError = lib.lookupFunction<_LastErrorC, _LastErrorC>(
@@ -277,21 +351,106 @@ class HusNative {
         outBody,
         outLen,
       );
-      switch (r) {
-        case 0:
-          return SignupResult(
-            SignupOutcome.ok,
-            _take(outBody.value, outLen.value),
-          );
-        case 1:
-          return SignupResult(SignupOutcome.notEnrolled);
-        case 2:
-          return SignupResult(SignupOutcome.alreadySignedUp);
-        case 3:
-          return SignupResult(SignupOutcome.wrongApp);
-        default:
-          throw HusNativeException(_error());
+      return _result(r, outBody, outLen);
+    });
+  }
+
+  SignupResult _result(
+    int r,
+    Pointer<Pointer<Uint8>> outBody,
+    Pointer<Size> outLen,
+  ) {
+    switch (r) {
+      case 0:
+        return SignupResult(
+          SignupOutcome.ok,
+          _take(outBody.value, outLen.value),
+        );
+      case 1:
+        return SignupResult(SignupOutcome.notEnrolled);
+      case 2:
+        return SignupResult(SignupOutcome.alreadySignedUp);
+      case 3:
+        return SignupResult(SignupOutcome.wrongApp);
+      default:
+        throw HusNativeException(_error());
+    }
+  }
+
+  /// Whom the registry serves. Throws for a contract-bound registry that has
+  /// no contract yet.
+  RegistryInfo info(Uint8List state) {
+    return using((arena) {
+      final out = arena<Uint8>(_infoLen);
+      if (_info(_in(arena, state), state.length, out) != 0) {
+        throw HusNativeException(_error());
       }
+      final b = Uint8List.fromList(out.asTypedList(_infoLen));
+      final at = ByteData.sublistView(b).getUint32(65, Endian.little);
+      return RegistryInfo(
+        b[0] == 1 ? b.sublist(1, 65) : null,
+        at == 0 ? null : DateTime.fromMillisecondsSinceEpoch(at * 1000),
+      );
+    });
+  }
+
+  /// Where this person stands in the contract-bound registry at [address],
+  /// seen from [account] (64 bytes each).
+  LinkStatus linkStatus(
+    Uint8List seed,
+    Uint8List state,
+    Uint8List address,
+    Uint8List account,
+  ) {
+    _need(seed, 32, 'seed');
+    _need(address, 64, 'address');
+    _need(account, 64, 'account');
+    return using((arena) {
+      final out = arena<Uint8>(_linkStatusLen);
+      if (_linkStatus(
+            _in(arena, seed),
+            _in(arena, state),
+            state.length,
+            _in(arena, address),
+            _in(arena, account),
+            out,
+          ) !=
+          0) {
+        throw HusNativeException(_error());
+      }
+      final b = Uint8List.fromList(out.asTypedList(_linkStatusLen));
+      return LinkStatus(b[0] == 1, LinkState.values[b[1]], b.sublist(2));
+    });
+  }
+
+  /// The sign-up body that puts this person on [account] in the
+  /// contract-bound registry at [address]: their first link, a renewal, or a
+  /// move. Only after the person approved the account. As slow as [signup].
+  SignupResult link(
+    Uint8List seed,
+    Uint8List state,
+    Uint8List address,
+    Uint8List account,
+    Uint8List entropy,
+  ) {
+    _need(seed, 32, 'seed');
+    _need(address, 64, 'address');
+    _need(account, 64, 'account');
+    _need(entropy, 32, 'entropy');
+    return using((arena) {
+      final outBody = arena<Pointer<Uint8>>();
+      final outLen = arena<Size>();
+      final r = _link(
+        _in(arena, seed),
+        _in(arena, state),
+        state.length,
+        _in(arena, address),
+        _in(arena, account),
+        _in(arena, entropy),
+        outBody,
+        outLen,
+      );
+      return _result(r, outBody, outLen);
     });
   }
 

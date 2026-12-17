@@ -1,6 +1,6 @@
 # HUS registry (AVM)
 
-One registry per app. It answers "is this account a registered person who
+One registry per app, or per contract. It answers "is this account a registered person who
 hasn't signed up here before?" without ever holding biometric data.
 
 - **`core/`** (`hus-registry-core`): the state machine, independent of the AVM
@@ -16,15 +16,16 @@ hasn't signed up here before?" without ever holding biometric data.
 
 The tree is Poseidon2 over KoalaBear, the same hash the proof uses (see
 `../membership/README.md`). A digest is 32 bytes: 8 × u32 LE, each below
-the KoalaBear modulus. State version 3. Version 2 stored a scope chosen
+the KoalaBear modulus. State version 4. Version 3 had no contract-bound
+registries and no upgrades (and can't be upgraded). Version 2 stored a scope chosen
 at init and had no app binding. Version 1 was Poseidon over BN254 with
 Halo2 proofs from a test setup and Ed25519-only committee keys.
 
 ## Bound to one app, scoped by its own address
 
-Each registry is bound to the one app that may ask the HUS app for
-sign-ups to it. The binding is set at init and never changes (nobody holds
-a key over a registry). The contract only stores it. The HUS app checks the
+An app-bound registry names the one app that may ask the HUS app for
+sign-ups to it. The binding is set at init and has no method that changes
+it. The contract only stores it. The HUS app checks the
 asking app against it before it reads or reveals anything about the
 person, and gives every other app one generic refusal.
 
@@ -46,6 +47,57 @@ person, and gives every other app one generic refusal.
   - AVM derives an address from the init data, so the scope can't be
     written at init; `signup` derives it from the address it runs at.
 
+## Bound to a contract
+
+For a coin, or any contract used through many apps
+([docs/contracts.md](../../../docs/contracts.md) is the guide, and
+[`examples/hus-consumer`](../examples/hus-consumer/core/src/lib.rs) a working
+one). Init data starts with the byte 2 instead of an app.
+
+- **The consumer** is named once by the committee (`bind_consumer`), because
+  its own address may depend on this registry's. Nobody can sign up before.
+- **A sign-up names an account.** The proof's signal is
+  `link_signal(account, sequence)` = SHA-256(`HUS-LINK-v1` ‖ account ‖
+  sequence), so it works for that account only, and once.
+- **The registry tells the consumer**, by a message to `hus.verified` from
+  its own address. The call that causes the message pays for it: it must
+  bring at least 10 SHELL, so nobody can drain the registry's rent.
+- **One link per person.** A later proof with the next sequence renews it or
+  moves it to another account. The log entry is rewritten in place, so moving
+  can't fill the registry.
+- **`announce`** repeats what the log says, with the original time, if the
+  first message failed.
+
+## Upgrades
+
+The committee can replace the code of a registry at the same address:
+
+1. An operator publishes the new build as a version of this contract's
+   package. Everyone can rebuild it from source and compare the hash.
+2. The committee signs `propose_upgrade` (code id ‖ code hash). The block
+   time is recorded on chain.
+3. After `UPGRADE_DELAY`, 30 days, anyone can send the upgrade call
+   (`CODE_UPGRADE_METHOD_ID`, code id ‖ hash). The network refuses code with
+   any other hash. Until then the committee can cancel; a new proposal starts
+   the 30 days again.
+4. The new code must read the old state, and convert it if the format
+   changed. Try it on the stand on a copy of the real state first: code that
+   can't read its state leaves the registry stuck.
+
+`lock` ends upgrades for good. A proposal outlives a committee rotation,
+since committees can change more often than every 30 days, and the new
+committee can cancel it.
+
+`registry.signup` and its one opaque `bytes` argument are what apps depend
+on: no version may rename or split them. The HUS app must be able to read the
+new state before an upgrade runs, which is the other reason for the 30 days.
+
+Who can publish versions, and what that key can and can't do:
+[docs/security.md, 3.5](../../../docs/security.md).
+
+With the node: `njd-node approve <key> <chain.json> propose-upgrade <code>`
+at each operator, then `submit`.
+
 ## Committee signatures
 
 Each committee key is 64 bytes: an Ed25519 key ‖ an SLH-DSA-SHA2-128s key
@@ -65,11 +117,10 @@ charge). It is reached only by internal messages, from the operators' and
 users' own wallets, which pay their own fees.
 
 - **Every change is authorised inside:** the committee's signatures
-  (`enroll`, `revoke`, `rotate`) or a membership proof (`signup`). Who
-  sends the message doesn't matter.
-- **The code can't be replaced:** an AVM upgrade needs the contract to
-  answer the upgrade method, and the registry refuses it like any unknown
-  method.
+  (`enroll`, `revoke`, `rotate`, `bind_consumer` and the upgrade steps) or a
+  membership proof (`signup`). Who sends the message doesn't matter.
+- **The code can't be replaced on anyone's say-so:** only by the committee's
+  proposal, 30 days old ([Upgrades](#upgrades)).
 - **`wallet.receive`:** value-only messages (rent) are accepted from anyone
   and change nothing; the faucet's and wallets' standard method id.
 
@@ -102,6 +153,12 @@ what may enter. On chain the registry keeps:
 | `registry.revoke` | index ‖ 20 siblings ‖ sigs | t-of-n over (address, operation counter, index) | checks the path against the root, zeroes the leaf, **forgets older roots** |
 | `registry.rotate` | t ‖ n ‖ keys ‖ sigs | t-of-n of the current committee, over the counter | replaces the committee |
 | `registry.signup` | root ‖ scope ‖ nullifier ‖ signal ‖ proof | a zero-knowledge STARK membership proof (about 59 KB), verified on chain | root must be current or recent, scope this registry's (`scope_of` its address), nullifier unused; records it |
+| `registry.signup`, bound to a contract | root ‖ scope ‖ nullifier ‖ signal ‖ account (64) ‖ sequence (u32) ‖ proof | the same proof | sets or moves the person's link and tells the consumer |
+| `registry.announce` | nullifier ‖ account ‖ sequence | nobody: it must match the log | tells the consumer again |
+| `registry.bind_consumer` | address ‖ sigs | t-of-n over the counter, once | names the consumer |
+| `registry.propose_upgrade` | code id ‖ code hash ‖ sigs | t-of-n over the counter | starts the 30 days |
+| `registry.cancel_upgrade`, `registry.lock` | sigs | t-of-n over the counter | drops the proposal; ends upgrades for good |
+| the network's upgrade method | code id ‖ code hash | nobody: the proposal, 30 days old | switches to that code |
 | `wallet.receive` | none | anyone (value only) | nothing: funds the registry's rent |
 
 Every method is called by internal message (`caller = "internal"`).
@@ -111,20 +168,32 @@ Signatures name the registry's address and a value that moves after every use
 another registry. Every listed signature must be valid and from a distinct
 member.
 
-`init` data: app binding (platform (1, Android = 1) ‖ package name length
+`init` data: the byte 2 for a contract-bound registry, or an app binding (platform (1, Android = 1) ‖ package name length
 (1) ‖ package name ‖ signing certificate SHA-256 (32)) ‖ t ‖ n ‖ n ×
-hybrid key (64).
+hybrid key (64). t is at most 8: more signatures don't fit a message.
 
 Signatures in a body: count (u8) ‖ count × (key index (u8) ‖ hybrid signature (7,920)).
 
-State: a 2,808-byte header (owner key slot, always zero; configuration, committee, root, root
-history, tree frontier) and 65-byte log entries. Capacity: about 16,000 people
-per registry under SDK 0.6.5's 1 MiB account data limit (4× under 0.6.6);
-splitting a registry across accounts comes later.
+State: a 2,942-byte header (owner key slot, always zero; configuration, committee, root, root
+history, tree frontier, kind, consumer, proposed upgrade) and 65-byte log entries.
+Capacity: about 32,000 people per registry under the 4 MiB account data
+limit; splitting a registry across accounts comes later.
 
 ## Status
 
-- `scripts/stand.py` (2026-12-04, SDK 0.6.8 stand, node1, precompile verifier) sends every call
+- **Version 4** (2026-12-17, SDK 0.7.4 stand, node1): all 64 checks and 6
+  measurements of `scripts/stand.py` pass. Beyond the list below:
+  - an upgrade needs two signatures and 30 full days; a cancelled one and one
+    with another hash are refused (the second by the network); the real one
+    then runs, sent by an ordinary wallet, and the address, enrolments and
+    sign-ups stay. After `lock` nothing can be proposed;
+  - the example coin pays only a wallet this registry named. A forged notice,
+    a proof sent with another wallet, a second claim the same day from the
+    person's second wallet, and a verification older than 90 days are refused.
+
+  FUEL: enroll 22–24M, sign-up 67–68M, revoke 21–22M, rotate 18–19M, propose
+  an upgrade 17–18M. The WASM is 234 KB.
+- Version 2, `scripts/stand.py` (2026-12-04, SDK 0.6.8 stand, node1, precompile verifier) sends every call
   from an operator's wallet and checks its status and its effect on the
   registry's state. All 20 checks and 5 measurements pass:
   - the owner slot is zero, and an external call is refused even from the

@@ -6,6 +6,9 @@
 //!
 //!     cargo run --release --example fixtures -- init                    # init data, hex
 //!     cargo run --release --example fixtures -- bodies <dapp:account>   # JSON
+//!     cargo run --release --example fixtures -- upgrade <dapp:account> <nonce> <code id ‖ hash>
+//!     cargo run --release --example fixtures -- init-contract           # a contract-bound registry
+//!     cargo run --release --example fixtures -- links <registry> <consumer> <wallet> <wallet>
 
 use hus_hybrid_sig::Signer as SigningKey;
 use hus_registry_core::membership::{digest_from_bytes, Digest};
@@ -43,6 +46,10 @@ fn sign(keys: &[SigningKey], who: &[u8], msg: &[u8]) -> Vec<u8> {
         s.extend(keys[i as usize].sign(msg));
     }
     s
+}
+
+fn address(s: &str) -> Address {
+    unhex(&s.replace(':', "")).try_into().expect("dapp:account")
 }
 
 fn main() {
@@ -158,6 +165,100 @@ fn main() {
             });
             println!("{out}");
         }
-        _ => eprintln!("usage: fixtures init | fixtures bodies <dapp:account>"),
+        // Committee messages about upgrades, signed at the given counter by
+        // the committee `bodies` rotates to.
+        Some("upgrade") => {
+            let me = address(&args[2]);
+            let nonce: u64 = args[3].parse().unwrap();
+            let code: [u8; 64] = unhex(&args[4]).try_into().unwrap();
+            let new: Vec<SigningKey> = (0..3u8)
+                .map(|i| SigningKey::from_secret(&[0x61 + i; 32]))
+                .collect();
+            let msg = propose_upgrade_message(&me, nonce, &code);
+            let propose = |who: &[u8]| hex(&[code.to_vec(), sign(&new, who, &msg)].concat());
+            println!(
+                "{}",
+                serde_json::json!({
+                    "propose": propose(&[0, 1]),
+                    "propose_one_signature": propose(&[0]),
+                    "cancel": hex(&sign(&new, &[0, 1], &cancel_upgrade_message(&me, nonce))),
+                    "lock": hex(&sign(&new, &[0, 1], &lock_message(&me, nonce))),
+                })
+            );
+        }
+        Some("init-contract") => {
+            let mut d = vec![KIND_CONTRACT, 2, 3];
+            for k in &keys {
+                d.extend_from_slice(&k.public());
+            }
+            print!("{}", hex(&d));
+        }
+        // Two people enrolled in a contract-bound registry; the first links
+        // one wallet, then moves to the other.
+        Some("links") => {
+            let (me, consumer) = (address(&args[2]), address(&args[3]));
+            let (w1, w2) = (address(&args[4]), address(&args[5]));
+            let ids = [1000u64, 1001].map(|x| identity_commitment(&secret(x)));
+            let enrolls: Vec<String> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    let mut b = [*id, [7; 32]].concat();
+                    let msg = enroll_message(&me, i as u32, id, &[7; 32]);
+                    b.extend(sign(&keys, &[0, 1], &msg));
+                    hex(&b)
+                })
+                .collect();
+            let link = |person: usize, account: &Address, seq: u32| {
+                let sib = path(&ids, person).map(|b| digest_from_bytes(&b).unwrap());
+                let (p, proof) = membership::prove(
+                    &secret(1000 + person as u64),
+                    person as u32,
+                    &sib,
+                    &scope_of(&me),
+                    &link_signal(account, seq),
+                    [0x70 + seq as u8; 32],
+                );
+                let mut b = [p.root, p.scope, p.nullifier, p.signal].concat();
+                b.extend_from_slice(account);
+                b.extend_from_slice(&seq.to_le_bytes());
+                b.extend_from_slice(&proof);
+                b
+            };
+            let first = link(0, &w1, 1);
+            let mut stolen = first.clone();
+            stolen[128..192].copy_from_slice(&w2);
+            let mut bind = consumer.to_vec();
+            let msg = bind_consumer_message(&me, 0, &consumer);
+            bind.extend(sign(&keys, &[0, 1], &msg));
+            let say = |account: &Address, seq: u32| {
+                let mut b = first[64..96].to_vec();
+                b.extend_from_slice(account);
+                b.extend_from_slice(&seq.to_le_bytes());
+                hex(&b)
+            };
+            println!(
+                "{}",
+                serde_json::json!({
+                    "enroll": enrolls,
+                    "bind": hex(&bind),
+                    "first": hex(&first),
+                    "stolen": hex(&stolen),
+                    "move": hex(&link(0, &w2, 2)),
+                    "second_person_same_wallet": hex(&link(1, &w2, 1)),
+                    "announce": say(&w2, 2),
+                    "announce_old": say(&w1, 1),
+                    "nullifier": hex(&first[64..96]),
+                    // A notice as the registry sends it, for forging.
+                    "notice": hex(&Notice {
+                        nullifier: [5; 32],
+                        account: w1,
+                        seq: 1,
+                        time: 1_800_000_000,
+                    }.to_bytes()),
+                })
+            );
+        }
+        _ => eprintln!("usage: see the top of this file"),
     }
 }

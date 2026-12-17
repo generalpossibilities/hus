@@ -39,6 +39,31 @@ name = "registry.signup"
 input_type_id = 2
 caller = "internal"
 
+[[abi.methods]]
+name = "registry.announce"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "registry.bind_consumer"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "registry.propose_upgrade"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "registry.cancel_upgrade"
+input_type_id = 2
+caller = "internal"
+
+[[abi.methods]]
+name = "registry.lock"
+input_type_id = 2
+caller = "internal"
+
 # Funds for rent, from anyone; the same id as the wallet example's receive.
 [[abi.methods]]
 name = "wallet.receive"
@@ -114,3 +139,48 @@ message = "The membership proof does not verify"
 status_code = 3113
 name = "unknown_method"
 message = "The method is not supported"
+
+[[abi.errors]]
+status_code = 3114
+name = "wrong_kind"
+message = "The call is for the other kind of registry (app-bound or contract-bound)"
+
+[[abi.errors]]
+status_code = 3115
+name = "not_bound"
+message = "This registry has no consumer contract yet"
+
+[[abi.errors]]
+status_code = 3116
+name = "already_bound"
+message = "This registry already has its consumer contract"
+
+[[abi.errors]]
+status_code = 3117
+name = "bad_sequence"
+message = "The link's sequence number is not the next one"
+
+[[abi.errors]]
+status_code = 3118
+name = "no_such_link"
+message = "The registry's log holds no such link"
+
+[[abi.errors]]
+status_code = 3119
+name = "locked"
+message = "Upgrades are locked for good"
+
+[[abi.errors]]
+status_code = 3120
+name = "no_such_upgrade"
+message = "That upgrade is not the proposed one"
+
+[[abi.errors]]
+status_code = 3121
+name = "too_early"
+message = "The proposed upgrade's public wait is not over"
+
+[[abi.errors]]
+status_code = 3122
+name = "notice_unpaid"
+message = "The call must bring SHELL for the message to the consumer"

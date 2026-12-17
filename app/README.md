@@ -35,6 +35,10 @@ Not built yet:
   operators for now);
 - iOS.
 
+It also serves **contracts** used through many apps, such as a coin: any app
+may ask, and the person approves the account it names. See
+[docs/contracts.md](../docs/contracts.md).
+
 ## Asking for a sign-up (Android)
 
 ```kotlin
@@ -64,7 +68,7 @@ account.
 
 ## Which app may ask
 
-Each registry (version 3) is bound at deployment to one Android app: its
+An app-bound registry (version 4) is bound at deployment to one Android app: its
 package name and the SHA-256 of its signing certificate (as `apksigner
 verify --print-certs` shows it). The binding never changes. HUS checks the
 asking app against it before anything else. This stops two attacks:
@@ -90,7 +94,7 @@ address, so commitments copied from other registries never match
 - Android App Links, or an equivalent, so that only the real HUS app is
   offered requests.
 - Registries on Shellnet are still version 2, with no binding, and HUS
-  refuses them. They need redeploying as version 3, bound to the real
+  refuses them. They need redeploying as version 4, bound to the real
   NotJustDex app id and release certificate.
 - The Block Manager sees the phone's IP address when the app reads a
   registry. Mainnet needs a way around that.
@@ -103,7 +107,7 @@ cd app && flutter pub get && flutter analyze
 HUS_SDK_LIB=$PWD/../target/debug/libhus_sdk.so flutter test
 ```
 
-The native tests run against `test/fixtures/registry_v3.state`, which the
+The native tests run against `test/fixtures/registry_v4*.state`, which the
 SDK's tests write and check.
 
 For a device build, run `scripts/android-build.sh`, copy

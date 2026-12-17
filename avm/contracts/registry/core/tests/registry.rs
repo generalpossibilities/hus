@@ -97,6 +97,8 @@ impl Env for TestEnv {
 const ME: Address = [7u8; 64];
 const OTHER: Address = [8u8; 64];
 const OWNER: [u8; 32] = [1u8; 32];
+/// Block time.
+const T: u32 = 1_800_000_000;
 
 fn committee(n: u8) -> Vec<SigningKey> {
     (0..n)
@@ -189,21 +191,21 @@ fn a_real_membership_proof_signs_up_once() {
     assert_eq!(p.root, root(&s).unwrap());
     let mut body = [p.root, p.scope, p.nullifier, p.signal].concat();
     body.extend_from_slice(&proof);
-    let s2 = signup(&s, &ME, &body, &RealEnv).unwrap().apply(&s);
+    let s2 = signup(&s, &ME, &body, T, &RealEnv).unwrap().apply(&s);
     assert_eq!(signups(&s2).unwrap(), vec![(p.nullifier, [42; 32])]);
     // The same person again, with another signal: the same nullifier.
     let (p2, proof2) = membership::prove(&secret(1003), 3, &sib, &scope(), &[43; 32], [10; 32]);
     let mut body2 = [p2.root, p2.scope, p2.nullifier, p2.signal].concat();
     body2.extend_from_slice(&proof2);
     assert_eq!(
-        signup(&s2, &ME, &body2, &RealEnv).err(),
+        signup(&s2, &ME, &body2, T, &RealEnv).err(),
         Some(Error::NullifierUsed)
     );
     // Another signal on the first proof is refused.
     let mut moved = body.clone();
     moved[96] ^= 1;
     assert_eq!(
-        signup(&s, &ME, &moved, &RealEnv).err(),
+        signup(&s, &ME, &moved, T, &RealEnv).err(),
         Some(Error::InvalidProof)
     );
     // Someone not enrolled reaches another root, which the registry never had.
@@ -313,20 +315,20 @@ fn signup_checks_scope_root_nullifier_and_proof() {
     let keys = committee(3);
     let s = registry(&keys, [1, 2, 3]);
     let r = root(&s).unwrap();
-    let s2 = signup(&s, &ME, &signup_body(r, scope(), 11, 1), &env())
+    let s2 = signup(&s, &ME, &signup_body(r, scope(), 11, 1), T, &env())
         .unwrap()
         .apply(&s);
     assert_eq!(signups(&s2).unwrap(), vec![(b32(11), b32(1))]);
     assert_eq!(
-        signup(&s2, &ME, &signup_body(r, scope(), 11, 2), &env()).err(),
+        signup(&s2, &ME, &signup_body(r, scope(), 11, 2), T, &env()).err(),
         Some(Error::NullifierUsed)
     );
     assert_eq!(
-        signup(&s, &ME, &signup_body(r, [78; 32], 11, 1), &env()).err(),
+        signup(&s, &ME, &signup_body(r, [78; 32], 11, 1), T, &env()).err(),
         Some(Error::WrongScope)
     );
     assert_eq!(
-        signup(&s, &ME, &signup_body([5; 32], scope(), 11, 1), &env()).err(),
+        signup(&s, &ME, &signup_body([5; 32], scope(), 11, 1), T, &env()).err(),
         Some(Error::UnknownRoot)
     );
     assert_eq!(
@@ -334,6 +336,7 @@ fn signup_checks_scope_root_nullifier_and_proof() {
             &s,
             &ME,
             &signup_body(r, scope(), 11, 1),
+            T,
             &TestEnv { proof_ok: false }
         )
         .err(),
@@ -342,7 +345,7 @@ fn signup_checks_scope_root_nullifier_and_proof() {
     // A recent root is still accepted after more enrolments.
     let b = enroll_body(&keys, &[0, 1], &ME, 3, id(4), [0; 32]);
     let s3 = enroll(&s2, &ME, &b, &env()).unwrap().apply(&s2);
-    assert!(signup(&s3, &ME, &signup_body(r, scope(), 12, 1), &env()).is_ok());
+    assert!(signup(&s3, &ME, &signup_body(r, scope(), 12, 1), T, &env()).is_ok());
 }
 
 #[test]
@@ -396,13 +399,14 @@ fn revocation_needs_the_right_path_and_forgets_older_roots() {
     );
     // A proof against the root that still held the revoked person is refused.
     assert_eq!(
-        signup(&s2, &ME, &signup_body(before, scope(), 11, 1), &env()).err(),
+        signup(&s2, &ME, &signup_body(before, scope(), 11, 1), T, &env()).err(),
         Some(Error::UnknownRoot)
     );
     assert!(signup(
         &s2,
         &ME,
         &signup_body(root(&s2).unwrap(), scope(), 11, 1),
+        T,
         &env()
     )
     .is_ok());
@@ -633,11 +637,11 @@ fn a_copy_of_a_registry_cannot_take_its_sign_ups() {
     let r = root(&s).unwrap();
     assert_ne!(scope_of(&ME), scope_of(&OTHER));
     assert_eq!(
-        signup(&s, &ME, &signup_body(r, scope_of(&OTHER), 11, 1), &env()).err(),
+        signup(&s, &ME, &signup_body(r, scope_of(&OTHER), 11, 1), T, &env()).err(),
         Some(Error::WrongScope)
     );
     assert_eq!(
-        signup(&s, &OTHER, &signup_body(r, scope_of(&ME), 11, 1), &env()).err(),
+        signup(&s, &OTHER, &signup_body(r, scope_of(&ME), 11, 1), T, &env()).err(),
         Some(Error::WrongScope)
     );
 }
@@ -670,7 +674,7 @@ fn the_app_binding_is_stored_and_checked_at_init() {
     assert_eq!(with(PLATFORM_ANDROID, b"com.notjustdex.app", [1; 32]), None);
     assert_eq!(with(PLATFORM_ANDROID, b"a.b_1.C2", [1; 32]), None);
     for (platform, name, cert) in [
-        (2u8, &b"org.example.app"[..], [1u8; 32]), // not Android
+        (3u8, &b"org.example.app"[..], [1u8; 32]), // no such platform
         (PLATFORM_ANDROID, b"example", [1; 32]),   // one segment
         (PLATFORM_ANDROID, b"org.1example", [1; 32]),
         (PLATFORM_ANDROID, b"org..example", [1; 32]),
@@ -688,6 +692,352 @@ fn the_app_binding_is_stored_and_checked_at_init() {
     // Truncated: the name's length runs past the data.
     assert_eq!(
         init(&OWNER, &[PLATFORM_ANDROID, 200, b'a']).err(),
+        Some(Error::InvalidInput)
+    );
+}
+
+// Contract-bound registries.
+
+const COIN: Address = [0xC0; 64];
+const WALLET: Address = [0xA1; 64];
+const WALLET_2: Address = [0xA2; 64];
+
+/// A contract-bound registry, not yet bound, with `secrets` enrolled.
+fn open_registry(keys: &[SigningKey], secrets: impl IntoIterator<Item = u64>) -> Vec<u8> {
+    let mut d = vec![KIND_CONTRACT];
+    d.extend_from_slice(&init_data(2, keys)[app_binding().len()..]);
+    let mut s = init(&OWNER, &d).unwrap();
+    for (i, sec) in secrets.into_iter().enumerate() {
+        let b = enroll_body(keys, &[0, 1], &ME, i as u32, id(sec), [0; 32]);
+        s = enroll(&s, &ME, &b, &env()).unwrap().apply(&s);
+    }
+    s
+}
+
+fn signed(keys: &[SigningKey], who: &[u8], what: &[u8], msg: &[u8]) -> Vec<u8> {
+    let mut b = what.to_vec();
+    b.extend(sign(keys, who, msg));
+    b
+}
+
+fn bound_registry(keys: &[SigningKey], secrets: impl IntoIterator<Item = u64>) -> Vec<u8> {
+    let s = open_registry(keys, secrets);
+    let n = nonce(&s).unwrap();
+    let b = signed(keys, &[0, 1], &COIN, &bind_consumer_message(&ME, n, &COIN));
+    bind_consumer(&s, &ME, &b, &env()).unwrap().apply(&s)
+}
+
+/// A link with a stand-in proof.
+fn link_body(s: &[u8], nullifier: u64, account: &Address, seq: u32) -> Vec<u8> {
+    let mut b = root(s).unwrap().to_vec();
+    b.extend_from_slice(&scope());
+    b.extend_from_slice(&b32(nullifier));
+    b.extend_from_slice(&link_signal(account, seq));
+    b.extend_from_slice(account);
+    b.extend_from_slice(&seq.to_le_bytes());
+    b.extend_from_slice(b"proof");
+    b
+}
+
+#[test]
+fn the_committee_names_the_consumer_once() {
+    let keys = committee(3);
+    let s = open_registry(&keys, [1]);
+    assert_eq!(kind(&s).unwrap(), KIND_CONTRACT);
+    assert_eq!((consumer(&s).unwrap(), app(&s).unwrap()), (None, [0; 32]));
+    // Nobody signs up before it is bound.
+    assert_eq!(
+        signup(&s, &ME, &link_body(&s, 11, &WALLET, 1), T, &env()).err(),
+        Some(Error::NotBound)
+    );
+    let msg = bind_consumer_message(&ME, 0, &COIN);
+    let bind = |b: &[u8]| bind_consumer(&s, &ME, b, &env());
+    assert_eq!(
+        bind(&signed(&keys, &[0], &COIN, &msg)).err(),
+        Some(Error::BadSignatures)
+    );
+    // Signed for one contract, sent with another.
+    assert_eq!(
+        bind(&signed(&keys, &[0, 1], &WALLET, &msg)).err(),
+        Some(Error::BadSignatures)
+    );
+    let s2 = bind(&signed(&keys, &[0, 1], &COIN, &msg))
+        .unwrap()
+        .apply(&s);
+    assert_eq!(consumer(&s2).unwrap(), Some(COIN));
+    let again = signed(
+        &keys,
+        &[0, 1],
+        &WALLET,
+        &bind_consumer_message(&ME, 1, &WALLET),
+    );
+    assert_eq!(
+        bind_consumer(&s2, &ME, &again, &env()).err(),
+        Some(Error::AlreadyBound)
+    );
+    // An app-bound registry has no consumer.
+    let app_bound = registry(&keys, [1]);
+    assert_eq!(kind(&app_bound).unwrap(), KIND_ANDROID);
+    assert_eq!(
+        bind_consumer(&app_bound, &ME, &again, &env()).err(),
+        Some(Error::WrongKind)
+    );
+    assert_eq!(
+        announce(&app_bound, &[0; 100]).err(),
+        Some(Error::WrongKind)
+    );
+}
+
+#[test]
+fn a_link_tells_the_consumer_and_can_move_but_never_double() {
+    let keys = committee(3);
+    let s = bound_registry(&keys, [1, 2, 3]);
+    let up = |s: &[u8], b: &[u8], t: u32| signup(s, &ME, b, t, &env());
+    let first = link_body(&s, 11, &WALLET, 1);
+    let u = up(&s, &first, T).unwrap();
+    let notice = Notice {
+        nullifier: b32(11),
+        account: WALLET,
+        seq: 1,
+        time: T,
+    };
+    assert_eq!(u.notify, Some((COIN, notice)));
+    assert_eq!(Notice::from_bytes(&notice.to_bytes()), Some(notice));
+    let s1 = u.apply(&s);
+    let l = link(&s1, &b32(11)).unwrap().unwrap();
+    assert!(l.is_to(&WALLET) && !l.is_to(&WALLET_2));
+    assert_eq!((l.seq, l.time), (1, T));
+
+    // The account in the body must be the one the proof is bound to.
+    let mut stolen = first.clone();
+    stolen[128..192].copy_from_slice(&WALLET_2);
+    assert_eq!(up(&s, &stolen, T).err(), Some(Error::InvalidInput));
+    // A proof can't be used twice, or ahead of its turn.
+    assert_eq!(up(&s1, &first, T).err(), Some(Error::BadSequence));
+    assert_eq!(
+        up(&s1, &link_body(&s, 11, &WALLET_2, 3), T).err(),
+        Some(Error::BadSequence)
+    );
+    // The person moves to another account: same id, same single entry.
+    let u = up(&s1, &link_body(&s, 11, &WALLET_2, 2), T + 5).unwrap();
+    assert!(u.append.is_empty());
+    let s2 = u.apply(&s1);
+    assert_eq!(s2.len(), s1.len());
+    let l = link(&s2, &b32(11)).unwrap().unwrap();
+    assert!(l.is_to(&WALLET_2) && !l.is_to(&WALLET));
+    // The first account's old proof can't take it back.
+    assert_eq!(up(&s2, &first, T + 6).err(), Some(Error::BadSequence));
+    // Other people and the tree are untouched by the rewrite.
+    let s3 = up(&s2, &link_body(&s, 12, &WALLET, 1), T)
+        .unwrap()
+        .apply(&s2);
+    let s3 = up(&s3, &link_body(&s, 11, &WALLET_2, 3), T + 9)
+        .unwrap()
+        .apply(&s3);
+    assert!(link(&s3, &b32(12)).unwrap().unwrap().is_to(&WALLET));
+    assert_eq!(leaves(&s3).unwrap(), leaves(&s).unwrap());
+    assert_eq!(root(&s3).unwrap(), root(&s).unwrap());
+    // A bad proof changes nothing.
+    assert_eq!(
+        signup(&s, &ME, &first, T, &TestEnv { proof_ok: false }).err(),
+        Some(Error::InvalidProof)
+    );
+
+    // Anyone may repeat the notice, with the proof's time and not a new one.
+    let say = |nullifier: u64, account: &Address, seq: u32| {
+        let mut b = b32(nullifier).to_vec();
+        b.extend_from_slice(account);
+        b.extend_from_slice(&seq.to_le_bytes());
+        announce(&s3, &b)
+    };
+    let u = say(11, &WALLET_2, 3).unwrap();
+    assert_eq!(u.notify.unwrap().1.time, T + 9);
+    assert_eq!(u.apply(&s3), s3);
+    for (n, a, q) in [(11, &WALLET, 3), (11, &WALLET_2, 2), (13, &WALLET, 1)] {
+        assert_eq!(say(n, a, q).err(), Some(Error::NoSuchLink));
+    }
+}
+
+#[test]
+fn a_revoked_person_cannot_renew_their_link() {
+    let keys = committee(3);
+    let s = bound_registry(&keys, [1, 2]);
+    let s = signup(&s, &ME, &link_body(&s, 11, &WALLET, 1), T, &env())
+        .unwrap()
+        .apply(&s);
+    let renewal = link_body(&s, 11, &WALLET, 2); // against today's root
+    let mut b = 0u32.to_le_bytes().to_vec();
+    b.extend(path(&leaves(&s).unwrap(), 0).concat());
+    b.extend(sign(
+        &keys,
+        &[0, 1],
+        &revoke_message(&ME, nonce(&s).unwrap(), 0),
+    ));
+    let s = revoke(&s, &ME, &b, &env()).unwrap().apply(&s);
+    assert_eq!(
+        signup(&s, &ME, &renewal, T + 1, &env()).err(),
+        Some(Error::UnknownRoot)
+    );
+}
+
+// Upgrades.
+
+const CODE: [u8; 64] = [0x3C; 64];
+
+fn proposed(keys: &[SigningKey], s: &[u8], code: &[u8; 64], now: u32) -> Vec<u8> {
+    let msg = propose_upgrade_message(&ME, nonce(s).unwrap(), code);
+    let b = signed(keys, &[0, 1], code, &msg);
+    propose_upgrade(s, &ME, &b, now, &env()).unwrap().apply(s)
+}
+
+#[test]
+fn an_upgrade_needs_the_committee_and_the_full_wait() {
+    let keys = committee(3);
+    let s = registry(&keys, [1, 2]);
+    assert_eq!(upgrade(&s, &CODE, T).err(), Some(Error::NoSuchUpgrade));
+    let msg = propose_upgrade_message(&ME, 0, &CODE);
+    let propose = |b: &[u8]| propose_upgrade(&s, &ME, b, T, &env()).err();
+    assert_eq!(
+        propose(&signed(&keys, &[2], &CODE, &msg)),
+        Some(Error::BadSignatures)
+    );
+    let mut other = CODE;
+    other[63] ^= 1;
+    assert_eq!(
+        propose(&signed(&keys, &[0, 1], &other, &msg)),
+        Some(Error::BadSignatures)
+    );
+    let s1 = proposed(&keys, &s, &CODE, T);
+    let p = pending_upgrade(&s1).unwrap().unwrap();
+    assert_eq!(p.ready_at, T + UPGRADE_DELAY);
+    // The same signatures can't propose again later (the counter moved).
+    assert_eq!(
+        propose_upgrade(
+            &s1,
+            &ME,
+            &signed(&keys, &[0, 1], &CODE, &msg),
+            T + 1,
+            &env()
+        )
+        .err(),
+        Some(Error::BadSignatures)
+    );
+    assert_eq!(
+        upgrade(&s1, &CODE, T + UPGRADE_DELAY - 1).err(),
+        Some(Error::TooEarly)
+    );
+    assert_eq!(
+        upgrade(&s1, &other, T + UPGRADE_DELAY).err(),
+        Some(Error::NoSuchUpgrade)
+    );
+    let (u, code) = upgrade(&s1, &CODE, T + UPGRADE_DELAY).unwrap();
+    assert_eq!([code.code_id, code.code_hash].concat(), CODE);
+    let s2 = u.apply(&s1);
+    assert_eq!(pending_upgrade(&s2).unwrap(), None);
+    // Everyone enrolled stays enrolled, and the root stands.
+    assert_eq!(leaves(&s2).unwrap(), leaves(&s).unwrap());
+    assert_eq!(root(&s2).unwrap(), root(&s).unwrap());
+    // It ran once: nothing is left to run again.
+    assert_eq!(
+        upgrade(&s2, &CODE, T + 2 * UPGRADE_DELAY).err(),
+        Some(Error::NoSuchUpgrade)
+    );
+}
+
+#[test]
+fn a_new_proposal_waits_from_the_start() {
+    let keys = committee(3);
+    let s = proposed(&keys, &registry(&keys, [1]), &CODE, T);
+    let late = T + UPGRADE_DELAY - 1;
+    let swapped = [0x4D; 64];
+    let s = proposed(&keys, &s, &swapped, late);
+    assert_eq!(
+        upgrade(&s, &CODE, late + 1).err(),
+        Some(Error::NoSuchUpgrade)
+    );
+    assert_eq!(upgrade(&s, &swapped, late + 1).err(), Some(Error::TooEarly));
+    assert!(upgrade(&s, &swapped, late + UPGRADE_DELAY).is_ok());
+}
+
+#[test]
+fn a_proposal_survives_a_rotation_and_the_new_committee_can_cancel_it() {
+    let keys = committee(3);
+    let s = proposed(&keys, &registry(&keys, [1]), &CODE, T);
+    let new = committee(6)[3..].to_vec();
+    let new_keys: Vec<[u8; KEY]> = new.iter().map(|k| k.public()).collect();
+    let mut b = vec![2u8, 3];
+    new_keys.iter().for_each(|k| b.extend_from_slice(k));
+    b.extend(sign(&keys, &[0, 1], &rotate_message(&ME, 1, 2, &new_keys)));
+    let s = rotate(&s, &ME, &b, &env()).unwrap().apply(&s);
+    assert!(upgrade(&s, &CODE, T + UPGRADE_DELAY).is_ok());
+    let msg = cancel_upgrade_message(&ME, 2);
+    assert_eq!(
+        cancel_upgrade(&s, &ME, &sign(&keys, &[0, 1], &msg), &env()).err(),
+        Some(Error::BadSignatures),
+        "the old committee"
+    );
+    let s = cancel_upgrade(&s, &ME, &sign(&new, &[0, 1], &msg), &env())
+        .unwrap()
+        .apply(&s);
+    assert_eq!(
+        upgrade(&s, &CODE, T + UPGRADE_DELAY).err(),
+        Some(Error::NoSuchUpgrade)
+    );
+    assert_eq!(
+        cancel_upgrade(&s, &ME, &sign(&new, &[0, 1], &msg), &env()).err(),
+        Some(Error::NoSuchUpgrade)
+    );
+}
+
+#[test]
+fn locking_ends_upgrades_for_good_and_nothing_else() {
+    let keys = committee(3);
+    let s = proposed(&keys, &registry(&keys, [1]), &CODE, T);
+    let msg = lock_message(&ME, 1);
+    assert_eq!(
+        lock(&s, &ME, &sign(&keys, &[0], &msg), &env()).err(),
+        Some(Error::BadSignatures)
+    );
+    let s = lock(&s, &ME, &sign(&keys, &[0, 1], &msg), &env())
+        .unwrap()
+        .apply(&s);
+    assert!(locked(&s).unwrap());
+    // Even the proposal whose wait had started is gone.
+    assert_eq!(
+        upgrade(&s, &CODE, T + UPGRADE_DELAY).err(),
+        Some(Error::Locked)
+    );
+    let b = signed(
+        &keys,
+        &[0, 1],
+        &CODE,
+        &propose_upgrade_message(&ME, 2, &CODE),
+    );
+    assert_eq!(
+        propose_upgrade(&s, &ME, &b, T, &env()).err(),
+        Some(Error::Locked)
+    );
+    assert_eq!(
+        lock(
+            &s,
+            &ME,
+            &sign(&keys, &[0, 1], &lock_message(&ME, 2)),
+            &env()
+        )
+        .err(),
+        Some(Error::Locked)
+    );
+    // Enrolment goes on.
+    let b = enroll_body(&keys, &[0, 1], &ME, 1, id(2), [0; 32]);
+    assert!(enroll(&s, &ME, &b, &env()).is_ok());
+}
+
+#[test]
+fn a_threshold_that_cannot_fit_in_a_message_is_refused() {
+    let keys = committee(16);
+    assert!(init(&OWNER, &init_data(8, &keys)).is_ok());
+    assert_eq!(
+        init(&OWNER, &init_data(9, &keys)).err(),
         Some(Error::InvalidInput)
     );
 }
