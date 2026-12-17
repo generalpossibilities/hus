@@ -440,9 +440,25 @@ With the forwarder service running (for today's run see "On Shellnet"):
 The forwarder checked the rotation against the epoch-1 committee, and the
 enrolment after it against the epoch-2 committee.
 
+## AVM SDK 0.7.4 (2026-12-17)
+
+node1 now runs SDK 0.7.4 (`~/.local/share/avm-sdk/current`). The NJD
+forwarder, which had no users, is retired; the backup is in
+`~/njd-forwarder-068-backup-20261217`. On 0.7.4:
+
+- the three contracts (`registry`, `node-registry`, `record-store`) build to
+  the same WASM, byte for byte, as on 0.6.8;
+- their stand tests pass: 20, 36 and 9 checks;
+- the epoch demo passes on a registry v3 stand: joins, key generation,
+  enrolments, the old committee refused, the hand-over.
+
+SDK 0.6.9 and later can't open a stand state made by 0.6.8 or earlier: make
+a new stand. The builder also requires a `Cargo.lock`, so each contract's is
+in the repo.
+
 ## AVM SDK 0.6.8 (2026-12-02)
 
-node1 now runs SDK 0.6.8 (`~/.local/share/avm-sdk/current`; the NJD
+node1 then ran SDK 0.6.8 (`~/.local/share/avm-sdk/current`; the NJD
 forwarder restarted on it and answers; the backup is in
 `~/njd-forwarder-066-backup-20261202`). On 0.6.8:
 
