@@ -10,26 +10,36 @@
 //! 59 KB.
 //!
 //! The secret stays on the phone. It is derived from a 32-byte seed the app
-//! keeps in hardware-backed storage ([`secret_from_seed`]); anyone with the
-//! seed can sign up as that person, and nobody else can.
+//! keeps in hardware-backed storage and the registry's address
+//! ([`secret_for`]); anyone with the seed can sign up as that person, and
+//! nobody else can.
+//!
+//! **One secret per registry.** The same person has unrelated commitments in
+//! two registries, so the chain never shows that one person is enrolled in
+//! both. And a registry deployed to test whether a phone holds some
+//! commitment seen elsewhere never matches: for that registry's address the
+//! phone has a commitment that only it can compute.
 
 use alloc::vec::Vec;
 use sha2::{Digest as _, Sha256};
 
 pub use hus_membership::{verify, Digest, Public, DEPTH};
 
-pub const SECRET_DOMAIN: &[u8] = b"HUS-IDENTITY-SECRET-v1";
+pub const SECRET_DOMAIN: &[u8] = b"HUS-IDENTITY-SECRET-v2";
 /// The KoalaBear modulus.
 const P: u64 = 0x7f00_0001;
 
-/// The identity secret: 8 field elements, each SHA-256(domain ‖ seed ‖ i)
-/// read as a u64 and reduced (bias below 2⁻³²).
-pub fn secret_from_seed(seed: &[u8; 32]) -> Digest {
+/// The identity secret for the registry at `registry` (dapp id ‖ account
+/// id): 8 field elements, each SHA-256(domain ‖ seed ‖ registry ‖ i) read as
+/// a u64 and reduced (bias below 2⁻³²). There is no secret without a
+/// registry (version 1 had one for all of them).
+pub fn secret_for(seed: &[u8; 32], registry: &[u8; 64]) -> Digest {
     let mut bytes = [0u8; 32];
     for i in 0..8u8 {
         let mut h = Sha256::new();
         h.update(SECRET_DOMAIN);
         h.update(seed);
+        h.update(registry);
         h.update([i]);
         let d = h.finalize();
         let v = (u64::from_le_bytes(d[..8].try_into().unwrap()) % P) as u32;
@@ -102,7 +112,8 @@ mod tests {
 
     #[test]
     fn a_sign_up_body_verifies_and_names_the_nullifier() {
-        let secrets: Vec<Digest> = (0..6u8).map(|i| secret_from_seed(&[i; 32])).collect();
+        let reg = [7u8; 64];
+        let secrets: Vec<Digest> = (0..6u8).map(|i| secret_for(&[i; 32], &reg)).collect();
         let mut leaves: Vec<[u8; 32]> = secrets.iter().map(commitment).collect();
         leaves[2] = [0; 32]; // a revoked leaf
         let mut rng = rand::rngs::StdRng::seed_from_u64(1);
@@ -132,7 +143,7 @@ mod tests {
         );
         assert_eq!(
             signup_body(
-                &secret_from_seed(&[9; 32]),
+                &secret_for(&[9; 32], &reg),
                 &leaves,
                 &scope,
                 &signal,
@@ -142,6 +153,24 @@ mod tests {
         );
         // Seeds give distinct secrets; the derivation is fixed.
         assert_ne!(secrets[0], secrets[1]);
-        assert_eq!(secret_from_seed(&[0; 32]), secrets[0]);
+        assert_eq!(secret_for(&[0; 32], &reg), secrets[0]);
+    }
+
+    #[test]
+    fn each_registry_has_its_own_secret() {
+        // Every byte of the address counts: the dapp id and the account id.
+        let seed = [1; 32];
+        let reg = [7u8; 64];
+        let here = commitment(&secret_for(&seed, &reg));
+        for at in [0, 31, 32, 63] {
+            let mut other = reg;
+            other[at] ^= 1;
+            assert_ne!(commitment(&secret_for(&seed, &other)), here);
+        }
+        // Fixed for good: a change here would orphan every enrolment.
+        assert_eq!(
+            hex::encode(hus_membership::digest_to_bytes(&secret_for(&seed, &reg))),
+            "ac0d0a4da9f72c782fa60649234ddf5bac5679047a07b1335db9404a56eac406"
+        );
     }
 }

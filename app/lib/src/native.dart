@@ -48,8 +48,10 @@ class SignupResult {
   SignupResult(this.outcome, [this.body]);
 }
 
-typedef _CommitmentC = Int32 Function(Pointer<Uint8>, Pointer<Uint8>);
-typedef _CommitmentD = int Function(Pointer<Uint8>, Pointer<Uint8>);
+typedef _CommitmentC =
+    Int32 Function(Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>);
+typedef _CommitmentD =
+    int Function(Pointer<Uint8>, Pointer<Uint8>, Pointer<Uint8>);
 typedef _AccountDataC =
     Int32 Function(
       Pointer<Uint8>,
@@ -162,13 +164,18 @@ class HusNative {
 
   String _error() => _lastError().toDartString();
 
-  /// The identity commitment the registry enrols for this seed.
-  Uint8List identityCommitment(Uint8List seed) {
+  /// The identity commitment this person enrols in the registry at [address]
+  /// (dapp id ‖ account id, 64 bytes). It is different in every registry, so
+  /// the chain never shows one person in two of them.
+  Uint8List identityCommitment(Uint8List seed, Uint8List address) {
     _need(seed, 32, 'seed');
+    _need(address, 64, 'address');
     return using((arena) {
       final s = _in(arena, seed);
       final out = arena<Uint8>(32);
-      if (_commitment(s, out) != 0) throw HusNativeException(_error());
+      if (_commitment(s, _in(arena, address), out) != 0) {
+        throw HusNativeException(_error());
+      }
       return Uint8List.fromList(out.asTypedList(32));
     });
   }

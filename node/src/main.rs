@@ -6,7 +6,7 @@
 //! njd-node dkg       <committee.json> <me> <key.json> <out dir>      → pk.bin (all), share-<me>.bin (secret)
 //! njd-node seal-demo <pk.bin> <out dir> [fingers]                     → synthetic records, as a phone makes them
 //! njd-node match     <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
-//! njd-node seal-store <pk.bin> <out dir> [fingers]                    → enrolment records: identity ‖ record
+//! njd-node seal-store <pk.bin> <chain.json> <out dir> [fingers]       → enrolment records: identity ‖ record
 //! njd-node seal-station <pk.bin> <chain.json> <out dir> [fingers]   → records from the station pipeline (synthetic sessions)
 //! njd-node handover  <old committee> <new committee> <key> <old share|-> <chain> <store> <shares> <epoch> <new share> [fingers]
 //! njd-node handover-finish <shares>.handover.json  → resume a hand-over: done, pending or abandoned
@@ -290,16 +290,16 @@ fn share_from(me: usize, b: &[u8]) -> Res<SharedSecret> {
     })
 }
 
-/// A demo person's identity secret, as their phone would keep it (from a
-/// label here, never for real use).
-fn demo_secret(label: &str) -> hus_sdk::membership::Digest {
-    hus_sdk::membership::secret_from_seed(&Sha256::digest(label).into())
+/// A demo person's identity secret for one registry, as their phone would
+/// derive it (the seed from a label here, never for real use).
+fn demo_secret(label: &str, registry: &[u8; 64]) -> hus_sdk::membership::Digest {
+    hus_sdk::membership::secret_for(&Sha256::digest(label).into(), registry)
 }
 
-/// The identity commitment the registry enrols for a demo person: a
+/// The identity commitment that registry enrols for a demo person: a
 /// Poseidon2 digest, canonical as the registry requires.
-fn demo_identity(label: &str) -> [u8; 32] {
-    hus_sdk::membership::commitment(&demo_secret(label))
+fn demo_identity(label: &str, registry: &[u8; 64]) -> [u8; 32] {
+    hus_sdk::membership::commitment(&demo_secret(label, registry))
 }
 
 fn layout(fingers: Option<&String>) -> Res<Layout> {
@@ -808,9 +808,12 @@ fn run(args: &[String]) -> Res<Value> {
             }
         }
         Some("seal-store") => {
-            let pk = pk_from(&fs::read(args.get(1).ok_or("seal-store <pk.bin> <out dir>")?).map_err(die)?)?;
-            let out = Path::new(args.get(2).ok_or("seal-store <pk.bin> <out dir>")?);
-            let lay = layout(args.get(3))?;
+            let usage = "seal-store <pk.bin> <chain.json> <out dir> [fingers]";
+            let pk = pk_from(&fs::read(args.get(1).ok_or(usage)?).map_err(die)?)?;
+            let ch = chain::Chain::open(args.get(2).ok_or(usage)?)?;
+            let registry = chain::address_bytes(&ch.registry)?;
+            let out = Path::new(args.get(3).ok_or(usage)?);
+            let lay = layout(args.get(4))?;
             let cipher = RecordCipher::RECORDS;
             fs::create_dir_all(out).map_err(die)?;
             // (name, eyes, fingers, visit, capture report reasons). Person 80
@@ -839,7 +842,7 @@ fn run(args: &[String]) -> Res<Value> {
             ];
             let mut sizes = 0;
             for (name, eyes, id, visit, reasons) in people {
-                let identity = demo_identity(&format!("demo identity {name}"));
+                let identity = demo_identity(&format!("demo identity {name}"), &registry);
                 let rec = Record::seal(&pk, &cipher, &demo_template(&lay, eyes, id, visit), &mut rand::rngs::OsRng);
                 // identity ‖ capture report ‖ record: the commitment covers all.
                 let mut bytes = identity.to_vec();
@@ -894,7 +897,7 @@ fn run(args: &[String]) -> Res<Value> {
                     .collect();
                 let fingers: Vec<Option<FingerImage>> = finger_px.iter().map(|p| Some(FingerImage::new(IMP_W, IMP_H, p).unwrap())).collect();
                 let input = StationInput { session_nonce: nonce, frame_ms, eyes: [&imgs[0], &imgs[1]], fingers: &fingers, agent_flag: false };
-                let identity = demo_identity(&format!("station identity {name}"));
+                let identity = demo_identity(&format!("station identity {name}"), &registry);
                 let sealed = seal_enrolment(&input, &lay, &identity, &registry, &pk, &cipher, &mut rand::rngs::OsRng)
                     .map_err(|e| format!("{name}: {e:?}"))?;
                 fs::write(out.join(format!("{name}.store")), &sealed.record).map_err(die)?;
@@ -1353,11 +1356,12 @@ fn run(args: &[String]) -> Res<Value> {
             // account's own wallet would send it).
             let usage = "signup <chain.json> <demo person, e.g. 'demo identity stored'> <signal hex (32 bytes)>";
             let ch = chain::Chain::open(args.get(1).ok_or(usage)?)?;
-            let secret = demo_secret(args.get(2).ok_or(usage)?);
+            let registry = chain::address_bytes(&ch.registry)?;
+            let secret = demo_secret(args.get(2).ok_or(usage)?, &registry);
             let signal: [u8; 32] = hex::decode(args.get(3).ok_or(usage)?).ok().and_then(|b| b.try_into().ok()).ok_or(usage)?;
             let raw = ch.raw_state(&ch.registry)?;
             let leaves = hus_registry_core::leaves(&raw).map_err(|e| format!("registry leaves: {e:?}"))?;
-            let scope = hus_registry_core::scope_of(&chain::address_bytes(&ch.registry)?);
+            let scope = hus_registry_core::scope_of(&registry);
             let t = Instant::now();
             let body = hus_sdk::membership::signup_body(&secret, &leaves, &scope, &signal, &mut rand::rngs::OsRng)
                 .map_err(|e| format!("sign-up: {e:?}"))?;

@@ -80,7 +80,8 @@ credential and again with the new one.
 ## Optional: a backup the user keeps
 
 A user may derive `s` from their own wallet phrase,
-`s = KDF(phrase, "HUS", registry address)`, so restoring the phrase restores the
+`seed = KDF(phrase, "HUS")`, then `s` from the seed and the registry's
+address as today (`membership::secret_for`), so restoring the phrase restores the
 credential without an agent visit. The phrase stays with the user; HUS never sees
 it. Losing the phrase falls back to the re-scan above. A stolen phrase is handled
 like a stolen phone.

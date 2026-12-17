@@ -26,7 +26,7 @@ python3 nodes_setup.py hus --registry ~/hus-066/registry/contract/target/avm --c
 echo "== dkg by the drawn committee"
 for i in 0 1 2; do $N dkg committee.json $(idx $i) key$i.json out > dkg-$i.log 2>&1 & done; wait
 cut -c1-160 dkg-0.log
-$N seal-store out/pk.bin recs 4 > /dev/null
+$N seal-store out/pk.bin chain/chain.json recs 4 > /dev/null
 
 for k in agent; do [ -f $k.json ] || ./njd-node keygen $k.json > /dev/null; done
 python3 -c "import json;print(json.dumps({'agents': [json.load(open('agent.json'))['public']], 'require_agent': True}))" > admission.json

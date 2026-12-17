@@ -22,9 +22,9 @@ json.dump({"job":"node1-enrol-demo-2","members":[{"index":i,"addr":f"127.0.0.1:{
 PY
 for i in 0 1 2; do $N dkg committee.json $i key$i.json out > dkg$i.log 2>&1 & done; wait
 echo "dkg: $(cut -c1-140 dkg0.log)"
-$N seal-store out/pk.bin recs 4 | tee seal.log
 rm -rf chain store-0 store-1 store-2 shares-0 shares-1 shares-2 epoch-0 epoch-1 epoch-2
 python3 enrol_demo.py setup --sdk $SDK --registry ~/hus-066/registry/contract/target/avm --wallet ~/hus-066/examples/njd-demo-wallet/target/avm --committee committee.json --out chain | tee setup.log
+$N seal-store out/pk.bin chain/chain.json recs 4 | tee seal.log
 
 for k in agent remover rogue; do [ -f $k.json ] || ./njd-node keygen $k.json > /dev/null; done
 python3 -c "import json;pub=lambda k: json.load(open(k+'.json'))['public'];print(json.dumps({'agents': [pub('agent')], 'require_agent': True, 'removers': [pub('remover')]}))" > admission.json

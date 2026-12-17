@@ -120,74 +120,28 @@ scope is derived from the registry's address, so a copied registry (same
 enrolments, bound to another app) can't produce proofs the original
 accepts.
 
-**Open:** HUS doesn't yet check who runs a registry. An app can deploy a
-registry bound to itself, with its own committee, and enrol any public
-identity commitments it chooses. Each time the person opens HUS from that
-app, it learns one bit: whether this phone's commitment is among them.
-Over repeated requests that can narrow down the commitment, and so the
-apps the person enrolled in. The fix under consideration has two parts:
-- HUS accepts only registries running the published registry code (the
-  account's code hash);
-- the registry's committee must be the operators' current committee from
-  the node registry.
+**One secret per registry.** The phone keeps one seed and derives a separate
+identity secret for each registry from the seed and the registry's address
+(`membership::secret_for`). So:
+- a person's commitments in two registries are unrelated, and the chain
+  doesn't show that one person is enrolled in both;
+- an app can't probe a phone. It could deploy a registry bound to itself and
+  enrol commitments it saw in other registries, but the phone has another
+  commitment for that registry's address, which only it can compute. The
+  app gets the same answer as for a stranger.
 
-## 4. Cryptographic Guarantees
+This doesn't depend on which code the registry runs or who its committee is.
+Checking those wouldn't have been enough: an app could deploy the published
+code with its own committee, enrol what it likes, then rotate to the
+operators' public keys.
 
-### 4.1 Commitment Binding
+Every app still learns, for its own registry, whether the person is enrolled
+there and has signed up. That is what it asks HUS for.
 
-Poseidon is computationally binding. Given a commitment $C$, it is infeasible to find a different preimage $(V_{obf}', \text{nonce}')$ such that Poseidon$(V_{obf}' \| \text{nonce}') = C$.
-
-### 4.2 Commitment Hiding
-
-Poseidon is preimage-resistant. Given $C$, it is infeasible to recover $V_{obf}$ or the nonce.
-
-### 4.3 Proof Soundness
-
-Membership proofs are zero-knowledge STARKs (`avm/contracts/membership`):
-- Plonky3 with the hiding FRI commitment, KoalaBear field, Poseidon2 inside
-  the proof, Keccak-256 for commitments and Fiat–Shamir;
-- **no trusted setup**, so nothing can be forged by whoever ran one;
-- about 130 conjectured bits (blowup 64, 19 queries, 16 bits of grinding);
-  proven bounds are lower;
-- hashes only, so plausibly post-quantum.
-
-The registry's tree uses the same Poseidon2, so the proof and the contract
-agree on every node.
-
-This replaced the Halo2/KZG proof on 3 Dec 2026. That proof's verifier used
-a local test setup with a public seed, so anyone could forge a proof against
-it. Registries deployed with it (state version 1) are test registries only.
-
-### 4.4 Committee Signatures
-
-Every enrolment, revocation and committee rotation needs t-of-n committee
-signatures, and each is **hybrid** (`avm/contracts/hybrid-sig`): Ed25519
-and SLH-DSA-SHA2-128s (FIPS 205) over the same message, both required. A
-forger has to break both, so the registry stays safe from a quantum
-computer that breaks Ed25519, and from a flaw in the young SLH-DSA code
-while Ed25519 holds.
-
-- SLH-DSA rests only on SHA-256, the most conservative of the NIST
-  post-quantum signatures. ML-DSA (lattices) was measured too and costs
-  more FUEL on AVM (42M against 31M per verification); after the lattice
-  results of late 2026 we also prefer not to stake signatures on structured
-  lattices.
-- Cost: about 8–9M FUEL per SLH-DSA verification, with HUS's own verifier
-  hashing through the runtime's SHA-256 precompile (RustCrypto's, in WASM,
-  took 31M), so a 2-of-3 enrolment costs 20–22M FUEL instead of 4–5M.
-  Signatures are 7,920 bytes; keys 64.
-- The verifier (`hybrid-sig/src/slh.rs`) is new code. Its tests check it
-  against RustCrypto's `slh-dsa` on valid and tampered signatures, and the
-  Ed25519 half still guards every signature while it matures.
-- The registry, the record store and the node registry's slashing evidence
-  all check both halves. Agent consent, scanner tags and the operators'
-  link handshakes are still Ed25519 alone; those signatures are checked
-  when they're made, not years later, so a future quantum computer doesn't
-  help forge them retroactively.
-
-Open: Plonky3 0.9 is a release candidate and its hiding mode is recent;
-neither is audited. The AIR's soundness tests (cheating provers whose
-permutation rows are genuine but whose links are not) are in the crate.
+**Open:** an app that chooses its own registry's committee holds that
+registry's record key, so that committee could open the records enrolled
+there. Before real enrolments, the phone or station must seal records only
+for a registry whose key the node registry's committee generated.
 
 ---
 

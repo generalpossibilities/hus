@@ -689,91 +689,26 @@ pub extern "C" fn hus_station_challenge(
     0
 }
 
-/// The identity commitment for the identity secret derived from `seed`
-/// (`membership::secret_from_seed`, `membership::commitment`): what the
-/// station puts in a record and the registry enrols. `seed` and `out` are
-/// 32 bytes. Returns 0, or -1 on a null pointer.
+/// The identity commitment of the person with `seed` for the registry at
+/// `registry` (`membership::secret_for`, `membership::commitment`): what the
+/// station puts in a record and that registry enrols. It differs in every
+/// registry. `seed` and `out` are 32 bytes, `registry` 64 (dapp id ‖ account
+/// id). Returns 0, or -1 on a null pointer.
 #[no_mangle]
 #[allow(unsafe_code)]
-pub extern "C" fn hus_identity_commitment(seed: *const u8, out: *mut u8) -> i32 {
-    if seed.is_null() || out.is_null() {
+pub extern "C" fn hus_identity_commitment(
+    seed: *const u8,
+    registry: *const u8,
+    out: *mut u8,
+) -> i32 {
+    if seed.is_null() || registry.is_null() || out.is_null() {
         set_error("null pointer argument");
         return -1;
     }
-    let s: [u8; 32] = unsafe { core::slice::from_raw_parts(seed, 32) }
-        .try_into()
-        .unwrap();
-    let c = crate::membership::commitment(&crate::membership::secret_from_seed(&s));
+    let secret = crate::membership::secret_for(&arr32(seed), &arr64(registry));
+    let c = crate::membership::commitment(&secret);
     unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), out, 32) };
     0
-}
-
-/// The `registry.signup` body (`membership::signup_body`) for the identity
-/// derived from `seed`. `leaves` is `leaf_count` × 32 bytes (the registry's
-/// leaves in order), `scope` and `signal` 32 bytes each, `entropy` 32 fresh
-/// random bytes for the proof's masking. On success `*out_body` and
-/// `*out_body_len` receive the body (free it with `hus_free_buffer`).
-/// Returns 0; 1 if this identity isn't among the leaves; -1 on an error.
-#[no_mangle]
-#[allow(unsafe_code)]
-pub extern "C" fn hus_membership_signup(
-    seed: *const u8,
-    leaves: *const u8,
-    leaf_count: usize,
-    scope: *const u8,
-    signal: *const u8,
-    entropy: *const u8,
-    out_body: *mut *mut u8,
-    out_body_len: *mut usize,
-) -> i32 {
-    if seed.is_null()
-        || (leaves.is_null() && leaf_count > 0)
-        || scope.is_null()
-        || signal.is_null()
-        || entropy.is_null()
-        || out_body.is_null()
-        || out_body_len.is_null()
-    {
-        set_error("null pointer argument");
-        return -1;
-    }
-    let arr = |p: *const u8| -> [u8; 32] {
-        unsafe { core::slice::from_raw_parts(p, 32) }
-            .try_into()
-            .unwrap()
-    };
-    let (s, sc, sg, en) = (arr(seed), arr(scope), arr(signal), arr(entropy));
-    let raw = if leaf_count == 0 {
-        &[][..]
-    } else {
-        unsafe { core::slice::from_raw_parts(leaves, 32 * leaf_count) }
-    };
-    let leaves: alloc::vec::Vec<[u8; 32]> = raw
-        .chunks_exact(32)
-        .map(|c| c.try_into().unwrap())
-        .collect();
-    let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::from_seed(en);
-    match crate::membership::signup_body(
-        &crate::membership::secret_from_seed(&s),
-        &leaves,
-        &sc,
-        &sg,
-        &mut rng,
-    ) {
-        Ok(body) => unsafe {
-            *out_body = alloc_buf(&body);
-            *out_body_len = body.len();
-            0
-        },
-        Err(crate::membership::SignupError::NotEnrolled) => {
-            set_error("this identity is not among the registry's leaves");
-            1
-        }
-        Err(e) => {
-            set_error(&alloc::format!("{e:?}"));
-            -1
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -910,8 +845,7 @@ pub extern "C" fn hus_app_status(
         set_error("null pointer argument");
         return -1;
     }
-    let secret = crate::membership::secret_from_seed(&arr32(seed));
-    match crate::app::status(&secret, bytes(state, state_len), &arr64(me)) {
+    match crate::app::status(&arr32(seed), bytes(state, state_len), &arr64(me)) {
         Ok(s) => {
             let mut b = [0u8; HUS_APP_STATUS_LEN];
             b[..32].copy_from_slice(&s.scope);
@@ -976,11 +910,10 @@ pub extern "C" fn hus_app_signup(
         package: name,
         certs: &certs,
     };
-    let secret = crate::membership::secret_from_seed(&arr32(seed));
     let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::from_seed(arr32(entropy));
     use crate::app::SignupRefused;
     match crate::app::signup(
-        &secret,
+        &arr32(seed),
         bytes(state, state_len),
         &arr64(me),
         &caller,

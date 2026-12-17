@@ -40,6 +40,9 @@ person, and gives every other app one generic refusal.
     commitments in the same order. The copy would reach the same root,
     and a proof made for it would pass at the original.
   - With it, the copy's proofs name the copy's address.
+  - Phones add a second barrier: they derive a separate secret for each
+    registry address (`sdk/src/membership.rs`), so a person enrolled in
+    the original isn't enrolled in the copy.
   - AVM derives an address from the init data, so the scope can't be
     written at init; `signup` derives it from the address it runs at.
 

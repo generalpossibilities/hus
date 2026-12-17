@@ -39,7 +39,7 @@ echo "{\"rpc\": \"http://127.0.0.1:9300\", \"registry\": \"$REG\"}" > chain.json
 echo "   registry $REG, read over the RPC: $($B audit store-2 chain.json)"
 
 echo "== the station seals records here and uploads them to node1"
-$B seal-store out/pk.bin recs 4 > /dev/null
+$B seal-store out/pk.bin chain.json recs 4 > /dev/null
 declare -A C
 for n in stored returning lenses stranger other other-again late; do
   $B vouch recs/$n.store chain.json agent.json recs/$n.att > /dev/null

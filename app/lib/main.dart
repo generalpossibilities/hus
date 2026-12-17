@@ -72,7 +72,6 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final commitment = hexEncode(HusNative.open().identityCommitment(seed));
     return Scaffold(
       appBar: AppBar(title: const Text('HUS')),
       body: ListView(
@@ -82,25 +81,11 @@ class HomeScreen extends StatelessWidget {
             'HUS lets an app check that you are one unique person, '
             'without telling it who you are. Your secret never leaves this phone.',
           ),
-          const SizedBox(height: 24),
-          Text(
-            'Your identity commitment',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 8),
-          SelectableText(
-            commitment,
-            style: const TextStyle(fontFamily: 'monospace'),
-          ),
-          TextButton.icon(
-            icon: const Icon(Icons.copy),
-            label: const Text('Copy'),
-            onPressed: () => Clipboard.setData(ClipboardData(text: commitment)),
-          ),
           const SizedBox(height: 16),
           const Text(
-            'Test version: scanning is not built yet. The operators enrol this '
-            'commitment on Shellnet; after that, apps can ask you to sign up.',
+            'Test version: scanning is not built yet. When an app asks you to '
+            'sign up and you are not enrolled for it, HUS shows the code its '
+            'operators need to enrol you. The code is different for every app.',
           ),
         ],
       ),
@@ -282,9 +267,15 @@ class _SignupScreenState extends State<SignupScreen> {
           onClose: () => Caller.fail('not_allowed'),
         );
       case _Stage.notEnrolled:
+        // Shown to the person only: the asking app gets `not_enrolled`.
         return _Message(
           title: 'You are not enrolled for this app yet',
-          body: 'Enrol with HUS first, then try again.',
+          body:
+              'Enrol with HUS first, then try again. Test version: the '
+              'operators enrol this code, which is only for this app.',
+          code: hexEncode(
+            HusNative.open().identityCommitment(widget.seed, r.address),
+          ),
           onClose: () => Caller.fail('not_enrolled'),
         );
       case _Stage.alreadySignedUp:
@@ -306,8 +297,16 @@ class _SignupScreenState extends State<SignupScreen> {
 class _Message extends StatelessWidget {
   final String title;
   final String body;
+
+  /// Something to copy, shown under the text.
+  final String? code;
   final VoidCallback? onClose;
-  const _Message({required this.title, required this.body, this.onClose});
+  const _Message({
+    required this.title,
+    required this.body,
+    this.code,
+    this.onClose,
+  });
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -320,6 +319,18 @@ class _Message extends StatelessWidget {
           Text(title, style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 12),
           Text(body),
+          if (code != null) ...[
+            const SizedBox(height: 12),
+            SelectableText(
+              code!,
+              style: const TextStyle(fontFamily: 'monospace'),
+            ),
+            TextButton.icon(
+              icon: const Icon(Icons.copy),
+              label: const Text('Copy'),
+              onPressed: () => Clipboard.setData(ClipboardData(text: code!)),
+            ),
+          ],
           const Spacer(),
           if (onClose != null)
             SizedBox(

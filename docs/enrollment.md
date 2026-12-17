@@ -69,7 +69,7 @@ phone (user's own, attested app)        [agent]          operators 1..k (committ
   approved scanners sign each capture (session nonce, slot, counter, image hash)
   pupil light reflex on a random schedule
   codes → template (standard or exception record, fixed length)
-  secret credential s → identity commitment id = H(TAG_ID, s)
+  seed + registry address → secret s (one per registry) → identity commitment id = H(TAG_ID, s)
   shares of template, c_i, record commitment rc
   challenge = H(registry ‖ session nonce ‖ id ‖ rc)   (one per app enrolled in)
   8 slots: challenges + random filler
@@ -176,7 +176,9 @@ registry's tree, and gives the nullifier for the app's scope, bound to the
 new account by the `signal` input. The proof is a STARK with no trusted
 setup (`avm/contracts/membership`, made by `sdk/src/membership.rs` in about
 0.3 s, about 59 KB). The identity commitment is `P(s ‖ 2 ‖ 0⁷)` and the
-nullifier `P(s ‖ 1 ‖ scope)`, with Poseidon2 over KoalaBear. The registry verifies the proof on chain, checks the root is
+nullifier `P(s ‖ 1 ‖ scope)`, with Poseidon2 over KoalaBear. `s` is derived
+from the phone's seed and the registry's address, so a person's commitments
+in two registries can't be linked. The registry verifies the proof on chain, checks the root is
 current or recent and refuses a nullifier it has already seen. Nullifiers of
 different apps can't be linked to each other or to a registration.
 

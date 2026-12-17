@@ -37,7 +37,7 @@ if [ ! -f out/pk.bin ]; then
 fi
 
 echo "== records, as stations seal them; the supervising agent vouches"
-$N seal-store out/pk.bin recs 4 > /dev/null
+$N seal-store out/pk.bin chain/chain.json recs 4 > /dev/null
 for k in agent rogue; do [ -f $k.json ] || ./njd-node keygen $k.json > /dev/null; done
 python3 -c "import json;print(json.dumps({'agents': [json.load(open('agent.json'))['public']], 'require_agent': True}))" > admission.json
 put() {  # <record> [agent key]: file it as an upload does; prints its commitment

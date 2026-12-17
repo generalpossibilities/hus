@@ -232,6 +232,37 @@ void main() {
         }
       });
 
+      test('each registry has its own commitment, so a registry deployed to '
+          'probe this phone finds nothing', () {
+        final seed = demoSeed('newcomer');
+        final probe = Uint8List.fromList(List.filled(64, 0x66));
+        expect(
+          native.identityCommitment(seed, probe),
+          isNot(native.identityCommitment(seed, fixtureAddress)),
+        );
+        // The fixture's state as another app's registry would copy it: the
+        // person is enrolled at the original address only.
+        expect(native.status(seed, state, fixtureAddress).enrolled, isTrue);
+        final probed = native.status(seed, state, probe);
+        final stranger = native.status(demoSeed('nobody'), state, probe);
+        expect(probed.enrolled, isFalse);
+        expect(probed.enrolled, stranger.enrolled);
+        expect(
+          native
+              .signup(
+                seed,
+                state,
+                probe,
+                fixtureApp,
+                [fixtureCert],
+                hexDecode(signalHex),
+                Uint8List(32),
+              )
+              .outcome,
+          SignupOutcome.notEnrolled,
+        );
+      });
+
       test('another address is another scope', () {
         final here = native.status(demoSeed('newcomer'), state, fixtureAddress);
         final elsewhere = native.status(

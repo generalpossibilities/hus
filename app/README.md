@@ -10,7 +10,10 @@ wallet.
 - Makes the person's identity seed on first start: 32 random bytes kept in
   Android Keystore-backed storage. Backups and device transfers exclude
   them (`allowBackup=false`, `res/xml/data_extraction_rules.xml`).
-- Shows the identity commitment, which the operators enrol.
+- Derives a separate identity for each registry from that seed. When the
+  person isn't enrolled for the asking app, it shows them that registry's
+  identity commitment, which the operators enrol; the app only gets
+  `not_enrolled`.
 - Answers sign-up requests from other apps:
   1. it reads the asking app's registry from a Block Manager built into the
      app, never one named in the request (it only reads; it never sends to
@@ -74,11 +77,10 @@ The nullifier scope is derived from the registry's address. A copy of a
 registry bound to another app therefore can't produce sign-ups that the
 original accepts.
 
-Still open: HUS doesn't yet check who runs a registry. An app can bind a
-registry it deployed itself and enrol commitments of its choosing. It then
-learns, one request at a time, whether this phone's commitment is among
-them. The fix is to accept only the published registry code, with the
-operators' current committee (docs/security.md).
+An app also can't deploy a registry of its own to find out where a person is
+enrolled. The phone has a different identity commitment for every registry
+address, so commitments copied from other registries never match
+(docs/security.md, 3.4).
 
 ## Placeholders to settle before real users
 

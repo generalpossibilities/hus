@@ -24,8 +24,7 @@ fn main() {
             .expect("32-byte seed"),
     };
     let state = hus_sdk::app::account_data(&payload).expect("account data");
-    let secret = hus_sdk::membership::secret_from_seed(&seed);
-    let s = hus_sdk::app::status(&secret, &state, &me).expect("registry state");
+    let s = hus_sdk::app::status(&seed, &state, &me).expect("registry state");
     println!("state bytes   {}", state.len());
     println!(
         "app binding   {}",

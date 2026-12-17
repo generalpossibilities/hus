@@ -21,7 +21,7 @@ njd-node keygen <key.json>                                   node key (file mode
 njd-node dkg <committee.json> <me> <key.json> <out>          the registry key, generated on shares
 njd-node seal-demo <pk.bin> <out> [fingers]                  synthetic records, as a phone makes them
 njd-node match <committee.json> <me> <key.json> <share.bin> <pk.bin> <stored.rec> <new.rec> [fingers]
-njd-node seal-store <pk.bin> <out> [fingers]                 enrolment records: identity ‖ record
+njd-node seal-store <pk.bin> <chain.json> <out> [fingers]    enrolment records: identity ‖ record
 njd-node put <store dir> <chain.json> <record>               file a record (an upload); prints its commitment
 njd-node audit <store dir> <chain.json>                      is every enrolled record held and intact?
 njd-node revoke <committee.json> <me> <key.json> <chain.json> <store dir> <share dir> <registry index> --request=<request.json> --admission=<policy.json> [--share=<share.bin> --fingers=N]

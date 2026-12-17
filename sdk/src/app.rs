@@ -16,10 +16,16 @@
 //!   signal and to the registry's address (its scope), so it can't be moved
 //!   to another account or another registry;
 //! - [`landed`]: whether a sign-up's (nullifier, signal) is in the log.
+//!
+//! A person's secret is derived from their seed **and the registry's
+//! address** (`membership::secret_for`), here and not by the caller, so it
+//! can't be used with another registry by mistake. Whoever deployed the
+//! registry, the only thing it can learn about a phone is whether the
+//! person enrolled in that very registry.
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::membership::{self, Digest};
+use crate::membership;
 pub use hus_registry_core::Address;
 
 /// The app asking for a sign-up, as the phone's OS reports it: the package
@@ -104,9 +110,9 @@ fn registry_error(e: hus_registry_core::Error) -> String {
     alloc::format!("registry state: {e:?}")
 }
 
-/// Where the person behind `secret` stands in the registry at `me` with
-/// `state`.
-pub fn status(secret: &Digest, state: &[u8], me: &Address) -> Result<Status, String> {
+/// Where the person with `seed` stands in the registry at `me` with `state`.
+pub fn status(seed: &[u8; 32], state: &[u8], me: &Address) -> Result<Status, String> {
+    let secret = &membership::secret_for(seed, me);
     let scope = hus_registry_core::scope_of(me);
     let mine = membership::commitment(secret);
     let enrolled = hus_registry_core::leaves(state)
@@ -142,7 +148,7 @@ pub enum SignupRefused {
 /// The `registry.signup` body binding this person's sign-up to `signal`, for
 /// the registry at `me` with `state`, if `caller` is its app.
 pub fn signup(
-    secret: &Digest,
+    seed: &[u8; 32],
     state: &[u8],
     me: &Address,
     caller: &Caller,
@@ -152,7 +158,7 @@ pub fn signup(
     if !caller_allowed(state, caller).map_err(SignupRefused::Error)? {
         return Err(SignupRefused::WrongApp);
     }
-    let st = status(secret, state, me).map_err(SignupRefused::Error)?;
+    let st = status(seed, state, me).map_err(SignupRefused::Error)?;
     if let Some(s) = st.signed_up {
         return Err(SignupRefused::AlreadySignedUp(s));
     }
@@ -161,7 +167,8 @@ pub fn signup(
     }
     let leaves =
         hus_registry_core::leaves(state).map_err(|e| SignupRefused::Error(registry_error(e)))?;
-    membership::signup_body(secret, &leaves, &st.scope, signal, rng).map_err(|e| match e {
+    let secret = membership::secret_for(seed, me);
+    membership::signup_body(&secret, &leaves, &st.scope, signal, rng).map_err(|e| match e {
         membership::SignupError::NotEnrolled => SignupRefused::NotEnrolled,
         other => SignupRefused::Error(alloc::format!("{other:?}")),
     })
@@ -221,6 +228,11 @@ mod tests {
         certs: &[CERT],
     };
 
+    /// The commitment the person with `seed` enrols in the registry at `me`.
+    fn enrols(seed: &[u8; 32], me: &Address) -> [u8; 32] {
+        membership::commitment(&membership::secret_for(seed, me))
+    }
+
     /// A registry at `ME` bound to `APP` (2 of 3), with these identities
     /// enrolled.
     fn registry(identities: &[[u8; 32]]) -> Vec<u8> {
@@ -250,17 +262,20 @@ mod tests {
 
     #[test]
     fn a_person_signs_up_once_and_the_sign_up_is_found() {
-        let me = membership::secret_from_seed(&[1; 32]);
-        let other = membership::secret_from_seed(&[2; 32]);
-        let stranger = membership::secret_from_seed(&[3; 32]);
-        let st = registry(&[membership::commitment(&other), membership::commitment(&me)]);
+        let me = [1; 32];
+        let other = [2; 32];
+        let stranger = [3; 32];
+        let st = registry(&[enrols(&other, &ME), enrols(&me, &ME)]);
         let signal = [0x5A; 32];
 
         let s = status(&me, &st, &ME).unwrap();
         assert_eq!(s.scope, hus_registry_core::scope_of(&ME));
         assert!(s.enrolled);
         assert_eq!(s.signed_up, None);
-        assert_eq!(s.nullifier, membership::nullifier(&me, &s.scope));
+        assert_eq!(
+            s.nullifier,
+            membership::nullifier(&membership::secret_for(&me, &ME), &s.scope)
+        );
         assert!(!landed(&st, &s.nullifier, &signal).unwrap());
         assert_eq!(
             signup(&stranger, &st, &ME, &APP, &signal, &mut rand::rngs::OsRng),
@@ -284,9 +299,9 @@ mod tests {
 
     #[test]
     fn only_the_bound_app_gets_a_sign_up() {
-        let me = membership::secret_from_seed(&[1; 32]);
-        let nobody = membership::secret_from_seed(&[3; 32]);
-        let st = registry(&[membership::commitment(&me)]);
+        let me = [1; 32];
+        let nobody = [3; 32];
+        let st = registry(&[enrols(&me, &ME)]);
         let signal = [0x5A; 32];
         let rng = &mut rand::rngs::OsRng;
         // The certificate may be any one in the app's lineage.
@@ -326,14 +341,59 @@ mod tests {
     }
 
     #[test]
+    fn a_registry_deployed_to_probe_a_phone_learns_nothing() {
+        // An app deploys a genuine registry bound to itself, with its own
+        // committee, and enrols every commitment it can see in other
+        // registries. It then asks the phone for a sign-up, to learn whether
+        // this phone's commitment is among them.
+        let victim = [1; 32];
+        let stranger = [3; 32];
+        let probe: Address = [0x66; 64];
+        let seen = [enrols(&victim, &ME), enrols(&[2; 32], &ME)];
+        let st = registry(&seen);
+        let rng = &mut rand::rngs::OsRng;
+        assert!(caller_allowed(&st, &APP).unwrap());
+        // The same answer for the enrolled victim as for a stranger.
+        for seed in [victim, stranger] {
+            let s = status(&seed, &st, &probe).unwrap();
+            assert!(!s.enrolled);
+            assert_eq!(s.signed_up, None);
+            assert_eq!(
+                signup(&seed, &st, &probe, &APP, &[0x5A; 32], rng),
+                Err(SignupRefused::NotEnrolled)
+            );
+        }
+        // What made the probe work before: the phone showed the same
+        // commitment everywhere.
+        assert_ne!(enrols(&victim, &ME), enrols(&victim, &probe));
+        // In the registry the victim did enrol in, nothing changes.
+        assert!(status(&victim, &st, &ME).unwrap().enrolled);
+    }
+
+    #[test]
     fn a_proof_for_a_copied_registry_fails_at_the_original() {
         // Someone deploys a copy (same enrolments, so the same root) bound to
-        // their own app, at another address, and gets a sign-up there. The
-        // proof names the copy's scope, so the original refuses it.
-        let me = membership::secret_from_seed(&[1; 32]);
-        let st = registry(&[membership::commitment(&me)]);
+        // their own app, at another address. The phone has another secret
+        // there, so it isn't enrolled and makes no proof.
+        let me = [1; 32];
+        let st = registry(&[enrols(&me, &ME)]);
         let copy: Address = [0x22; 64];
-        let body = signup(&me, &st, &copy, &APP, &[0x5A; 32], &mut rand::rngs::OsRng).unwrap();
+        let rng = &mut rand::rngs::OsRng;
+        let signal = [0x5A; 32];
+        assert_eq!(
+            signup(&me, &st, &copy, &APP, &signal, rng),
+            Err(SignupRefused::NotEnrolled)
+        );
+        // Even a proof made with the original's secret for the copy's scope
+        // (a modified client) passes only at the copy.
+        let body = membership::signup_body(
+            &membership::secret_for(&me, &ME),
+            &hus_registry_core::leaves(&st).unwrap(),
+            &hus_registry_core::scope_of(&copy),
+            &signal,
+            rng,
+        )
+        .unwrap();
         assert_eq!(
             hus_registry_core::signup(&st, &ME, &body, &Host).err(),
             Some(hus_registry_core::Error::WrongScope)
@@ -348,15 +408,10 @@ mod tests {
     #[test]
     fn the_app_fixture_is_current() {
         use sha2::{Digest as _, Sha256};
-        let demo = |name: &str| {
-            let seed: [u8; 32] = Sha256::digest(alloc::format!("demo identity {name}")).into();
-            membership::secret_from_seed(&seed)
-        };
+        let demo =
+            |name: &str| <[u8; 32]>::from(Sha256::digest(alloc::format!("demo identity {name}")));
         let (stored, newcomer) = (demo("stored"), demo("newcomer"));
-        let st = registry(&[
-            membership::commitment(&stored),
-            membership::commitment(&newcomer),
-        ]);
+        let st = registry(&[enrols(&stored, &ME), enrols(&newcomer, &ME)]);
         let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);
         let body = signup(&stored, &st, &ME, &APP, &[0x5A; 32], &mut rng).unwrap();
         let st = hus_registry_core::signup(&st, &ME, &body, &Host)
